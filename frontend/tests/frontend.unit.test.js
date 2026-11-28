@@ -1152,6 +1152,25 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(currentCode.includes('Never connected'), 'Must display Never connected for null heartbeats');
       assert.ok(currentCode.includes('ago'), 'Must format relative time with ago suffix');
     });
+
+    it('20.15 Provisioned Android Print Agents: Delete action button, confirmation modal, and api.printers.deleteAgent', () => {
+      const currentCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/PrinterAgentAdmin.jsx'), 'utf8');
+      const apiCode = fs.readFileSync(path.join(__dirname, '../src/services/api.js'), 'utf8');
+
+      // 1. API client method
+      assert.ok(apiCode.includes('deleteAgent: (agentId) =>'), 'api.printers must declare deleteAgent client method');
+      assert.ok(apiCode.includes("request(`/printers/agents/${agentId}`, { method: 'DELETE' })"), 'deleteAgent must send DELETE to /printers/agents/:id');
+
+      // 2. Delete button in row
+      assert.ok(currentCode.includes('setDeleteTargetAgent'), 'PrinterAgentAdmin tracks deleteTargetAgent state');
+      assert.ok(currentCode.includes('Permanently delete provisioned print agent'), 'PrinterAgentAdmin renders Delete action button with title');
+      assert.ok(currentCode.includes('handleConfirmDelete'), 'PrinterAgentAdmin implements handleConfirmDelete handler');
+
+      // 3. Delete confirmation modal
+      assert.ok(currentCode.includes('MODAL 4B: CONFIRM PERMANENT DELETE AGENT'), 'Renders permanent delete confirmation modal');
+      assert.ok(currentCode.includes('Permanently Delete'), 'Modal provides Permanently Delete action');
+      assert.ok(currentCode.includes('The physical Android tablet will be disconnected immediately'), 'Warns user regarding physical tablet disconnection');
+    });
   });
 
   // ==========================================================================

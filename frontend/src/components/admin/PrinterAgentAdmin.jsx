@@ -22,6 +22,7 @@ import {
   Copy,
   Plus,
   RotateCw,
+  Trash2,
   Check,
   Wifi,
   WifiOff,
@@ -90,6 +91,10 @@ export function PrinterAgentAdmin() {
   // Revoke agent confirmation modal
   const [revokeTargetAgent, setRevokeTargetAgent] = useState(null);
   const [revoking, setRevoking] = useState(false);
+
+  // Delete agent confirmation modal
+  const [deleteTargetAgent, setDeleteTargetAgent] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   // Edit Printer Configuration modal
   const [editPrinterModalOpen, setEditPrinterModalOpen] = useState(false);
@@ -290,6 +295,23 @@ export function PrinterAgentAdmin() {
       alert(err.message || 'Failed to revoke agent.');
     } finally {
       setRevoking(false);
+    }
+  };
+
+  // 3b. Delete Agent
+  const handleConfirmDelete = async () => {
+    if (!deleteTargetAgent) return;
+    setDeleting(true);
+    try {
+      await api.printers.deleteAgent(deleteTargetAgent.id);
+      setNotice(`Agent "${deleteTargetAgent.agentCode || deleteTargetAgent.agent_code}" has been permanently deleted.`);
+      setTimeout(() => setNotice(null), 4000);
+      setDeleteTargetAgent(null);
+      await loadData();
+    } catch (err) {
+      alert(err.message || 'Failed to delete agent.');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -1238,14 +1260,29 @@ export function PrinterAgentAdmin() {
                               </Button>
                               {ag.isActive && (
                                 <Button
-                                  variant="danger"
+                                  variant="outline"
                                   size="sm"
+                                  style={{ color: '#D97706', borderColor: '#FCD34D' }}
                                   onClick={() => setRevokeTargetAgent(ag)}
-                                  title="Revoke Print Agent"
+                                  title="Revoke Print Agent (deactivates credential)"
                                 >
                                   Revoke
                                 </Button>
                               )}
+                              <Button
+                                variant="danger"
+                                size="sm"
+                                style={{
+                                  backgroundColor: '#DC2626',
+                                  borderColor: '#DC2626',
+                                  color: '#FFFFFF'
+                                }}
+                                onClick={() => setDeleteTargetAgent(ag)}
+                                title="Permanently delete provisioned print agent"
+                              >
+                                <Trash2 size={13} style={{ marginRight: '4px' }} />
+                                Delete
+                              </Button>
                             </>
                           )}
                         </div>
@@ -1519,7 +1556,7 @@ export function PrinterAgentAdmin() {
         <Modal
           isOpen={!!revokeTargetAgent}
           onClose={() => setRevokeTargetAgent(null)}
-          title={`Revoke Agent: ${revokeTargetAgent.agentCode}`}
+          title={`Revoke Agent: ${revokeTargetAgent.agentCode || revokeTargetAgent.agent_code}`}
           footer={
             <>
               <Button variant="outline" onClick={() => setRevokeTargetAgent(null)}>
@@ -1533,7 +1570,7 @@ export function PrinterAgentAdmin() {
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             <p className="text-sm">
-              Are you sure you want to revoke print agent <strong>{revokeTargetAgent.agentCode}</strong>?
+              Are you sure you want to revoke print agent <strong>{revokeTargetAgent.agentCode || revokeTargetAgent.agent_code}</strong>?
             </p>
             <div
               style={{
@@ -1547,6 +1584,58 @@ export function PrinterAgentAdmin() {
               }}
             >
               This agent will be marked inactive and all tokens immediately revoked. The tablet will be barred from claiming or acknowledging print jobs until re-enabled or reprovisioned.
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* ===================================================================
+          MODAL 4B: CONFIRM PERMANENT DELETE AGENT
+          =================================================================== */}
+      {deleteTargetAgent && (
+        <Modal
+          isOpen={!!deleteTargetAgent}
+          onClose={() => setDeleteTargetAgent(null)}
+          title={`Delete Print Agent: ${deleteTargetAgent.agentCode || deleteTargetAgent.agent_code}`}
+          footer={
+            <>
+              <Button variant="outline" onClick={() => setDeleteTargetAgent(null)} disabled={deleting}>
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                style={{ backgroundColor: '#DC2626', borderColor: '#DC2626', color: '#FFFFFF' }}
+                onClick={handleConfirmDelete}
+                loading={deleting}
+              >
+                Permanently Delete
+              </Button>
+            </>
+          }
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <p className="text-sm">
+              Are you sure you want to permanently delete provisioned print agent{' '}
+              <strong>{deleteTargetAgent.agentCode || deleteTargetAgent.agent_code}</strong> (
+              {deleteTargetAgent.agentName || deleteTargetAgent.agent_name})?
+            </p>
+            <div
+              style={{
+                background: '#FCE8E6',
+                border: '1px solid #F5C2C7',
+                borderRadius: '8px',
+                padding: '12px',
+                fontSize: '0.8rem',
+                color: '#842029',
+                lineHeight: 1.45
+              }}
+            >
+              <strong>⚠️ Permanent Deletion:</strong>
+              <ul style={{ margin: '6px 0 0 16px', padding: 0 }}>
+                <li>This print agent record will be completely removed from the system.</li>
+                <li>The physical Android tablet will be disconnected immediately and cannot claim jobs.</li>
+                <li>Any in-flight claimed print jobs will be reset to pending for other devices.</li>
+              </ul>
             </div>
           </div>
         </Modal>

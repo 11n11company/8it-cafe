@@ -769,7 +769,9 @@ export const api = {
     rotateAgentCredential: (agentId) =>
       request(`/printers/agents/${agentId}/rotate-credential`, { method: 'POST' }),
     revokeAgent: (agentId) =>
-      request(`/printers/agents/${agentId}/revoke`, { method: 'POST' })
+      request(`/printers/agents/${agentId}/revoke`, { method: 'POST' }),
+    deleteAgent: (agentId) =>
+      request(`/printers/agents/${agentId}`, { method: 'DELETE' })
   },
 
   // Inventory & Recipes

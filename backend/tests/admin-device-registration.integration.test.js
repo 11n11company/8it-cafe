@@ -575,4 +575,58 @@ describe('Admin Device Registration & Printer Access Management Tests', () => {
     assert.equal(found.ipAddress, '192.168.1.53', 'List must return normalized IP address');
     assert.ok(found.lastHeartbeatAt, 'List must return lastHeartbeatAt');
   });
+
+  // =========================================================================
+  // 9. PERMANENT AGENT DELETION (DELETE /api/v1/printers/agents/:id)
+  // =========================================================================
+  it('9.1 Admin can permanently delete a provisioned agent', async () => {
+    const code = `DEL_DEV_${Date.now() % 10000}`;
+    const regRes = await apiRequest('/api/v1/printers/agents/register', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: { agentCode: code, agentName: 'To Be Deleted Device', deviceType: 'CASHIER_TABLET' }
+    });
+    assert.equal(regRes.status, 201);
+    const agentId = regRes.body.data.agent.id;
+
+    // Delete agent via DELETE
+    const delRes = await apiRequest(`/api/v1/printers/agents/${agentId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.body.success, true);
+    assert.equal(delRes.body.data.agent.id, agentId);
+
+    // Verify agent is no longer returned in GET /api/v1/printers/agents
+    const listRes = await apiRequest('/api/v1/printers/agents', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    const found = listRes.body.data.find(a => a.id === agentId);
+    assert.equal(found, undefined, 'Deleted agent must not appear in agent list');
+
+    // Subsequent delete attempt returns 404
+    const repeatDel = await apiRequest(`/api/v1/printers/agents/${agentId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(repeatDel.status, 404);
+  });
+
+  it('9.2 Cashier cannot delete a provisioned agent (403 Forbidden)', async () => {
+    const code = `CSH_DEL_${Date.now() % 10000}`;
+    const regRes = await apiRequest('/api/v1/printers/agents/register', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: { agentCode: code, agentName: 'Cashier Delete Guard', deviceType: 'CASHIER_TABLET' }
+    });
+    const agentId = regRes.body.data.agent.id;
+
+    const delRes = await apiRequest(`/api/v1/printers/agents/${agentId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${cashierToken}` }
+    });
+    assert.equal(delRes.status, 403);
+  });
 });

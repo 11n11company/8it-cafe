@@ -208,6 +208,109 @@ async function revokeAgent({ companyId, agentId }) {
 }
 
 /**
+ * ADMIN ONLY: permanently delete a provisioned print agent.
+ * Safely unclaims any claimed print jobs back to PENDING, unlinks printers,
+ * cleans up attempt history, deletes the agent, and writes an audit log.
+ */
+async function deleteAgent({ companyId, agentId, userId = null }) {
+  if (!isUuid(agentId)) {
+    throw new PrinterError('Print agent not found.', 'AGENT_NOT_FOUND', 404);
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    // 1. Fetch & lock print agent
+    const agentRes = await client.query(
+      `SELECT id, company_id, agent_code, agent_name, device_type, is_active
+       FROM print_agents
+       WHERE id = $1 AND company_id = $2
+       FOR UPDATE`,
+      [agentId, companyId]
+    );
+
+    if (agentRes.rows.length === 0) {
+      throw new PrinterError('Print agent not found.', 'AGENT_NOT_FOUND', 404);
+    }
+
+    const agent = agentRes.rows[0];
+
+    // 2. Unclaim any print jobs currently claimed by this agent
+    await client.query(
+      `UPDATE print_jobs
+       SET claimed_by_agent_id = NULL,
+           claimed_at = NULL,
+           lock_expires_at = NULL,
+           claim_token = NULL,
+           status = 'PENDING',
+           status_detail = 'AGENT_DELETED_UNCLAIMED',
+           updated_at = clock_timestamp()
+       WHERE claimed_by_agent_id = $1 AND company_id = $2`,
+      [agentId, companyId]
+    );
+
+    // 3. Unlink from any printer currently bound to this agent
+    await client.query(
+      `UPDATE printers
+       SET print_agent_id = NULL,
+           updated_at = clock_timestamp()
+       WHERE print_agent_id = $1 AND company_id = $2`,
+      [agentId, companyId]
+    );
+
+    // 4. Delete foreign key attempts for this agent
+    await client.query(
+      `DELETE FROM print_attempts WHERE agent_id = $1`,
+      [agentId]
+    );
+
+    // 5. Delete the agent record
+    const delRes = await client.query(
+      `DELETE FROM print_agents
+       WHERE id = $1 AND company_id = $2
+       RETURNING id, company_id, agent_code, agent_name, device_type`,
+      [agentId, companyId]
+    );
+
+    // 6. Record audit log
+    await client.query(
+      `INSERT INTO audit_logs (
+         id, company_id, user_id, action, entity_type, entity_id, new_values
+       ) VALUES ($1, $2, $3, 'PRINT_AGENT_DELETED', 'PRINT_AGENT', $4, $5)`,
+      [
+        crypto.randomUUID(),
+        companyId,
+        userId,
+        agentId,
+        JSON.stringify({
+          agentCode: agent.agent_code,
+          agentName: agent.agent_name,
+          deviceType: agent.device_type,
+          deletedAt: new Date().toISOString()
+        })
+      ]
+    );
+
+    await client.query('COMMIT');
+    return {
+      success: true,
+      agent: {
+        id: delRes.rows[0].id,
+        agentCode: delRes.rows[0].agent_code,
+        agentName: delRes.rows[0].agent_name,
+        deviceType: delRes.rows[0].device_type
+      }
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
  * List agents for a company (never includes credential hashes).
  */
 async function listAgents(companyId) {
@@ -1756,6 +1859,7 @@ module.exports = {
   provisionAgent,
   rotateAgentCredential,
   revokeAgent,
+  deleteAgent,
   listAgents,
   listActivePrinters,
   authenticateAgentCredential,

@@ -159,6 +159,18 @@ function createPrinterRouter(dependencies = {}) {
     return ok(res, req, agent);
   }));
 
+  const handleAgentDelete = handle('AGENT_DELETE_FAILED', async (req, res) => {
+    const deleted = await printerService.deleteAgent({
+      companyId: req.tenant.companyId,
+      agentId: req.params.agentId,
+      userId: req.user.id
+    });
+    return ok(res, req, deleted);
+  });
+
+  router.delete('/agents/:agentId', ...adminAgentManager, handleAgentDelete);
+  router.post('/agents/:agentId/delete', ...adminAgentManager, handleAgentDelete);
+
   // ---------------------------------------------------------------------------
   // Agent endpoints (print agent tokens only)
   // ---------------------------------------------------------------------------
