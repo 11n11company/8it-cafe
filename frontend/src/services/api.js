@@ -528,6 +528,10 @@ export const api = {
     voidInvoice: (id, reason) =>
       request(`/billing/invoices/${id}/void`, { method: 'POST', body: { reason } }),
 
+    // Admin-Only Invoice Editing (Strictly ADMIN only)
+    updateInvoice: (id, data) =>
+      request(`/billing/invoices/${id}`, { method: 'PATCH', body: data }),
+
     // Soft-Delete Invoice (Admin Only - Preserves Financial & Audit Records)
     deleteInvoice: (id, reason) =>
       request(`/billing/invoices/${id}/delete`, { method: 'POST', body: { reason } }),

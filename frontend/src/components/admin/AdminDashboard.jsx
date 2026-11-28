@@ -10,6 +10,7 @@ import { PrinterAgentAdmin } from './PrinterAgentAdmin';
 import { TableGrid } from '../tables/TableGrid';
 import { ReportsScreen } from '../reports/ReportsScreen';
 import { ReceiptModal } from '../pos/ReceiptModal';
+import { EditInvoiceModal } from './EditInvoiceModal';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { Alert } from '../common/Alert';
@@ -123,6 +124,13 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
   const [deleteReason, setDeleteReason] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [deleteFeedback, setDeleteFeedback] = useState(null);
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [invoiceToEdit, setInvoiceToEdit] = useState(null);
+
+  const handleOpenEditInvoice = (inv) => {
+    setInvoiceToEdit(inv);
+    setEditModalOpen(true);
+  };
 
   // Live Floor Tables State
   const [adminTables, setAdminTables] = useState([]);
@@ -1281,6 +1289,24 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right' }}>
                               <div style={{ display: 'inline-flex', gap: '8px' }}>
+                                {!inv.is_deleted && isAdmin && (
+                                  <button
+                                    type="button"
+                                    className="saas-pill-btn"
+                                    style={{
+                                      padding: '4px 10px',
+                                      fontSize: '0.75rem',
+                                      backgroundColor: 'var(--color-primary, #059669)',
+                                      color: '#ffffff',
+                                      borderColor: 'var(--color-primary, #059669)',
+                                      fontWeight: 600
+                                    }}
+                                    onClick={() => handleOpenEditInvoice(inv)}
+                                    title="Edit invoice (Admin only)"
+                                  >
+                                    ✏️ Edit
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   className="saas-pill-btn"
@@ -1830,6 +1856,22 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
           onClose={() => setSelectedInvoiceForReceipt(null)}
           invoice={selectedInvoiceForReceipt}
           company={company}
+        />
+      )}
+
+      {/* Edit Invoice Modal (Admin only) */}
+      {editModalOpen && invoiceToEdit && (
+        <EditInvoiceModal
+          isOpen={editModalOpen}
+          onClose={() => {
+            setEditModalOpen(false);
+            setInvoiceToEdit(null);
+          }}
+          invoice={invoiceToEdit}
+          onInvoiceSaved={async (updated) => {
+            setInvoices((prev) => prev.map((inv) => (inv.id === updated.id ? { ...inv, ...updated } : inv)));
+            await loadOrdersAndInvoices();
+          }}
         />
       )}
     </div>

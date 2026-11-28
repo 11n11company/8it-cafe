@@ -1147,6 +1147,267 @@ async function restoreInvoice(companyId, userId, invoiceId, payload = {}) {
 }
 
 /**
+ * Admin-Only Invoice Editing
+ * Strictly restricted to global ADMIN users with tenant isolation, concurrency protection,
+ * immutable audit logging, and statutory financial integrity guards.
+ *
+ * For PAID invoices: Non-financial fields (customer_name, notes, order_type, table_number_snapshot,
+ * parcel_order_number) can be corrected. Direct modifications to paid line items or totals are
+ * strictly blocked to protect financial reconciliation and GST statutory integrity.
+ *
+ * For PENDING invoices: Items, quantities, prices, and header references can be edited with
+ * authoritative server calculation.
+ */
+async function adminUpdateInvoice(companyId, userId, invoiceId, payload = {}) {
+  if (!invoiceId || typeof invoiceId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(invoiceId)) {
+    throw new BillingError('Valid invoice UUID is required.', 'INVALID_INVOICE_ID', 400);
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    // 1. Fetch & lock invoice for tenant
+    const invRes = await client.query(
+      `SELECT id, company_id, cashier_id, invoice_number, payment_status, is_active, is_deleted,
+              order_type, table_number_snapshot, parcel_order_number, customer_name, notes,
+              subtotal_gross, total_discount_amount, total_taxable_amount, total_cgst_amount,
+              total_sgst_amount, total_igst_amount, total_cess_amount, rounding_adjustment, grand_total,
+              place_of_supply_state, updated_at, created_at
+       FROM invoices
+       WHERE id = $1 AND company_id = $2
+       FOR UPDATE`,
+      [invoiceId, companyId]
+    );
+
+    if (invRes.rows.length === 0) {
+      throw new BillingError('Invoice not found under tenant company.', 'INVOICE_NOT_FOUND', 404);
+    }
+
+    const inv = invRes.rows[0];
+
+    // 2. Terminal state & deletion guards
+    if (inv.is_deleted) {
+      throw new BillingError('Cannot edit a deleted invoice. Please restore it first if needed.', 'INVOICE_DELETED', 400);
+    }
+    if (inv.payment_status === 'VOIDED') {
+      throw new BillingError('Cannot edit a voided invoice.', 'INVOICE_VOIDED', 400);
+    }
+    if (inv.payment_status === 'REFUNDED') {
+      throw new BillingError('Cannot edit a fully refunded invoice.', 'INVOICE_REFUNDED', 400);
+    }
+
+    // 3. Concurrency check (optimistic lock against unexpected overwrites)
+    if (payload.expectedUpdatedAt || payload.updatedAt) {
+      const clientTime = new Date(payload.expectedUpdatedAt || payload.updatedAt).getTime();
+      const serverTime = new Date(inv.updated_at).getTime();
+      if (!isNaN(clientTime) && !isNaN(serverTime) && Math.abs(clientTime - serverTime) > 1000) {
+        throw new BillingError(
+          'Invoice was modified concurrently by another process. Please refresh and review latest invoice data.',
+          'CONCURRENT_MODIFICATION',
+          409
+        );
+      }
+    }
+
+    const oldValues = {};
+    const newValues = {};
+    const updateClauses = [];
+    const updateParams = [];
+    let pIdx = 1;
+
+    // 4. Financial modifications safeguard
+    const isPaid = inv.payment_status === 'PAID';
+    if (isPaid) {
+      if (payload.items !== undefined && Array.isArray(payload.items)) {
+        throw new BillingError(
+          'Financial modifications to paid invoices are not permitted directly. Paid invoices are finalized fiscal documents with reconciled payments. To adjust items or amounts on a paid invoice, please use the Credit Note / Refund workflow or delete and re-issue the invoice.',
+          'FINANCIAL_EDIT_NOT_PERMITTED',
+          400
+        );
+      }
+    } else if (inv.payment_status === 'PENDING' && payload.items !== undefined && Array.isArray(payload.items)) {
+      // Recalculate items for pending draft invoice
+      if (payload.items.length === 0) {
+        throw new BillingError('Invoice must contain at least one item.', 'EMPTY_ITEMS', 400);
+      }
+
+      const calculation = await calculateCartPreview(
+        companyId,
+        {
+          items: payload.items,
+          placeOfSupplyState: payload.placeOfSupplyState || inv.place_of_supply_state
+        },
+        client
+      );
+
+      // Delete old items and insert updated items
+      await client.query('DELETE FROM invoice_items WHERE invoice_id = $1', [invoiceId]);
+
+      for (const item of calculation.items) {
+        await client.query(
+          `INSERT INTO invoice_items (
+             company_id, invoice_id, product_id, brand_id,
+             brand_name_snapshot, brand_code_snapshot, item_name_snapshot, sku_snapshot,
+             hsn_sac_code_snapshot, is_kitchen_item_snapshot, quantity, unit_price,
+             gross_amount, discount_amount, taxable_value, tax_rate_percentage,
+             cgst_rate, cgst_amount, sgst_rate, sgst_amount,
+             igst_rate, igst_amount, cess_rate, cess_amount,
+             rounding_residual, line_total, notes
+           ) VALUES (
+             $1, $2, $3, $4,
+             $5, $6, $7, $8,
+             $9, $10, $11, $12,
+             $13, $14, $15, $16,
+             $17, $18, $19, $20,
+             $21, $22, $23, $24,
+             $25, $26, $27
+           )`,
+          [
+            companyId, invoiceId, item.productId, item.brandId,
+            item.brandName, item.brandCode, item.itemName, item.sku,
+            item.hsnSacCode, item.isKitchenItem, item.quantity, item.unitPrice,
+            item.grossAmount, item.discountAmount, item.taxableValue, item.taxRatePercentage,
+            item.cgstRate, item.cgstAmount, item.sgstRate, item.sgstAmount,
+            item.igstRate, item.igstAmount, item.cessRate, item.cessAmount,
+            item.roundingResidual, item.lineTotal, item.notes
+          ]
+        );
+      }
+
+      // Record financial changes
+      oldValues.grand_total = inv.grand_total;
+      oldValues.subtotal_gross = inv.subtotal_gross;
+      newValues.grand_total = calculation.grandTotal;
+      newValues.subtotal_gross = calculation.subtotalGross;
+
+      updateClauses.push(`subtotal_gross = $${pIdx++}`);
+      updateParams.push(calculation.subtotalGross);
+      updateClauses.push(`total_discount_amount = $${pIdx++}`);
+      updateParams.push(calculation.totalDiscountAmount);
+      updateClauses.push(`total_taxable_amount = $${pIdx++}`);
+      updateParams.push(calculation.totalTaxableAmount);
+      updateClauses.push(`total_cgst_amount = $${pIdx++}`);
+      updateParams.push(calculation.totalCgstAmount);
+      updateClauses.push(`total_sgst_amount = $${pIdx++}`);
+      updateParams.push(calculation.totalSgstAmount);
+      updateClauses.push(`total_igst_amount = $${pIdx++}`);
+      updateParams.push(calculation.totalIgstAmount);
+      updateClauses.push(`total_cess_amount = $${pIdx++}`);
+      updateParams.push(calculation.totalCessAmount);
+      updateClauses.push(`rounding_adjustment = $${pIdx++}`);
+      updateParams.push(calculation.roundingAdjustment);
+      updateClauses.push(`grand_total = $${pIdx++}`);
+      updateParams.push(calculation.grandTotal);
+    }
+
+    // 5. Customer name
+    if (payload.customer_name !== undefined || payload.customerName !== undefined) {
+      const rawCustomer = payload.customer_name !== undefined ? payload.customer_name : payload.customerName;
+      const cleanCustomer = rawCustomer ? String(rawCustomer).trim().slice(0, 150) : null;
+      if (cleanCustomer !== (inv.customer_name || null)) {
+        oldValues.customer_name = inv.customer_name;
+        newValues.customer_name = cleanCustomer;
+        updateClauses.push(`customer_name = $${pIdx++}`);
+        updateParams.push(cleanCustomer);
+      }
+    }
+
+    // 6. Notes
+    if (payload.notes !== undefined) {
+      const cleanNotes = payload.notes ? String(payload.notes).trim() : null;
+      if (cleanNotes !== (inv.notes || null)) {
+        oldValues.notes = inv.notes;
+        newValues.notes = cleanNotes;
+        updateClauses.push(`notes = $${pIdx++}`);
+        updateParams.push(cleanNotes);
+      }
+    }
+
+    // 7. Order type
+    if (payload.order_type !== undefined || payload.orderType !== undefined) {
+      const rawOrderType = payload.order_type !== undefined ? payload.order_type : payload.orderType;
+      if (rawOrderType && !['DINE_IN', 'PARCEL'].includes(rawOrderType)) {
+        throw new BillingError("order_type must be either 'DINE_IN' or 'PARCEL'.", 'INVALID_ORDER_TYPE', 400);
+      }
+      if (rawOrderType && rawOrderType !== inv.order_type) {
+        oldValues.order_type = inv.order_type;
+        newValues.order_type = rawOrderType;
+        updateClauses.push(`order_type = $${pIdx++}`);
+        updateParams.push(rawOrderType);
+      }
+    }
+
+    // 8. Table number snapshot (for Dine-in)
+    if (payload.table_number_snapshot !== undefined || payload.tableNumber !== undefined) {
+      const rawTable = payload.table_number_snapshot !== undefined ? payload.table_number_snapshot : payload.tableNumber;
+      const cleanTable = rawTable ? String(rawTable).trim().slice(0, 50) : null;
+      if (cleanTable !== (inv.table_number_snapshot || null)) {
+        oldValues.table_number_snapshot = inv.table_number_snapshot;
+        newValues.table_number_snapshot = cleanTable;
+        updateClauses.push(`table_number_snapshot = $${pIdx++}`);
+        updateParams.push(cleanTable);
+      }
+    }
+
+    // 9. Parcel order number (for Parcel)
+    if (payload.parcel_order_number !== undefined || payload.parcelOrderNumber !== undefined) {
+      const rawParcel = payload.parcel_order_number !== undefined ? payload.parcel_order_number : payload.parcelOrderNumber;
+      const cleanParcel = rawParcel ? String(rawParcel).trim().slice(0, 50) : null;
+      if (cleanParcel !== (inv.parcel_order_number || null)) {
+        oldValues.parcel_order_number = inv.parcel_order_number;
+        newValues.parcel_order_number = cleanParcel;
+        updateClauses.push(`parcel_order_number = $${pIdx++}`);
+        updateParams.push(cleanParcel);
+      }
+    }
+
+    // Always update updated_at timestamp
+    updateClauses.push(`updated_at = clock_timestamp()`);
+
+    updateParams.push(invoiceId, companyId);
+    const updateSql = `
+      UPDATE invoices
+      SET ${updateClauses.join(', ')}
+      WHERE id = $${pIdx++} AND company_id = $${pIdx++}
+      RETURNING *
+    `;
+    await client.query(updateSql, updateParams);
+
+    // 10. Audit event
+    const editReason = payload.reason ? String(payload.reason).trim() : (payload.editReason ? String(payload.editReason).trim() : 'Admin invoice edit');
+    await recordAuditEventTx(client, {
+      companyId,
+      userId,
+      action: 'INVOICE_UPDATED',
+      entityType: 'INVOICE',
+      entityId: invoiceId,
+      oldValues: {
+        invoice_number: inv.invoice_number,
+        payment_status: inv.payment_status,
+        ...oldValues
+      },
+      newValues: {
+        invoice_number: inv.invoice_number,
+        payment_status: inv.payment_status,
+        edit_reason: editReason,
+        ...newValues
+      }
+    });
+
+    await client.query('COMMIT');
+
+    // Fetch and return complete updated invoice with items, payments, and refunds
+    return await getInvoiceById(companyId, invoiceId);
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
  * Creates and finalizes refund voucher + payment allocations for a PAID invoice.
  * Supports partial refunds, atomic concurrency locking, and idempotency key caching.
  */
@@ -2310,6 +2571,7 @@ module.exports = {
   voidInvoice,
   deleteInvoice,
   restoreInvoice,
+  adminUpdateInvoice,
   refundInvoice,
   changePaymentMode,
   getInvoiceById,

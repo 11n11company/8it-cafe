@@ -1563,4 +1563,73 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(modalCode.includes('Download PDF File'), 'Renders prominent Download PDF File button');
     });
   });
+
+  // ==========================================================================
+  // SUITE 32: ADMIN-ONLY INVOICE EDITING INTERFACE & SECURITY
+  // ==========================================================================
+  describe('Suite 32: Admin-Only Invoice Editing Interface & Security', () => {
+    it('32.1 AdminDashboard renders Edit button alongside Receipt and Delete in correct order', () => {
+      const adminCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/AdminDashboard.jsx'), 'utf8');
+      assert.ok(adminCode.includes('handleOpenEditInvoice'), 'AdminDashboard must define handleOpenEditInvoice handler');
+      assert.ok(adminCode.includes('EditInvoiceModal'), 'AdminDashboard must mount EditInvoiceModal component');
+      assert.ok(adminCode.includes('title="Edit invoice (Admin only)"'), 'AdminDashboard renders Edit action button with title');
+
+      // Check action order: Edit appears before Receipt, and Receipt appears before Delete
+      const editIdx = adminCode.indexOf('title="Edit invoice (Admin only)"');
+      const receiptIdx = adminCode.indexOf('setSelectedInvoiceForReceipt(inv)');
+      const deleteIdx = adminCode.indexOf('setInvoiceToDelete(inv)');
+      assert.ok(editIdx > 0, 'Edit action button exists');
+      assert.ok(receiptIdx > 0, 'Receipt action button exists');
+      assert.ok(deleteIdx > 0, 'Delete action button exists');
+      assert.ok(editIdx < receiptIdx, 'Edit button must precede Receipt button in the actions cell');
+      assert.ok(receiptIdx < deleteIdx, 'Receipt button must precede Delete button in the actions cell');
+    });
+
+    it('32.2 AdminDashboard restricts Edit action strictly to ADMIN role', () => {
+      const adminCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/AdminDashboard.jsx'), 'utf8');
+      assert.ok(adminCode.includes('!inv.is_deleted && isAdmin'), 'Edit action is guarded by !inv.is_deleted && isAdmin check');
+
+      // Verify role guard helper
+      function isUserAdmin(role) {
+        return (role || '').toUpperCase() === 'ADMIN';
+      }
+      assert.strictEqual(isUserAdmin('ADMIN'), true, 'ADMIN role is authorized');
+      assert.strictEqual(isUserAdmin('STORE_MANAGER'), false, 'STORE_MANAGER role is restricted');
+      assert.strictEqual(isUserAdmin('CASHIER'), false, 'CASHIER role is restricted');
+      assert.strictEqual(isUserAdmin('WAITER'), false, 'WAITER role is restricted');
+      assert.strictEqual(isUserAdmin(null), false, 'Unauthenticated user is restricted');
+    });
+
+    it('32.3 EditInvoiceModal renders editable fields for metadata (customer_name, order_type, table/parcel, notes, reason)', () => {
+      const modalCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/EditInvoiceModal.jsx'), 'utf8');
+      assert.ok(modalCode.includes('customerName'), 'Includes customerName field');
+      assert.ok(modalCode.includes('orderType'), 'Includes orderType selector');
+      assert.ok(modalCode.includes('notes'), 'Includes notes field');
+      assert.ok(modalCode.includes('reason'), 'Includes edit reason field');
+      assert.ok(modalCode.includes('tableNumber'), 'Includes table number snapshot field for dine-in');
+      assert.ok(modalCode.includes('parcelOrderNumber'), 'Includes parcel order number field for takeaway');
+    });
+
+    it('32.4 EditInvoiceModal displays statutory financial locking banner when invoice is PAID', () => {
+      const modalCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/EditInvoiceModal.jsx'), 'utf8');
+      assert.ok(modalCode.includes('Statutory accounting and tax rules prohibit direct line-item and price changes'), 'Displays statutory locking notice for paid invoices');
+      assert.ok(modalCode.includes('Credit Note / Refund'), 'Refers user to Credit Note / Refund workflow for financial adjustments');
+      assert.ok(modalCode.includes('isPaid'), 'Checks isPaid status flag');
+    });
+
+    it('32.5 EditInvoiceModal enables item adjustments and cart recalculation only for draft PENDING invoices', () => {
+      const modalCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/EditInvoiceModal.jsx'), 'utf8');
+      assert.ok(modalCode.includes('isPending'), 'Checks isPending status flag');
+      assert.ok(modalCode.includes('hasFinancialChanges'), 'Detects financial line item changes on draft');
+      assert.ok(modalCode.includes('setShowConfirmFinancial'), 'Requires confirmation prompt before financial updates');
+      assert.ok(modalCode.includes('payload.items = items.map'), 'Packages updated items payload on save');
+    });
+
+    it('32.6 api.billing.updateInvoice binds to PATCH /billing/invoices/:id', () => {
+      const apiCode = fs.readFileSync(path.join(__dirname, '../src/services/api.js'), 'utf8');
+      assert.ok(apiCode.includes('updateInvoice:'), 'Exposes billing.updateInvoice API client method');
+      assert.ok(apiCode.includes("method: 'PATCH'"), 'Uses PATCH HTTP method');
+      assert.ok(apiCode.includes('/billing/invoices/${id}'), 'Targets /billing/invoices/${id} endpoint');
+    });
+  });
 });

@@ -420,6 +420,45 @@ function createBillingRouter(dependencies = {}) {
   );
 
   /**
+   * PATCH /api/v1/billing/invoices/:id
+   * PUT /api/v1/billing/invoices/:id
+   * Admin-Only Invoice Editing.
+   * Strictly restricted to global ADMIN users with tenant isolation, concurrency protection,
+   * immutable audit logging, and statutory financial integrity guards.
+   */
+  const handleAdminUpdateInvoice = async (req, res, next) => {
+    const timestamp = new Date().toISOString();
+    const requestId = req.id || null;
+
+    try {
+      const companyId = req.tenant.companyId;
+      const userId = req.user.id;
+      const invoiceId = req.params.id;
+
+      const result = await billingService.adminUpdateInvoice(companyId, userId, invoiceId, req.body);
+
+      return res.status(200).json({
+        success: true,
+        data: result,
+        message: 'Invoice updated successfully',
+        meta: { timestamp, requestId }
+      });
+    } catch (err) {
+      if (err.statusCode) {
+        return res.status(err.statusCode).json({
+          success: false,
+          error: { code: err.code || 'INVOICE_UPDATE_ERROR', message: err.message },
+          meta: { timestamp, requestId }
+        });
+      }
+      return next(err);
+    }
+  };
+
+  router.patch('/invoices/:id', authenticate, authorizeRoles('ADMIN'), handleAdminUpdateInvoice);
+  router.put('/invoices/:id', authenticate, authorizeRoles('ADMIN'), handleAdminUpdateInvoice);
+
+  /**
    * POST /api/v1/billing/invoices/:id/refund
    * Issues and finalizes customer refund voucher and payment allocations (ADMIN, STORE_MANAGER).
    */
