@@ -1730,5 +1730,14 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(escPosCode.includes('Swagathamad Kottakkal Malappuram Kerala'), 'EscPosBuilder default address is Swagathamad Kottakkal Malappuram Kerala');
       assert.ok(!escPosCode.includes("8it Cafe & Seri's Hub POS System"), 'EscPosBuilder footer omits POS system software branding');
     });
+
+    it('33.6 Provisioned Android Print Agents table supports horizontal scrolling and maintains full column width for Delete button visibility', () => {
+      const printerAdminCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/PrinterAgentAdmin.jsx'), 'utf8');
+      const cssCode = fs.readFileSync(path.join(__dirname, '../src/index.css'), 'utf8');
+      assert.ok(printerAdminCode.includes('className="table-responsive"'), 'Wraps agent table in table-responsive container');
+      assert.ok(printerAdminCode.includes("overflowX: 'auto'"), 'Enables horizontal scroll on table container');
+      assert.ok(printerAdminCode.includes("minWidth: '1200px'"), 'Sets minWidth on table to prevent column clipping');
+      assert.ok(cssCode.includes('.admin-table-card') && cssCode.includes('overflow-x: auto'), 'CSS admin-table-card allows horizontal scrolling');
+    });
   });
 });

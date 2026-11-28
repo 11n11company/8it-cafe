@@ -1103,20 +1103,21 @@ export function PrinterAgentAdmin() {
         </div>
 
         <div className="admin-table-card">
-          <table className="admin-table">
-            <thead>
-              <tr>
-                <th>Device Code</th>
-                <th>Device Name</th>
-                <th>Device Type</th>
-                <th>Allowed Capabilities</th>
-                <th>Connection Status</th>
-                <th>Last Heartbeat</th>
-                <th>Reported Tablet IP</th>
-                <th>Credential Status</th>
-                <th style={{ textAlign: 'right' }}>Security Actions</th>
-              </tr>
-            </thead>
+          <div className="table-responsive" style={{ overflowX: 'auto', width: '100%', WebkitOverflowScrolling: 'touch' }}>
+            <table className="admin-table" style={{ minWidth: '1200px' }}>
+              <thead>
+                <tr>
+                  <th>Device Code</th>
+                  <th>Device Name</th>
+                  <th>Device Type</th>
+                  <th>Allowed Capabilities</th>
+                  <th>Connection Status</th>
+                  <th>Last Heartbeat</th>
+                  <th>Reported Tablet IP</th>
+                  <th>Credential Status</th>
+                  <th style={{ textAlign: 'right', whiteSpace: 'nowrap', minWidth: '220px' }}>Security Actions</th>
+                </tr>
+              </thead>
             <tbody>
               {loading ? (
                 <tr>
@@ -1245,8 +1246,8 @@ export function PrinterAgentAdmin() {
                           </span>
                         )}
                       </td>
-                      <td style={{ textAlign: 'right' }}>
-                        <div style={{ display: 'inline-flex', gap: '6px', justifyContent: 'flex-end' }}>
+                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'inline-flex', gap: '6px', justifyContent: 'flex-end', alignItems: 'center', whiteSpace: 'nowrap' }}>
                           {isAdmin && (
                             <>
                               <Button
@@ -1254,6 +1255,7 @@ export function PrinterAgentAdmin() {
                                 size="sm"
                                 onClick={() => setRotateTargetAgent(ag)}
                                 title="Rotate Credential (invalidates current tokens)"
+                                style={{ whiteSpace: 'nowrap' }}
                               >
                                 <RotateCw size={13} style={{ marginRight: '4px' }} />
                                 Rotate Key
@@ -1262,7 +1264,7 @@ export function PrinterAgentAdmin() {
                                 <Button
                                   variant="outline"
                                   size="sm"
-                                  style={{ color: '#D97706', borderColor: '#FCD34D' }}
+                                  style={{ color: '#D97706', borderColor: '#FCD34D', whiteSpace: 'nowrap' }}
                                   onClick={() => setRevokeTargetAgent(ag)}
                                   title="Revoke Print Agent (deactivates credential)"
                                 >
@@ -1275,7 +1277,8 @@ export function PrinterAgentAdmin() {
                                 style={{
                                   backgroundColor: '#DC2626',
                                   borderColor: '#DC2626',
-                                  color: '#FFFFFF'
+                                  color: '#FFFFFF',
+                                  whiteSpace: 'nowrap'
                                 }}
                                 onClick={() => setDeleteTargetAgent(ag)}
                                 title="Permanently delete provisioned print agent"
@@ -1294,6 +1297,7 @@ export function PrinterAgentAdmin() {
             </tbody>
           </table>
         </div>
+      </div>
       </div>
 
       {/* ===================================================================
