@@ -1610,10 +1610,10 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(modalCode.includes('parcelOrderNumber'), 'Includes parcel order number field for takeaway');
     });
 
-    it('32.4 EditInvoiceModal displays statutory financial locking banner when invoice is PAID', () => {
+    it('32.4 EditInvoiceModal locks line items and displays paid statutory footer notice when invoice is PAID', () => {
       const modalCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/EditInvoiceModal.jsx'), 'utf8');
-      assert.ok(modalCode.includes('Statutory accounting and tax rules prohibit direct line-item and price changes'), 'Displays statutory locking notice for paid invoices');
-      assert.ok(modalCode.includes('Credit Note / Refund'), 'Refers user to Credit Note / Refund workflow for financial adjustments');
+      assert.ok(modalCode.includes('Paid statutory invoice: Non-financial fields only'), 'Displays statutory non-financial notice for paid invoices in footer');
+      assert.ok(modalCode.includes('(Locked)'), 'Displays (Locked) label for line items section on paid invoices');
       assert.ok(modalCode.includes('isPaid'), 'Checks isPaid status flag');
     });
 

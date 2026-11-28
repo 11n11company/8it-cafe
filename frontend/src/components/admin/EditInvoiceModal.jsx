@@ -223,29 +223,6 @@ export function EditInvoiceModal({ isOpen, onClose, invoice, onInvoiceSaved }) {
           </div>
         )}
 
-        {/* Invoice Status & Financial Policy Banner */}
-        {isPaid && (
-          <div
-            style={{
-              padding: '12px 14px',
-              borderRadius: '8px',
-              background: '#EFF6FF',
-              color: '#1E40AF',
-              border: '1px solid #BFDBFE',
-              fontSize: '0.82rem',
-              lineHeight: 1.45
-            }}
-          >
-            <strong>ℹ️ Finalized &amp; Paid Invoice</strong>
-            <p style={{ marginTop: '4px', marginBottom: 0 }}>
-              Statutory accounting and tax rules prohibit direct line-item and price changes on settled invoices to
-              preserve payment reconciliation. Customer name, order type, table/parcel references, and notes can be edited
-              freely. For monetary adjustments or line-item changes, please use the <strong>Credit Note / Refund</strong>{' '}
-              workflow.
-            </p>
-          </div>
-        )}
-
         {isPending && (
           <div
             style={{
