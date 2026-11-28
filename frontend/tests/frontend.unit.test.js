@@ -1536,6 +1536,45 @@ describe('Frontend POS & Administration Interface Tests', () => {
       const historyCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/InvoiceHistoryModal.jsx'), 'utf8');
       assert.ok(historyCode.includes('CUSTOMER: {selectedInvoice.customer_name}'), 'Renders CUSTOMER in invoice details drawer');
     });
+
+    it('30.5 Cashier Complete Payment: Print Bill directly triggers print without opening intermediate ReceiptModal', () => {
+      const posCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/POSScreen.jsx'), 'utf8');
+      const tableCode = fs.readFileSync(path.join(__dirname, '../src/components/cashier/CashierTableView.jsx'), 'utf8');
+      const receiptCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/ReceiptModal.jsx'), 'utf8');
+      const cssCode = fs.readFileSync(path.join(__dirname, '../src/index.css'), 'utf8');
+
+      // 1. ReceiptModal exports ReceiptContent for offscreen print rendering
+      assert.ok(receiptCode.includes('export function ReceiptContent'), 'ReceiptModal exports ReceiptContent for direct rendering');
+
+      // 2. POSScreen direct print handling
+      assert.ok(posCode.includes('setDirectPrintInvoice(invoice)'), 'POSScreen sets directPrintInvoice on checkout success');
+      assert.ok(posCode.includes('window.print()'), 'POSScreen directly invokes window.print()');
+      assert.ok(posCode.includes('receipt-direct-print-wrapper'), 'POSScreen mounts receipt-direct-print-wrapper in DOM');
+
+      // 3. CashierTableView direct print handling
+      assert.ok(tableCode.includes('setDirectPrintInvoice(invoice)'), 'CashierTableView sets directPrintInvoice on checkout success');
+      assert.ok(tableCode.includes('window.print()'), 'CashierTableView directly invokes window.print()');
+      assert.ok(tableCode.includes('receipt-direct-print-wrapper'), 'CashierTableView mounts receipt-direct-print-wrapper in DOM');
+
+      // 4. CSS offscreen styling
+      assert.ok(cssCode.includes('.receipt-direct-print-wrapper'), 'CSS defines .receipt-direct-print-wrapper');
+    });
+
+    it('30.6 Company Settings allows editing GSTIN and reflects dynamically in bill without hardcoded fallback', () => {
+      const companyAdminCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/CompanyBrandAdmin.jsx'), 'utf8');
+      const receiptCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/ReceiptModal.jsx'), 'utf8');
+
+      // 1. Company profile edit modal provides GSTIN / Tax ID field
+      assert.ok(companyAdminCode.includes('GSTIN / Tax ID'), 'CompanyBrandAdmin renders GSTIN / Tax ID label in edit modal');
+      assert.ok(companyAdminCode.includes('companyForm.gstin'), 'CompanyBrandAdmin binds input to companyForm.gstin');
+      assert.ok(companyAdminCode.includes('maxLength={15}'), 'CompanyBrandAdmin limits GSTIN input to 15 characters');
+
+      // 2. ReceiptModal dynamically reads GSTIN from invoice snapshot or company
+      assert.ok(receiptCode.includes('displayGstin'), 'ReceiptModal computes displayGstin');
+      assert.ok(receiptCode.includes('invoice.company_gstin_snapshot ||'), 'ReceiptModal checks invoice snapshot for GSTIN');
+      assert.ok(!receiptCode.includes("'32AAACA0000A1Z5'"), 'ReceiptModal must not hardcode 32AAACA0000A1Z5');
+      assert.ok(receiptCode.includes('GSTIN: {displayGstin}'), 'ReceiptModal renders dynamic GSTIN');
+    });
   });
 
   // ==========================================================================
@@ -1649,6 +1688,47 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(apiCode.includes('updateInvoice:'), 'Exposes billing.updateInvoice API client method');
       assert.ok(apiCode.includes("method: 'PATCH'"), 'Uses PATCH HTTP method');
       assert.ok(apiCode.includes('/billing/invoices/${id}'), 'Targets /billing/invoices/${id} endpoint');
+    });
+  });
+
+  // ==========================================================================
+  // SUITE 33: POS RECEIPT & KITCHEN ORDER TICKET (KOT) REDESIGN
+  // ==========================================================================
+  describe('Suite 33: POS Receipt & Kitchen Order Ticket (KOT) Redesign', () => {
+    it('33.1 Customer Tax Invoice displays 8bit Cafe & Seri’s Hub with Title Case address centered', () => {
+      const receiptCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/ReceiptModal.jsx'), 'utf8');
+      assert.ok(receiptCode.includes("8bit Cafe & Seri's Hub"), 'Receipt displays 8bit Cafe & Seri’s Hub');
+      assert.ok(receiptCode.includes('Swagathamad Kottakkal Malappuram Kerala'), 'Receipt displays Title Case address Swagathamad Kottakkal Malappuram Kerala');
+      assert.ok(receiptCode.includes('receipt-address'), 'Receipt renders address with receipt-address styling');
+    });
+
+    it('33.2 Customer Tax Invoice conditionally renders customer name and omits for empty/invalid values', () => {
+      const receiptCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/ReceiptModal.jsx'), 'utf8');
+      assert.ok(receiptCode.includes('customerName &&'), 'Receipt conditionally renders customerName');
+      assert.ok(receiptCode.includes('isInvalidCustomer'), 'Validates customer name against invalid placeholders');
+      assert.ok(receiptCode.includes("'n/a'") || receiptCode.includes('guest'), 'Filters out placeholder customer names');
+    });
+
+    it('33.3 Customer Tax Invoice table retains ITEM, QTY, RATE, AMOUNT columns and prominent total', () => {
+      const receiptCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/ReceiptModal.jsx'), 'utf8');
+      assert.ok(receiptCode.includes('ITEM') && receiptCode.includes('QTY') && receiptCode.includes('RATE') && receiptCode.includes('AMOUNT'), 'Table headers match ITEM, QTY, RATE, AMOUNT');
+      assert.ok(receiptCode.includes('receipt-grand-total'), 'Grand Total has prominent class');
+    });
+
+    it('33.4 Customer Tax Invoice footer displays ONLY thank you message without software branding', () => {
+      const receiptCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/ReceiptModal.jsx'), 'utf8');
+      assert.ok(receiptCode.includes('Thank you for visiting! Have a wonderful day.'), 'Displays single thank-you message');
+      assert.ok(!receiptCode.includes("8bit Cafe & Seri's Hub POS System"), 'Omits POS system software branding from customer invoice footer');
+      assert.ok(!receiptCode.includes("8it Cafe & Seri's Hub POS System"), 'Omits old software branding from customer invoice footer');
+    });
+
+    it('33.5 EscPosBuilder KOT removes TOTAL KITCHEN ITEMS and unique lines count completely', () => {
+      const escPosCode = fs.readFileSync(path.join(__dirname, '../../android-print-agent/app/src/main/java/com/eightitcafe/printagent/escpos/EscPosBuilder.kt'), 'utf8');
+      assert.ok(!escPosCode.includes('TOTAL KITCHEN ITEMS:'), 'EscPosBuilder KOT generator removes TOTAL KITCHEN ITEMS line');
+      assert.ok(!escPosCode.includes('unique lines'), 'EscPosBuilder KOT generator removes unique lines count');
+      assert.ok(escPosCode.includes('[ END OF KITCHEN ORDER ]'), 'KOT ends cleanly with END OF KITCHEN ORDER');
+      assert.ok(escPosCode.includes('Swagathamad Kottakkal Malappuram Kerala'), 'EscPosBuilder default address is Swagathamad Kottakkal Malappuram Kerala');
+      assert.ok(!escPosCode.includes("8it Cafe & Seri's Hub POS System"), 'EscPosBuilder footer omits POS system software branding');
     });
   });
 });

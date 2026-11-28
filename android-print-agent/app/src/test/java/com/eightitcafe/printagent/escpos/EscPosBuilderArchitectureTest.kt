@@ -120,16 +120,115 @@ class EscPosBuilderArchitectureTest {
         val builder = EscPosBuilder(config)
         val payloadWithoutCustomer = PrintJobPayload(
             title = "TAX INVOICE",
-            header = "8it Cafe",
+            header = "8bit Cafe & Seri's Hub",
             invoiceNumber = "INV-2026-0002",
             customerName = null,
-            items = listOf(PrintJobItem(itemName = "Espresso", brandName = "8it Cafe", quantity = 1, unitPrice = 120.0, lineTotal = 120.0))
+            items = listOf(PrintJobItem(itemName = "Espresso", brandName = "8bit Cafe", quantity = 1, unitPrice = 120.0, lineTotal = 120.0))
         )
 
         val bytes = builder.buildReceipt(payloadWithoutCustomer)
         val text = String(bytes, Charsets.UTF_8)
 
         assertFalse(text.contains("CUSTOMER:"))
+    }
+
+    @Test
+    fun omitsTotalKitchenItemsAndUniqueLinesFromKot() {
+        val config = PrinterDeviceConfig(
+            paperWidthMm = 80,
+            charactersPerLine = 48,
+            autoCutter = true
+        )
+        val builder = EscPosBuilder(config)
+        val payload = PrintJobPayload(
+            title = "PARCEL / TAKEAWAY ORDER",
+            header = "8bit Cafe & Seri's Hub",
+            orderType = "PARCEL",
+            parcelOrderNumber = "PCL-20261128-XXXX",
+            kotNumber = "KOT-PCL-00023",
+            cashierName = "Shibil",
+            items = listOf(
+                PrintJobItem(itemName = "Classic Cold Brew", brandName = "8bit Cafe", quantity = 1),
+                PrintJobItem(itemName = "Grilled Chicken Club Sandwich", brandName = "Seri's Hub", quantity = 2, notes = "Extra spicy")
+            )
+        )
+
+        val bytes = builder.buildKot(payload)
+        val text = String(bytes, Charsets.UTF_8)
+
+        // Strict requirement: TOTAL KITCHEN ITEMS and unique lines must be completely removed
+        assertFalse(text.contains("TOTAL KITCHEN ITEMS"))
+        assertFalse(text.contains("unique lines"))
+        assertTrue(text.contains("8bit Cafe & Seri's Hub"))
+        assertTrue(text.contains("PARCEL / TAKEAWAY ORDER"))
+        assertTrue(text.contains("KOT-PCL-00023"))
+        assertTrue(text.contains("REF: PCL-20261128-XXXX"))
+        assertTrue(text.contains("CASHIER: Shibil"))
+        assertTrue(text.contains("[ BRAND: 8BIT CAFE ]"))
+        assertTrue(text.contains("Classic Cold Brew"))
+        assertTrue(text.contains("[ BRAND: SERI'S HUB ]"))
+        assertTrue(text.contains("Grilled Chicken Club Sandwich"))
+        assertTrue(text.contains("* Note: Extra spicy *"))
+        assertTrue(text.contains("[ END OF KITCHEN ORDER ]"))
+    }
+
+    @Test
+    fun formatsCustomerTaxInvoiceWithAddressAndCleanFooter() {
+        val config = PrinterDeviceConfig(
+            paperWidthMm = 80,
+            charactersPerLine = 48,
+            autoCutter = true
+        )
+        val builder = EscPosBuilder(config)
+        val payload = PrintJobPayload(
+            title = "TAX INVOICE",
+            header = "8bit Cafe & Seri's Hub",
+            address = null, // Should default to Swagathamad Kottakkal Malappuram Kerala
+            invoiceNumber = "INV-202611-00024",
+            cashierName = "Shibil",
+            customerName = "John",
+            items = listOf(PrintJobItem(itemName = "Classic Cold Brew", brandName = "8bit Cafe", quantity = 1, unitPrice = 170.0, lineTotal = 170.0)),
+            subtotalGross = 170.0,
+            totalTaxableAmount = 161.90,
+            totalCgstAmount = 4.05,
+            totalSgstAmount = 4.05,
+            grandTotal = 170.0
+        )
+
+        val bytes = builder.buildReceipt(payload)
+        val text = String(bytes, Charsets.UTF_8)
+
+        assertTrue(text.contains("8bit Cafe & Seri's Hub"))
+        assertTrue(text.contains("Swagathamad Kottakkal Malappuram Kerala"))
+        assertTrue(text.contains("CUSTOMER: John"))
+        assertTrue(text.contains("Thank you for visiting! Have a wonderful day."))
+        // Ensure software branding was removed
+        assertFalse(text.contains("8it Cafe & Seri's Hub POS System"))
+        assertFalse(text.contains("8bit Cafe & Seri's Hub POS System"))
+    }
+
+    @Test
+    fun omitsCustomerLineForInvalidCustomerNames() {
+        val config = PrinterDeviceConfig(
+            paperWidthMm = 80,
+            charactersPerLine = 48,
+            autoCutter = true
+        )
+        val builder = EscPosBuilder(config)
+
+        val invalidNames = listOf("N/A", "n/a", "Guest", "guest", "null", "undefined", "-", "none", "   ")
+        for (invalid in invalidNames) {
+            val payload = PrintJobPayload(
+                title = "TAX INVOICE",
+                header = "8bit Cafe & Seri's Hub",
+                invoiceNumber = "INV-2026-TEST",
+                customerName = invalid,
+                items = listOf(PrintJobItem(itemName = "Espresso", brandName = "8bit Cafe", quantity = 1, unitPrice = 120.0, lineTotal = 120.0))
+            )
+            val bytes = builder.buildReceipt(payload)
+            val text = String(bytes, Charsets.UTF_8)
+            assertFalse("Should omit customer line for '$invalid'", text.contains("CUSTOMER:"))
+        }
     }
 
     private fun bytesContains(source: ByteArray, target: ByteArray): Boolean {

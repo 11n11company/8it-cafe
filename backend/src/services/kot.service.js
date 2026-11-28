@@ -149,7 +149,7 @@ async function dispatchKotToKitchenPrinters(client, {
     const jobPayload = {
       orderType,
       title,
-      header: "8itcafe & Seri's Hub",
+      header: "8bit Cafe & Seri's Hub",
       kotId,
       kotNumber,
       parcelOrderNumber: orderType === 'PARCEL' ? parcelOrderNumber : null,
@@ -997,7 +997,7 @@ async function cancelKot(companyId, userId, kotId, { reason, itemIds = null } = 
       const cancellationPayload = {
         jobType: 'KOT_CANCELLATION',
         title: '*** KOT CANCELLATION ***',
-        header: "8itcafe & Seri's Hub",
+        header: "8bit Cafe & Seri's Hub",
         watermark: '*** CANCELLED ***',
         kotId: kot.id,
         kotNumber: kot.kot_number,

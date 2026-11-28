@@ -7,7 +7,7 @@ import { api } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 
 export function CompanyBrandAdmin() {
-  const { hasRole, hasPermission } = useAuth();
+  const { hasRole, hasPermission, refreshUser } = useAuth();
   const canManageBrands = hasRole('ADMIN') || hasPermission('brand:create');
 
   const [company, setCompany] = useState(null);
@@ -52,12 +52,13 @@ export function CompanyBrandAdmin() {
 
   const handleOpenEditCompany = () => {
     setCompanyForm({
-      legal_name: company?.legal_name || '',
-      trade_name: company?.trade_name || '',
+      legal_name: company?.legal_name || company?.legalName || '',
+      trade_name: company?.trade_name || company?.tradeName || '',
+      gstin: company?.gstin || '',
       phone: company?.phone || '',
       email: company?.email || '',
-      address_line1: company?.address_line1 || '',
-      address_line2: company?.address_line2 || '',
+      address_line1: company?.address_line1 || company?.addressLine1 || '',
+      address_line2: company?.address_line2 || company?.addressLine2 || '',
       city: company?.city || '',
       pincode: company?.pincode || ''
     });
@@ -65,11 +66,24 @@ export function CompanyBrandAdmin() {
   };
 
   const handleSaveCompany = async () => {
+    if (!companyForm.legal_name?.trim()) {
+      alert('Legal Name is required');
+      return;
+    }
+    if (companyForm.gstin?.trim()) {
+      const gstinTrimmed = companyForm.gstin.trim().toUpperCase();
+      if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(gstinTrimmed)) {
+        alert('Invalid GSTIN format. Expected 15-character Indian GSTIN (e.g. 32AAACA0000A1Z0)');
+        return;
+      }
+    }
     setSubmitting(true);
     try {
       const res = await api.company.update(companyForm);
       setCompany(res.data);
       setCompanyModalOpen(false);
+      if (refreshUser) refreshUser();
+      await loadData();
     } catch (err) {
       alert(err.message || 'Failed to update company');
     } finally {
@@ -179,7 +193,7 @@ export function CompanyBrandAdmin() {
           </div>
           <div>
             <span className="text-xs text-muted block">State / Jurisdiction</span>
-            <span>{company?.state_name} (Code: {company?.state_code})</span>
+            <span>{company?.state_name || company?.stateName || '—'} (Code: {company?.state_code || company?.stateCode || '—'})</span>
           </div>
           <div>
             <span className="text-xs text-muted block">Contact Phone / Email</span>
@@ -187,7 +201,7 @@ export function CompanyBrandAdmin() {
           </div>
           <div style={{ gridColumn: 'span 2' }}>
             <span className="text-xs text-muted block">Registered Address</span>
-            <span>{company?.address_line1} {company?.address_line2}, {company?.city} - {company?.pincode}</span>
+            <span>{company?.address_line1 || company?.addressLine1 || '—'} {company?.address_line2 || company?.addressLine2 ? `, ${company.address_line2 || company.addressLine2}` : ''}, {company?.city} - {company?.pincode}</span>
           </div>
         </div>
       </div>
@@ -288,6 +302,21 @@ export function CompanyBrandAdmin() {
                 value={companyForm.trade_name}
                 onChange={(e) => setCompanyForm({ ...companyForm, trade_name: e.target.value })}
               />
+            </div>
+            <div className="form-group">
+              <label className="form-label">GSTIN / Tax ID *</label>
+              <input
+                type="text"
+                className="form-control"
+                placeholder="e.g. 32AAACA0000A1Z0"
+                maxLength={15}
+                style={{ fontFamily: 'monospace', textTransform: 'uppercase', letterSpacing: '0.5px' }}
+                value={companyForm.gstin || ''}
+                onChange={(e) => setCompanyForm({ ...companyForm, gstin: e.target.value.toUpperCase().trim() })}
+              />
+              <small style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginTop: '3px' }}>
+                15-character Indian GSTIN (State prefix: {company?.state_code || company?.stateCode || '32'})
+              </small>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
               <div className="form-group">

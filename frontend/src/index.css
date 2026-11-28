@@ -1816,12 +1816,35 @@ h1, h2, h3, h4 {
 /* ==========================================================================
    Print Receipt Layout (@media print) - 80mm POS Thermal Printer
    ========================================================================== */
+.receipt-direct-print-wrapper {
+  position: fixed;
+  left: -9999px;
+  top: -9999px;
+  width: 80mm;
+  height: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  z-index: -9999;
+}
+
 @page {
   size: 80mm auto;
   margin: 0;
 }
 
 @media print {
+  .receipt-direct-print-wrapper {
+    position: static !important;
+    left: auto !important;
+    top: auto !important;
+    width: 80mm !important;
+    height: auto !important;
+    overflow: visible !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    display: block !important;
+  }
   html, body {
     width: 80mm !important;
     min-width: 80mm !important;

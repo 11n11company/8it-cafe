@@ -61,6 +61,27 @@ class EscPosBuilder(
             .replace("\u20B9", "Rs. ")
     }
 
+    private fun isValidCustomerName(name: String?): Boolean {
+        if (name.isNullOrBlank()) return false
+        val trimmed = name.trim().lowercase(Locale.getDefault())
+        return trimmed != "n/a" &&
+                trimmed != "na" &&
+                trimmed != "guest" &&
+                trimmed != "null" &&
+                trimmed != "undefined" &&
+                trimmed != "-" &&
+                trimmed != "none"
+    }
+
+    private fun formatTitleCase(input: String): String {
+        return input.split(" ")
+            .filter { it.isNotEmpty() }
+            .joinToString(" ") { word ->
+                word.lowercase(Locale.getDefault())
+                    .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
+            }
+    }
+
     fun wrapText(text: String, maxWidth: Int): List<String> {
         if (text.length <= maxWidth) return listOf(text)
         val words = text.split(" ")
@@ -186,11 +207,11 @@ class EscPosBuilder(
 
         // Shop Branding Header
         doubleSize(true).bold(true)
-        line(payload.header.ifEmpty { "8itcafe & Seri's Hub" })
+        line(payload.header.ifEmpty { "8bit Cafe & Seri's Hub" })
         doubleSize(false)
 
         bold(true)
-        line(payload.title.ifEmpty { if (payload.orderType == "PARCEL") "PARCEL / TAKEAWAY ORDER" else "DINE-IN ORDER" })
+        line(payload.title.ifEmpty { if (payload.orderType == "PARCEL") "PARCEL / TAKEAWAY ORDER" else "DINE-IN KOT" })
         bold(false)
 
         if (payload.isReprint) {
@@ -203,64 +224,63 @@ class EscPosBuilder(
             line("*** ADDITIONAL ORDER (BATCH #$batch) ***")
             bold(false)
         }
-        doubleDivider()
+        divider('-')
 
         alignLeft()
         val kotNum = payload.kotNumber ?: "KOT-${System.currentTimeMillis() % 100000}"
-        val invNum = payload.invoiceNumber ?: "N/A"
         val batchStr = payload.batchNumber?.let { " (B#$it)" } ?: ""
-        twoColumns("KOT: $kotNum$batchStr", "INV: $invNum")
+        line("ORDER: $kotNum$batchStr")
 
         val orderTypeLabel = if (payload.orderType == "PARCEL") "PARCEL / TAKEAWAY" else "DINE-IN"
-        val tableOrParcel = if (payload.orderType == "PARCEL") {
-            "REF: ${payload.parcelOrderNumber ?: "COUNTER"}"
+        line("TYPE: $orderTypeLabel")
+
+        if (payload.orderType == "PARCEL") {
+            line("REF: ${payload.parcelOrderNumber ?: "COUNTER"}")
         } else {
-            "TABLE: ${payload.tableNumber ?: "N/A"}"
+            line("TABLE: ${payload.tableNumber ?: "N/A"}")
         }
-        twoColumns("TYPE: $orderTypeLabel", tableOrParcel)
 
-        val staffName = payload.waiterName ?: payload.cashierName ?: "Staff"
-        val staffRole = if (payload.waiterName != null) "WAITER: $staffName" else "CASHIER: $staffName"
-        val timeStr = SimpleDateFormat("dd-MMM-yyyy HH:mm", Locale.getDefault()).format(Date())
-        twoColumns(staffRole, timeStr)
+        if (!payload.invoiceNumber.isNullOrBlank() && payload.invoiceNumber != "N/A") {
+            line("INV: ${payload.invoiceNumber}")
+        }
 
-        doubleDivider()
+        val staffName = payload.cashierName ?: payload.waiterName ?: "Staff"
+        val staffRole = if (payload.waiterName != null && payload.cashierName == null) "WAITER: $staffName" else "CASHIER: $staffName"
+        line(staffRole)
+
+        val timeStr = SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.getDefault()).format(Date())
+        line("DATE: $timeStr")
+
+        divider('-')
         bold(true)
-        twoColumns("QTY  ITEM DESCRIPTION", "NOTES")
+        val is58mm = cpl <= 35
+        if (is58mm) {
+            line("QTY  ITEM DESCRIPTION   NOTES")
+        } else {
+            line("QTY     ITEM DESCRIPTION       NOTES")
+        }
         bold(false)
         divider('-')
 
         // Group items by brand for kitchen clarity
-        val groupedByBrand = payload.items.groupBy { it.brandName.ifEmpty { "General" } }
+        val groupedByBrand = payload.items.groupBy { it.brandName.ifEmpty { "8BIT CAFE" } }
 
         for ((brand, items) in groupedByBrand) {
             bold(true)
-            line("[ BRAND: ${brand.uppercase()} ]")
+            line("[ BRAND: ${brand.uppercase(Locale.getDefault())} ]")
             bold(false)
 
             for (item in items) {
-                val qtyStr = "${item.quantity}".padEnd(4)
-                val itemStr = "$qtyStr ${item.itemName}"
-                val notesStr = item.notes?.let { "* $it *" } ?: ""
-
-                if (notesStr.isNotEmpty() && itemStr.length + notesStr.length + 1 > cpl) {
-                    line(itemStr)
-                    alignRight().line(notesStr).alignLeft()
-                } else if (notesStr.isNotEmpty()) {
-                    twoColumns(itemStr, notesStr)
-                } else {
-                    line(itemStr)
+                val qtyStr = "${item.quantity}".padEnd(if (is58mm) 5 else 8)
+                line("$qtyStr${item.itemName}")
+                if (!item.notes.isNullOrBlank()) {
+                    line("        * Note: ${item.notes.trim()} *")
                 }
             }
             divider('-')
         }
 
         alignCenter()
-        val totalKitchenItems = payload.items.sumOf { it.quantity }
-        bold(true)
-        line("TOTAL KITCHEN ITEMS: $totalKitchenItems (${payload.items.size} unique lines)")
-        bold(false)
-        doubleDivider()
         line("[ END OF KITCHEN ORDER ]")
 
         cut()
@@ -277,39 +297,51 @@ class EscPosBuilder(
 
         // Shop Branding Header
         doubleSize(true).bold(true)
-        line(payload.header.ifEmpty { "8itcafe & Seri's Hub" })
+        line(payload.header.ifEmpty { "8bit Cafe & Seri's Hub" })
         doubleSize(false)
 
         bold(true)
         line(payload.title.ifEmpty { "TAX INVOICE" })
         bold(false)
 
-        if (payload.address != null) line(payload.address)
-        if (payload.gstin != null) line("GSTIN: ${payload.gstin}")
-        doubleDivider()
+        val rawAddress = payload.address?.trim()
+        val defaultAddress = "Swagathamad Kottakkal Malappuram Kerala"
+        val addressToPrint = if (rawAddress.isNullOrBlank() || rawAddress.contains("Main Street", ignoreCase = true)) {
+            defaultAddress
+        } else {
+            formatTitleCase(rawAddress)
+        }
+        line(addressToPrint)
+
+        if (!payload.gstin.isNullOrBlank()) {
+            line("GSTIN: ${payload.gstin}")
+        }
+        divider('-')
 
         alignLeft()
-        twoColumns("INVOICE: ${payload.invoiceNumber ?: "N/A"}", SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date()))
+        val dateFormatted = SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.getDefault()).format(Date())
+        twoColumns("INVOICE: ${payload.invoiceNumber ?: "N/A"}", dateFormatted)
         val orderTypeDesc = if (payload.orderType == "PARCEL") {
-            "PARCEL (Ref: ${payload.parcelOrderNumber ?: "Counter"})"
+            "PARCEL" + (if (!payload.parcelOrderNumber.isNullOrBlank()) " (Ref: ${payload.parcelOrderNumber})" else "")
         } else {
-            "DINE-IN (Table: ${payload.tableNumber ?: "N/A"})"
+            "DINE-IN" + (if (!payload.tableNumber.isNullOrBlank()) " (Table: ${payload.tableNumber})" else "")
         }
-        twoColumns("ORDER: $orderTypeDesc", "CASHIER: ${payload.cashierName ?: "Cashier"}")
+        line("ORDER: $orderTypeDesc")
+        line("CASHIER: ${payload.cashierName ?: "Cashier"}")
 
-        if (!payload.customerName.isNullOrBlank()) {
-            line("CUSTOMER: ${payload.customerName.trim()}")
+        if (isValidCustomerName(payload.customerName)) {
+            line("CUSTOMER: ${payload.customerName!!.trim()}")
         }
 
         if (payload.isReprint) {
-            doubleDivider()
+            divider('-')
             alignCenter()
             bold(true)
             line("*** DUPLICATE / REPRINT ***")
             bold(false)
             alignLeft()
         }
-        doubleDivider()
+        divider('-')
 
         val is58mm = cpl <= 35
         val nameColWidth = if (is58mm) 14 else 22
@@ -370,8 +402,7 @@ class EscPosBuilder(
         divider('-')
 
         alignCenter()
-        line(payload.footer ?: "Thank you for visiting! Have a wonderful day.")
-        line("8it Cafe & Seri's Hub POS System")
+        line("Thank you for visiting! Have a wonderful day.")
 
         cut()
         return toByteArray()
@@ -385,7 +416,7 @@ class EscPosBuilder(
         alignCenter()
         doubleDivider()
         bold(true).doubleSize(true)
-        line(payload.header.ifEmpty { "8itcafe & Seri's Hub" })
+        line(payload.header.ifEmpty { "8bit Cafe & Seri's Hub" })
         doubleSize(false)
         line(payload.title.ifEmpty { "TEST PRINT" })
         doubleDivider()
@@ -421,7 +452,7 @@ class EscPosBuilder(
         bold(true).doubleSize(true)
         line("*** KOT CANCELLATION ***")
         doubleSize(false)
-        line(payload.header.ifEmpty { "8itcafe & Seri's Hub" })
+        line(payload.header.ifEmpty { "8bit Cafe & Seri's Hub" })
         doubleDivider()
 
         alignLeft()
@@ -467,7 +498,7 @@ class EscPosBuilder(
         alignCenter()
         doubleDivider()
         bold(true).doubleSize(true)
-        line("8itcafe & Seri's Hub")
+        line("8bit Cafe & Seri's Hub")
         doubleSize(false)
         line("PRINTER DIAGNOSTIC TEST")
         doubleDivider()

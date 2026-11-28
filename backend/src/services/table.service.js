@@ -417,7 +417,7 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
               const cancelPayload = {
                 jobType: 'KOT_CANCELLATION',
                 title: '*** KOT CANCELLATION / REDUCTION ***',
-                header: "8itcafe & Seri's Hub",
+                header: "8bit Cafe & Seri's Hub",
                 tableNumber: session.table_name,
                 waiterName: session.waiter_name || session.waiter_username || 'Staff',
                 cancellationReason: item.reason || item.notes || `Quantity reduced from ${prevSent} to ${newQuantity} by waiter`,

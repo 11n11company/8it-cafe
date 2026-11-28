@@ -208,9 +208,9 @@ export function ReportPdfModal({
       const taxBreakdown = reportData.taxBreakdown || [];
       const orderTypes = reportData.orderTypeBreakdown || {};
 
-      const tradeName = company?.trade_name || "8it Cafe & Seri's Hub";
-      const address = `${company?.address_line1 || 'Main Street Promenade'}, ${company?.city || 'Kozhikode'} - ${company?.pincode || '673001'}`;
-      const gstin = company?.gstin || '32AAACA0000A1Z5';
+      const tradeName = company?.trade_name || company?.tradeName || "8it Cafe & Seri's Hub";
+      const address = `${company?.address_line1 || company?.addressLine1 || 'Main Street Promenade'}, ${company?.city || 'Kozhikode'} - ${company?.pincode || '673001'}`;
+      const gstin = company?.gstin || '';
 
       const safeFileBrand = (selectedBrand?.name || 'Consolidated').replace(/[^a-zA-Z0-9_-]/g, '_');
       const safeFilePeriod = frequency === 'daily' ? selectedDate : selectedMonth;
@@ -238,7 +238,7 @@ export function ReportPdfModal({
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(71, 85, 105); // slate-600
-      doc.text(`${address} | GSTIN: ${gstin}`, 14, y);
+      doc.text(`${address}${gstin ? ` | GSTIN: ${gstin}` : ''}`, 14, y);
       y += 5;
 
       // Divider line
@@ -484,10 +484,10 @@ export function ReportPdfModal({
     const taxBreakdown = reportData.taxBreakdown || [];
     const orderTypes = reportData.orderTypeBreakdown || {};
 
-    const tradeName = company?.trade_name || "8it Cafe & Seri's Hub";
-    const address = `${company?.address_line1 || 'Main Street Promenade'}${company?.address_line2 ? `, ${company.address_line2}` : ''}, ${company?.city || 'Kozhikode'}${company?.state_name ? `, ${company.state_name}` : ''} - ${company?.pincode || '673001'}`;
+    const tradeName = company?.trade_name || company?.tradeName || "8it Cafe & Seri's Hub";
+    const address = `${company?.address_line1 || company?.addressLine1 || 'Main Street Promenade'}${company?.address_line2 || company?.addressLine2 ? `, ${company.address_line2 || company.addressLine2}` : ''}, ${company?.city || 'Kozhikode'}${company?.state_name || company?.stateName ? `, ${company.state_name || company.stateName}` : ''} - ${company?.pincode || '673001'}`;
     const phone = company?.phone ? `Ph: ${company.phone}` : '';
-    const gstin = company?.gstin || '32AAACA0000A1Z5';
+    const gstin = company?.gstin || '';
 
     const reportTypeTitle = frequency === 'daily' 
       ? 'DAILY BUSINESS PERFORMANCE REPORT' 
@@ -749,7 +749,7 @@ export function ReportPdfModal({
           <h1 class="brand-name">${tradeName}</h1>
           <div class="report-title-badge">${reportTypeTitle}</div>
           <div style="font-size: 9.5px; color: #475569; margin-top: 3px;">${address} ${phone ? `| ${phone}` : ''}</div>
-          <div style="font-size: 10px; font-weight: 700; color: #0f172a; margin-top: 2px;">GSTIN: ${gstin}</div>
+          ${gstin ? `<div style="font-size: 10px; font-weight: 700; color: #0f172a; margin-top: 2px;">GSTIN: ${gstin}</div>` : ''}
         </td>
         <td class="text-right header-meta" style="vertical-align: top; width: 220px;">
           <div><strong>Report Scope:</strong> ${selectedBrand ? 'Single Outlet' : 'Consolidated Outlets'}</div>

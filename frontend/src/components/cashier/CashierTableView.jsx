@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../../services/api';
 import { TableGrid } from '../tables/TableGrid';
 import { CheckoutModal } from '../pos/CheckoutModal';
-import { ReceiptModal } from '../pos/ReceiptModal';
+import { ReceiptModal, ReceiptContent } from '../pos/ReceiptModal';
 
 export function CashierTableView({ company, onOpenPos = null }) {
   const [tables, setTables] = useState([]);
@@ -20,6 +20,7 @@ export function CashierTableView({ company, onOpenPos = null }) {
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
   const [settledInvoice, setSettledInvoice] = useState(null);
+  const [directPrintInvoice, setDirectPrintInvoice] = useState(null);
 
   // Stable refs to prevent interval recreation & unwanted drawer unmounts/flickering
   const selectedTableRef = useRef(selectedTable);
@@ -203,14 +204,22 @@ export function CashierTableView({ company, onOpenPos = null }) {
     }
   };
 
-  // Checkout completed callback
+  // Checkout completed callback: Trigger print directly upon clicking 'Print Bill'
   const handleCheckoutSuccess = (invoice) => {
     setCheckoutModalOpen(false);
-    setSettledInvoice(invoice);
-    setReceiptModalOpen(true);
+    setDirectPrintInvoice(invoice);
     setSelectedTable(null);
     setSessionDetails(null);
     fetchTables();
+
+    // Directly trigger 80mm thermal receipt print without showing intermediate preview modal
+    setTimeout(() => {
+      try {
+        window.print();
+      } catch (err) {
+        console.error('Direct receipt print failed:', err);
+      }
+    }, 150);
   };
 
   // Map session items to cartItems format expected by CheckoutModal
@@ -466,6 +475,13 @@ export function CashierTableView({ company, onOpenPos = null }) {
           activeTableSessionId={sessionDetails.id}
         />
       )}
+
+      {/* Offscreen thermal receipt container for direct browser printing on 'Print Bill' click */}
+      <div className="receipt-direct-print-wrapper" aria-hidden="true">
+        {directPrintInvoice && (
+          <ReceiptContent invoice={directPrintInvoice} company={company} />
+        )}
+      </div>
 
       {/* RECEIPT MODAL FOR PRINTING THERMAL TAX INVOICE */}
       {receiptModalOpen && settledInvoice && (

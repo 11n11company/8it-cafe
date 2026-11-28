@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { ProductCard } from './ProductCard';
 import { CartPanel } from './CartPanel';
 import { CheckoutModal } from './CheckoutModal';
-import { ReceiptModal } from './ReceiptModal';
+import { ReceiptModal, ReceiptContent } from './ReceiptModal';
 import { InvoiceHistoryModal } from './InvoiceHistoryModal';
 import { Modal } from '../common/Modal';
 import { Alert } from '../common/Alert';
@@ -58,6 +58,7 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
   const [kotGuardError, setKotGuardError] = useState(null);
   const [kotGuardQueuedNotice, setKotGuardQueuedNotice] = useState(null);
   const [completedInvoice, setCompletedInvoice] = useState(null);
+  const [directPrintInvoice, setDirectPrintInvoice] = useState(null);
 
   // 1. Fetch Categories on Mount (all active categories across both brands)
   useEffect(() => {
@@ -388,12 +389,20 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
     }
   };
 
-  // Checkout Success Callback
+  // Checkout Success Callback: Trigger print directly upon clicking 'Print Bill'
   const handleCheckoutSuccess = (invoice) => {
     setCheckoutOpen(false);
-    setCompletedInvoice(invoice);
-    setReceiptOpen(true);
+    setDirectPrintInvoice(invoice);
     handleClearCart();
+
+    // Directly trigger 80mm thermal receipt print without showing intermediate preview modal
+    setTimeout(() => {
+      try {
+        window.print();
+      } catch (err) {
+        console.error('Direct receipt print failed:', err);
+      }
+    }, 150);
   };
 
   // Filter products by kitchen item toggle if active
@@ -565,6 +574,13 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
           parcelOrderNumber={parcelOrderNumber}
         />
       )}
+
+      {/* Offscreen thermal receipt container for direct browser printing on 'Print Bill' click */}
+      <div className="receipt-direct-print-wrapper" aria-hidden="true">
+        {directPrintInvoice && (
+          <ReceiptContent invoice={directPrintInvoice} company={company} />
+        )}
+      </div>
 
       {/* Receipt Modal (Thermal Bill & PRINT KOT) */}
       {receiptOpen && (

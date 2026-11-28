@@ -1080,11 +1080,11 @@ async function enqueueReceiptPrintJob(dbClientOrPool, { companyId, invoiceId, us
 
   const receiptPayload = {
     title: isReprint ? 'TAX INVOICE (DUPLICATE / REPRINT)' : 'TAX INVOICE',
-    header: "8itcafe & Seri's Hub",
+    header: "8bit Cafe & Seri's Hub",
     legalName: invoice.company_legal_name_snapshot,
     tradeName: invoice.company_trade_name_snapshot,
     gstin: invoice.company_gstin_snapshot,
-    address: invoice.company_address_snapshot,
+    address: (!invoice.company_address_snapshot || invoice.company_address_snapshot.includes('Main Street')) ? "Swagathamad Kottakkal Malappuram Kerala" : invoice.company_address_snapshot,
     stateCode: invoice.company_state_code_snapshot,
     customer: customerDetails,
     customerName: invoice.customer_name || null,
@@ -1363,7 +1363,7 @@ async function enqueueTestPrintJob({ companyId, printerId, userId = null }) {
 
   const testPayload = {
     title: 'PRINTER DIAGNOSTIC TEST',
-    header: "8itcafe & Seri's Hub",
+    header: "8bit Cafe & Seri's Hub",
     printerName: printer.printer_name,
     printerCode: printer.printer_code,
     printerRole: printer.printer_role,
