@@ -1722,10 +1722,10 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(!receiptCode.includes("8it Cafe & Seri's Hub POS System"), 'Omits old software branding from customer invoice footer');
     });
 
-    it('33.5 EscPosBuilder KOT removes TOTAL KITCHEN ITEMS and unique lines count completely', () => {
+    it('33.5 EscPosBuilder KOT preserves TOTAL KITCHEN ITEMS and unique lines count', () => {
       const escPosCode = fs.readFileSync(path.join(__dirname, '../../android-print-agent/app/src/main/java/com/eightitcafe/printagent/escpos/EscPosBuilder.kt'), 'utf8');
-      assert.ok(!escPosCode.includes('TOTAL KITCHEN ITEMS:'), 'EscPosBuilder KOT generator removes TOTAL KITCHEN ITEMS line');
-      assert.ok(!escPosCode.includes('unique lines'), 'EscPosBuilder KOT generator removes unique lines count');
+      assert.ok(escPosCode.includes('TOTAL KITCHEN ITEMS:'), 'EscPosBuilder KOT generator includes TOTAL KITCHEN ITEMS line');
+      assert.ok(escPosCode.includes('unique lines'), 'EscPosBuilder KOT generator includes unique lines count');
       assert.ok(escPosCode.includes('[ END OF KITCHEN ORDER ]'), 'KOT ends cleanly with END OF KITCHEN ORDER');
       assert.ok(escPosCode.includes('Swagathamad Kottakkal Malappuram Kerala'), 'EscPosBuilder default address is Swagathamad Kottakkal Malappuram Kerala');
       assert.ok(!escPosCode.includes("8it Cafe & Seri's Hub POS System"), 'EscPosBuilder footer omits POS system software branding');

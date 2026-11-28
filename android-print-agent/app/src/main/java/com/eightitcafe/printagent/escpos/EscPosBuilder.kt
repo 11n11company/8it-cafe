@@ -281,6 +281,11 @@ class EscPosBuilder(
         }
 
         alignCenter()
+        val totalKitchenItems = payload.items.sumOf { it.quantity }
+        bold(true)
+        line("TOTAL KITCHEN ITEMS: $totalKitchenItems (${payload.items.size} unique lines)")
+        bold(false)
+        divider('-')
         line("[ END OF KITCHEN ORDER ]")
 
         cut()

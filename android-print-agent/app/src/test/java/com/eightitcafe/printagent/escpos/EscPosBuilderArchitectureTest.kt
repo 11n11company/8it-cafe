@@ -133,7 +133,7 @@ class EscPosBuilderArchitectureTest {
     }
 
     @Test
-    fun omitsTotalKitchenItemsAndUniqueLinesFromKot() {
+    fun includesTotalKitchenItemsAndUniqueLinesInKot() {
         val config = PrinterDeviceConfig(
             paperWidthMm = 80,
             charactersPerLine = 48,
@@ -156,9 +156,7 @@ class EscPosBuilderArchitectureTest {
         val bytes = builder.buildKot(payload)
         val text = String(bytes, Charsets.UTF_8)
 
-        // Strict requirement: TOTAL KITCHEN ITEMS and unique lines must be completely removed
-        assertFalse(text.contains("TOTAL KITCHEN ITEMS"))
-        assertFalse(text.contains("unique lines"))
+        assertTrue(text.contains("TOTAL KITCHEN ITEMS: 3 (2 unique lines)"))
         assertTrue(text.contains("8bit Cafe & Seri's Hub"))
         assertTrue(text.contains("PARCEL / TAKEAWAY ORDER"))
         assertTrue(text.contains("KOT-PCL-00023"))
