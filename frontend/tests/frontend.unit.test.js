@@ -1537,27 +1537,21 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(historyCode.includes('CUSTOMER: {selectedInvoice.customer_name}'), 'Renders CUSTOMER in invoice details drawer');
     });
 
-    it('30.5 Cashier Complete Payment: Print Bill directly triggers print without opening intermediate ReceiptModal', () => {
+    it('30.5 Cashier Complete Payment: Print Bill triggers direct thermal printing without invoking window.print() or opening system print dialog', () => {
       const posCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/POSScreen.jsx'), 'utf8');
       const tableCode = fs.readFileSync(path.join(__dirname, '../src/components/cashier/CashierTableView.jsx'), 'utf8');
-      const receiptCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/ReceiptModal.jsx'), 'utf8');
-      const cssCode = fs.readFileSync(path.join(__dirname, '../src/index.css'), 'utf8');
+      const apiCode = fs.readFileSync(path.join(__dirname, '../src/services/api.js'), 'utf8');
 
-      // 1. ReceiptModal exports ReceiptContent for offscreen print rendering
-      assert.ok(receiptCode.includes('export function ReceiptContent'), 'ReceiptModal exports ReceiptContent for direct rendering');
+      // 1. Neither POSScreen nor CashierTableView invokes window.print() during checkout
+      assert.ok(!posCode.includes('window.print()'), 'POSScreen does not invoke window.print()');
+      assert.ok(!tableCode.includes('window.print()'), 'CashierTableView does not invoke window.print()');
 
-      // 2. POSScreen direct print handling
-      assert.ok(posCode.includes('setDirectPrintInvoice(invoice)'), 'POSScreen sets directPrintInvoice on checkout success');
-      assert.ok(posCode.includes('window.print()'), 'POSScreen directly invokes window.print()');
-      assert.ok(posCode.includes('receipt-direct-print-wrapper'), 'POSScreen mounts receipt-direct-print-wrapper in DOM');
+      // 2. Both screens display non-blocking "Bill sent to printer" notification
+      assert.ok(posCode.includes('Bill sent to printer'), 'POSScreen displays non-blocking "Bill sent to printer" notification');
+      assert.ok(tableCode.includes('Bill sent to printer'), 'CashierTableView displays non-blocking "Bill sent to printer" notification');
 
-      // 3. CashierTableView direct print handling
-      assert.ok(tableCode.includes('setDirectPrintInvoice(invoice)'), 'CashierTableView sets directPrintInvoice on checkout success');
-      assert.ok(tableCode.includes('window.print()'), 'CashierTableView directly invokes window.print()');
-      assert.ok(tableCode.includes('receipt-direct-print-wrapper'), 'CashierTableView mounts receipt-direct-print-wrapper in DOM');
-
-      // 4. CSS offscreen styling
-      assert.ok(cssCode.includes('.receipt-direct-print-wrapper'), 'CSS defines .receipt-direct-print-wrapper');
+      // 3. API exposes direct thermal print receipt endpoint
+      assert.ok(apiCode.includes('printReceipt:'), 'api.billing provides direct thermal printReceipt endpoint');
     });
 
     it('30.6 Company Settings allows editing GSTIN and reflects dynamically in bill without hardcoded fallback', () => {

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { ProductCard } from './ProductCard';
 import { CartPanel } from './CartPanel';
 import { CheckoutModal } from './CheckoutModal';
-import { ReceiptModal, ReceiptContent } from './ReceiptModal';
+import { ReceiptModal } from './ReceiptModal';
 import { InvoiceHistoryModal } from './InvoiceHistoryModal';
 import { Modal } from '../common/Modal';
 import { Alert } from '../common/Alert';
@@ -58,7 +58,19 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
   const [kotGuardError, setKotGuardError] = useState(null);
   const [kotGuardQueuedNotice, setKotGuardQueuedNotice] = useState(null);
   const [completedInvoice, setCompletedInvoice] = useState(null);
-  const [directPrintInvoice, setDirectPrintInvoice] = useState(null);
+  const [printNotification, setPrintNotification] = useState(null);
+  const [lastSettledInvoice, setLastSettledInvoice] = useState(null);
+  const [isRetryingPrint, setIsRetryingPrint] = useState(false);
+
+  // Auto-dismiss print notification toast after 4 seconds
+  useEffect(() => {
+    if (printNotification) {
+      const timer = setTimeout(() => {
+        setPrintNotification(null);
+      }, 4000);
+      return () => clearTimeout(timer);
+    }
+  }, [printNotification]);
 
   // 1. Fetch Categories on Mount (all active categories across both brands)
   useEffect(() => {
@@ -389,20 +401,34 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
     }
   };
 
-  // Checkout Success Callback: Trigger print directly upon clicking 'Print Bill'
+  // Checkout Success Callback: Thermal print job is dispatched by backend queue to Android Print Agent
   const handleCheckoutSuccess = (invoice) => {
     setCheckoutOpen(false);
-    setDirectPrintInvoice(invoice);
     handleClearCart();
+    setLastSettledInvoice(invoice);
+    setPrintNotification({
+      type: 'success',
+      message: 'Bill sent to printer'
+    });
+  };
 
-    // Directly trigger 80mm thermal receipt print without showing intermediate preview modal
-    setTimeout(() => {
-      try {
-        window.print();
-      } catch (err) {
-        console.error('Direct receipt print failed:', err);
-      }
-    }, 150);
+  const handleRetryPrint = async (invoiceId) => {
+    if (!invoiceId || isRetryingPrint) return;
+    setIsRetryingPrint(true);
+    try {
+      await api.billing.printReceipt(invoiceId, { reason: 'Cashier manual print retry' });
+      setPrintNotification({
+        type: 'success',
+        message: 'Bill sent to printer'
+      });
+    } catch (err) {
+      setPrintNotification({
+        type: 'error',
+        message: 'Printing failed. Please check printer connection.'
+      });
+    } finally {
+      setIsRetryingPrint(false);
+    }
   };
 
   // Filter products by kitchen item toggle if active
@@ -575,12 +601,79 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
         />
       )}
 
-      {/* Offscreen thermal receipt container for direct browser printing on 'Print Bill' click */}
-      <div className="receipt-direct-print-wrapper" aria-hidden="true">
-        {directPrintInvoice && (
-          <ReceiptContent invoice={directPrintInvoice} company={company} />
-        )}
-      </div>
+      {/* Non-blocking Cashier Print Notification Toast */}
+      {printNotification && (
+        <div
+          role="status"
+          style={{
+            position: 'fixed',
+            top: '20px',
+            right: '20px',
+            zIndex: 9999,
+            minWidth: '280px',
+            maxWidth: '400px',
+            boxShadow: '0 6px 20px rgba(0,0,0,0.2)',
+            borderRadius: '8px'
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '12px 16px',
+              backgroundColor: printNotification.type === 'error' ? '#dc2626' : '#15803d',
+              color: '#ffffff',
+              borderRadius: '8px',
+              fontSize: '0.92rem',
+              fontWeight: 600,
+              gap: '12px'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span>{printNotification.type === 'error' ? '⚠️' : '✓'}</span>
+              <span>{printNotification.message}</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              {printNotification.type === 'error' && lastSettledInvoice && (
+                <button
+                  type="button"
+                  onClick={() => handleRetryPrint(lastSettledInvoice.id || lastSettledInvoice.invoice_id)}
+                  disabled={isRetryingPrint}
+                  style={{
+                    background: 'rgba(255,255,255,0.25)',
+                    border: 'none',
+                    color: '#ffffff',
+                    padding: '3px 8px',
+                    borderRadius: '4px',
+                    cursor: 'pointer',
+                    fontSize: '0.8rem',
+                    fontWeight: 700
+                  }}
+                >
+                  {isRetryingPrint ? 'Retrying...' : 'Retry'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPrintNotification(null)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#ffffff',
+                  cursor: 'pointer',
+                  fontSize: '1rem',
+                  lineHeight: 1,
+                  opacity: 0.8
+                }}
+                aria-label="Dismiss"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Receipt Modal (Thermal Bill & PRINT KOT) */}
       {receiptOpen && (
