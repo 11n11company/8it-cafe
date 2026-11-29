@@ -511,6 +511,13 @@ export const api = {
     // Retrieve Single Invoice with Snapshots
     getInvoice: (id) => request(`/billing/invoices/${id}`),
 
+    // Trigger / Reprint Receipt on COUNTER_RECEIPT Thermal Printer
+    printReceipt: (id, data = {}) =>
+      request(`/billing/invoices/${id}/print-receipt`, {
+        method: 'POST',
+        body: data
+      }),
+
     // Atomic Checkout & Settlement
     checkoutInvoice: (id, tendersOrPayload, idempotencyKey) => {
       const headers = { 'X-Idempotency-Key': idempotencyKey || generateUUID() };

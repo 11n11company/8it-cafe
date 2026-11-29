@@ -204,22 +204,13 @@ export function CashierTableView({ company, onOpenPos = null }) {
     }
   };
 
-  // Checkout completed callback: Trigger print directly upon clicking 'Print Bill'
+  // Checkout completed callback: Modal closes after cashier finishes and updates tables
   const handleCheckoutSuccess = (invoice) => {
     setCheckoutModalOpen(false);
-    setDirectPrintInvoice(invoice);
+    setDirectPrintInvoice(null);
     setSelectedTable(null);
     setSessionDetails(null);
     fetchTables();
-
-    // Directly trigger 80mm thermal receipt print without showing intermediate preview modal
-    setTimeout(() => {
-      try {
-        window.print();
-      } catch (err) {
-        console.error('Direct receipt print failed:', err);
-      }
-    }, 150);
   };
 
   // Map session items to cartItems format expected by CheckoutModal
