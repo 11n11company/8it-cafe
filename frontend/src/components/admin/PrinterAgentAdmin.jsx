@@ -556,9 +556,10 @@ export function PrinterAgentAdmin() {
 
         {/* Credentials Grid */}
         <div
+          className="printer-credentials-grid"
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))',
             gap: '16px',
             background: '#F5F8F5',
             padding: '16px',
@@ -577,13 +578,14 @@ export function PrinterAgentAdmin() {
                 readOnly
                 value={company?.id || ''}
                 className="input mono"
-                style={{ background: '#FFFFFF', fontSize: '0.85rem', flex: 1, fontWeight: 600 }}
+                style={{ background: '#FFFFFF', fontSize: '0.85rem', flex: 1, fontWeight: 600, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}
               />
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => copyToClipboard(company?.id, 'companyId')}
                 title="Copy Company UUID"
+                style={{ flexShrink: 0 }}
               >
                 {copiedKey === 'companyId' ? <Check size={14} color="#063F2E" /> : <Copy size={14} />}
                 <span style={{ marginLeft: '4px' }}>{copiedKey === 'companyId' ? 'Copied' : 'Copy'}</span>
@@ -593,7 +595,7 @@ export function PrinterAgentAdmin() {
 
           {/* Backend API Base URL */}
           <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap', gap: '4px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <label style={{ fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', color: '#063F2E', margin: 0 }}>
                   Backend API Base URL
@@ -633,7 +635,7 @@ export function PrinterAgentAdmin() {
               </button>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div className="printer-url-input-row" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <input
                 type="text"
                 value={backendUrlInput}
@@ -646,7 +648,8 @@ export function PrinterAgentAdmin() {
                 style={{
                   background: '#FFFFFF',
                   fontSize: '0.85rem',
-                  flex: 1,
+                  flex: '1 1 200px',
+                  minWidth: '180px',
                   fontWeight: 600,
                   borderColor: urlMessage?.type === 'error' ? '#D93025' : undefined
                 }}
@@ -657,6 +660,7 @@ export function PrinterAgentAdmin() {
                 onClick={handleSaveUrl}
                 loading={isSavingUrl}
                 title="Save URL to browser storage"
+                style={{ minHeight: '36px' }}
               >
                 Save URL
               </Button>
@@ -665,6 +669,7 @@ export function PrinterAgentAdmin() {
                 size="sm"
                 onClick={() => copyToClipboard(backendUrlInput, 'backendUrl')}
                 title="Copy Backend URL to clipboard"
+                style={{ minHeight: '36px' }}
               >
                 {copiedKey === 'backendUrl' ? <Check size={14} color="#063F2E" /> : <Copy size={14} />}
                 <span style={{ marginLeft: '4px' }}>{copiedKey === 'backendUrl' ? 'Copied' : 'Copy'}</span>
@@ -732,7 +737,7 @@ export function PrinterAgentAdmin() {
           )}
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '18px' }}>
+        <div className="printer-cards-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))', gap: '18px' }}>
           {/* Kitchen Printer Card */}
           <div
             style={{
@@ -1102,7 +1107,8 @@ export function PrinterAgentAdmin() {
           )}
         </div>
 
-        <div className="admin-table-card">
+        {/* Agents Desktop Table */}
+        <div className="admin-table-card desktop-table-view">
           <div className="table-responsive" style={{ overflowX: 'auto', width: '100%', WebkitOverflowScrolling: 'touch' }}>
             <table className="admin-table" style={{ minWidth: '1200px' }}>
               <thead>
@@ -1297,6 +1303,95 @@ export function PrinterAgentAdmin() {
             </tbody>
           </table>
         </div>
+      </div>
+
+      {/* Agents Mobile Card View */}
+      <div className="saas-mobile-agents-list">
+        {loading ? (
+          <div style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>Loading print agents...</div>
+        ) : agents.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>No print agents provisioned yet.</div>
+        ) : (
+          agents.map((ag) => {
+            const isWaiter = (ag.deviceType || ag.device_type) === 'WAITER_TABLET';
+            const cs = getAgentConnectionStatus(ag);
+            return (
+              <div key={ag.id} className="saas-agent-mobile-card">
+                <div className="saas-agent-mobile-header">
+                  <div>
+                    <h4 className="saas-agent-mobile-name">{ag.agentName || ag.agent_name || 'Android Print Tablet'}</h4>
+                    <span className="saas-agent-mobile-code mono">{ag.agentCode || ag.agent_code}</span>
+                  </div>
+                  <span
+                    style={{
+                      background: cs.bg,
+                      color: cs.color,
+                      fontSize: '0.72rem',
+                      fontWeight: 700,
+                      padding: '3px 8px',
+                      borderRadius: '6px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px'
+                    }}
+                  >
+                    <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: cs.dot }} />
+                    {cs.label}
+                  </span>
+                </div>
+
+                <div className="saas-agent-mobile-meta text-xs">
+                  <div><strong>Type:</strong> {isWaiter ? 'Waiter Tablet' : 'Cashier Tablet'}</div>
+                  <div><strong>Capabilities:</strong> {ag.allowedCapabilities || (isWaiter ? 'KOT Only' : 'Receipt + KOT')}</div>
+                  <div><strong>Reported IP:</strong> <span className="mono">{normalizeIp(ag.ipAddress)}</span></div>
+                  <div><strong>Heartbeat:</strong> {ag.lastHeartbeatAt ? formatRelativeTime(ag.lastHeartbeatAt) : 'Never'}</div>
+                </div>
+
+                {isAdmin && (
+                  <div className="saas-agent-mobile-actions">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setRotateTargetAgent(ag)}
+                      title="Rotate Credential"
+                      style={{ flex: 1, minHeight: '38px' }}
+                    >
+                      <RotateCw size={13} style={{ marginRight: '4px' }} />
+                      Rotate
+                    </Button>
+                    {ag.isActive && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        style={{ color: '#D97706', borderColor: '#FCD34D', minHeight: '38px', padding: '0 12px' }}
+                        onClick={() => setRevokeTargetAgent(ag)}
+                        title="Revoke Print Agent"
+                      >
+                        Revoke
+                      </Button>
+                    )}
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      style={{
+                        backgroundColor: '#DC2626',
+                        borderColor: '#DC2626',
+                        color: '#FFFFFF',
+                        minHeight: '38px',
+                        padding: '0 12px'
+                      }}
+                      onClick={() => setDeleteTargetAgent(ag)}
+                      title="Permanently delete provisioned print agent"
+                    >
+                      <Trash2 size={13} style={{ marginRight: '4px' }} />
+                      Delete
+                    </Button>
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
       </div>
       </div>
 

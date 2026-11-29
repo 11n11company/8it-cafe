@@ -98,6 +98,21 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
       setSidebarOpen(false);
     }
   };
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      if (sidebarOpen) {
+        document.body.classList.add('saas-drawer-open');
+      } else {
+        document.body.classList.remove('saas-drawer-open');
+      }
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        document.body.classList.remove('saas-drawer-open');
+      }
+    };
+  }, [sidebarOpen]);
   const { isFullscreen, toggleFullscreen } = useFullscreen();
 
   // Operating Brands for Brand Outlet selector
@@ -824,21 +839,25 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             {onOpenSwitchCashier && (
               <button
                 type="button"
-                className="saas-pill-btn"
+                className="saas-pill-btn saas-switch-btn"
                 onClick={onOpenSwitchCashier}
                 title="Switch User (4-Digit PIN)"
+                aria-label="Switch User"
               >
-                Switch User
+                <UserRoundCog className="ui-icon" aria-hidden="true" />
+                <span className="saas-btn-text">Switch User</span>
               </button>
             )}
 
             <button
               type="button"
-              className="saas-pill-btn danger"
+              className="saas-pill-btn danger saas-logout-btn"
               onClick={logout}
               title="Logout session"
+              aria-label="Sign Out"
             >
-              Sign Out
+              <LogOut className="ui-icon" aria-hidden="true" />
+              <span className="saas-btn-text">Sign Out</span>
             </button>
           </div>
         </header>
@@ -1123,7 +1142,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
               </div>
 
               {/* Tender Collections & Brand Share */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginBottom: '24px' }}>
+              <div className="saas-split-grid" style={{ marginBottom: '24px' }}>
                 <div className="saas-kpi-card">
                   <h4 style={{ color: 'var(--color-heading)', marginBottom: '14px' }}>Payment Mode Breakdown</h4>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -1241,8 +1260,8 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                 </button>
               </div>
 
-              {/* Invoices Table */}
-              <div className="table-responsive" style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+              {/* Invoices Desktop Table View */}
+              <div className="table-responsive desktop-table-view" style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
                 <table style={{ width: '100%', minWidth: '700px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
                   <thead>
                     <tr style={{ background: 'var(--color-surface-muted)', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
@@ -1366,6 +1385,139 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                     )}
                   </tbody>
                 </table>
+              </div>
+
+              {/* Mobile Responsive Invoices List (Cards) */}
+              <div className="saas-mobile-invoices-list">
+                {filteredInvoices.length === 0 ? (
+                  <div className="saas-empty-orders" style={{ padding: '24px' }}>
+                    <div style={{ fontSize: '2rem', marginBottom: '6px' }}>📑</div>
+                    <div style={{ fontWeight: 600 }}>No invoices matching the selected criteria.</div>
+                  </div>
+                ) : (
+                  filteredInvoices.map((inv) => {
+                    const dateStr = new Date(inv.created_at).toLocaleString('en-IN', {
+                      timeZone: 'Asia/Kolkata',
+                      dateStyle: 'medium',
+                      timeStyle: 'short'
+                    });
+                    const isVoided = inv.payment_status === 'VOIDED';
+                    const isPaid = inv.payment_status === 'PAID';
+                    const statusBg = inv.is_deleted
+                      ? 'var(--color-danger-soft)'
+                      : (isPaid ? 'var(--color-success-soft)' : (isVoided ? 'var(--color-danger-soft)' : 'var(--color-warning-soft)'));
+                    const statusColor = inv.is_deleted
+                      ? 'var(--color-danger)'
+                      : (isPaid ? 'var(--color-success)' : (isVoided ? 'var(--color-danger)' : 'var(--color-warning)'));
+
+                    return (
+                      <div key={`mob-${inv.id}`} className="saas-invoice-mobile-card">
+                        <div className="saas-inv-mobile-header">
+                          <div className="saas-inv-mobile-title" style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                            <span className="mono font-bold saas-inv-num" style={{ fontSize: '1rem', color: 'var(--color-heading)' }}>{inv.invoice_number}</span>
+                            <span className="saas-inv-ref text-xs text-muted" style={{ fontWeight: 600 }}>
+                              {inv.order_type === 'DINE_IN' ? (inv.table_number_snapshot || 'Dine-in') : (inv.parcel_order_number || 'Parcel')}
+                            </span>
+                          </div>
+                          <span
+                            style={{
+                              padding: '3px 8px',
+                              borderRadius: '6px',
+                              fontWeight: 700,
+                              fontSize: '0.72rem',
+                              background: statusBg,
+                              color: statusColor
+                            }}
+                          >
+                            {inv.is_deleted ? 'DELETED' : (inv.payment_status || 'PAID')}
+                          </span>
+                        </div>
+
+                        <div className="saas-inv-mobile-body">
+                          <div className="saas-inv-mobile-meta">
+                            <span>🕒 {dateStr}</span>
+                            <span>👤 {inv.cashier_name_snapshot || 'Staff'}</span>
+                          </div>
+                          <div className="saas-inv-mobile-amount mono font-bold" style={{ fontSize: '1.25rem', color: 'var(--color-heading)' }}>
+                            ₹{Number(inv.grand_total || 0).toFixed(2)}
+                          </div>
+                        </div>
+
+                        <div className="saas-inv-mobile-actions" style={{ display: 'flex', gap: '8px', paddingTop: '10px', borderTop: '1px solid var(--color-border)', flexWrap: 'wrap' }}>
+                          {!inv.is_deleted && isAdmin && (
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              style={{
+                                flex: 1,
+                                minHeight: '38px',
+                                fontSize: '0.82rem',
+                                fontWeight: 600,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '4px'
+                              }}
+                              onClick={() => handleOpenEditInvoice(inv)}
+                              title="Edit invoice (Admin only)"
+                            >
+                              ✏️ Edit
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            style={{
+                              flex: 1,
+                              minHeight: '38px',
+                              fontSize: '0.82rem',
+                              fontWeight: 600,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '4px'
+                            }}
+                            onClick={() => setSelectedInvoiceForReceipt(inv)}
+                          >
+                            🖨️ Receipt
+                          </button>
+                          {!inv.is_deleted && isAdmin && (
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              style={{
+                                minHeight: '38px',
+                                padding: '0 14px',
+                                fontSize: '0.82rem',
+                                fontWeight: 600,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '4px',
+                                backgroundColor: '#FEE2E2',
+                                color: '#DC2626',
+                                borderColor: '#FECACA'
+                              }}
+                              onClick={() => {
+                                setInvoiceToDelete(inv);
+                                setDeleteReason('');
+                                setDeleteModalOpen(true);
+                              }}
+                              title="Delete invoice"
+                            >
+                              🗑️ Delete
+                            </button>
+                          )}
+                          {inv.is_deleted && (
+                            <span style={{ fontSize: '0.75rem', color: 'var(--color-danger)', fontWeight: 700, padding: '4px 8px' }}>
+                              Deleted
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
               </div>
             </div>
           )}
@@ -1698,8 +1850,8 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                 </div>
               </div>
 
-              {/* Transactions Table */}
-              <div className="table-responsive" style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+              {/* Transactions Desktop Table */}
+              <div className="table-responsive desktop-table-view" style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
                 <table style={{ width: '100%', minWidth: '600px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
                   <thead>
                     <tr style={{ background: 'var(--color-surface-muted)', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
@@ -1745,6 +1897,45 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                   </tbody>
                 </table>
               </div>
+
+              {/* Transactions Mobile Cards */}
+              <div className="saas-mobile-payments-list">
+                {invoices.filter((i) => i.payment_status === 'PAID' || i.payment_status === 'REFUNDED').length === 0 ? (
+                  <div className="saas-empty-orders" style={{ padding: '24px' }}>
+                    <div style={{ fontSize: '2rem', marginBottom: '6px' }}>💳</div>
+                    <div style={{ fontWeight: 600 }}>No payments recorded yet.</div>
+                  </div>
+                ) : (
+                  invoices
+                    .filter((i) => i.payment_status === 'PAID' || i.payment_status === 'REFUNDED')
+                    .map((inv) => (
+                      <div key={`mob-pay-${inv.id}`} className="saas-invoice-mobile-card">
+                        <div className="saas-inv-mobile-header">
+                          <span className="mono font-bold saas-inv-num">{inv.invoice_number}</span>
+                          <span className={`ui-badge ${inv.payment_status === 'PAID' ? 'ui-badge--success' : 'ui-badge--accent'}`}>
+                            {inv.payment_status === 'PAID' ? 'Settled' : 'Refunded'}
+                          </span>
+                        </div>
+                        <div className="saas-inv-mobile-body">
+                          <div className="saas-inv-mobile-meta">
+                            <span>🕒 {new Date(inv.settled_at || inv.created_at).toLocaleString('en-IN', {
+                              day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: true
+                            })}</span>
+                            <span>👤 {inv.cashier_name_snapshot || 'Staff'}</span>
+                          </div>
+                          <div style={{ textAlign: 'right' }}>
+                            <div className="mono font-bold" style={{ fontSize: '1.05rem', color: 'var(--color-heading)' }}>
+                              ₹{Number(inv.grand_total || 0).toFixed(2)}
+                            </div>
+                            <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--color-text-muted)' }}>
+                              {inv.payment_method}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    ))
+                )}
+              </div>
             </div>
           )}
 
@@ -1760,7 +1951,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                 </div>
               </div>
 
-              <div className="table-responsive" style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+              <div className="table-responsive desktop-table-view" style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
                 <table style={{ width: '100%', minWidth: '600px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
                   <thead>
                     <tr style={{ background: 'var(--color-surface-muted)', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
@@ -1801,6 +1992,39 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                     )}
                   </tbody>
                 </table>
+              </div>
+
+              {/* Refunds Mobile Cards */}
+              <div className="saas-mobile-refunds-list">
+                {invoices.filter((i) => i.payment_status === 'VOIDED' || i.payment_status === 'REFUNDED').length === 0 ? (
+                  <div className="saas-empty-orders" style={{ padding: '24px' }}>
+                    <div style={{ fontSize: '2rem', marginBottom: '6px' }}>↩️</div>
+                    <div style={{ fontWeight: 600 }}>No voided or refunded invoices.</div>
+                  </div>
+                ) : (
+                  invoices
+                    .filter((i) => i.payment_status === 'VOIDED' || i.payment_status === 'REFUNDED')
+                    .map((v) => (
+                      <div key={`mob-ref-${v.id}`} className="saas-invoice-mobile-card">
+                        <div className="saas-inv-mobile-header">
+                          <span className="mono font-bold saas-inv-num">{v.invoice_number}</span>
+                          <span className={`ui-badge ${v.payment_status === 'VOIDED' ? 'ui-badge--danger' : 'ui-badge--accent'}`}>
+                            {v.payment_status === 'VOIDED' ? 'Voided' : 'Refunded'}
+                          </span>
+                        </div>
+                        <div className="saas-inv-mobile-body">
+                          <div className="saas-inv-mobile-meta">
+                            <span>📦 {v.order_type === 'DINE_IN' ? (v.table_number_snapshot || 'Dine-in') : (v.parcel_order_number || 'Parcel')}</span>
+                            <span>📅 {new Date(v.voided_at || v.created_at).toLocaleDateString('en-IN')}</span>
+                            {v.void_reason && <span style={{ color: 'var(--color-text-muted)', fontSize: '0.75rem' }}>Reason: {v.void_reason}</span>}
+                          </div>
+                          <div className="mono font-bold" style={{ fontSize: '1.05rem', color: 'var(--color-danger)' }}>
+                            ₹{Number(v.grand_total || 0).toFixed(2)}
+                          </div>
+                        </div>
+                      </div>
+                    ))
+                )}
               </div>
             </div>
           )}

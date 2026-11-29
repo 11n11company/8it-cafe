@@ -182,7 +182,7 @@ export function CompanyBrandAdmin() {
           </Button>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px', fontSize: '0.88rem' }}>
+        <div className="company-profile-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px', fontSize: '0.88rem' }}>
           <div>
             <span className="text-xs text-muted block">GSTIN / TAX ID</span>
             <span className="mono font-bold" style={{ color: 'var(--primary)' }}>{company?.gstin || '—'}</span>
@@ -199,7 +199,7 @@ export function CompanyBrandAdmin() {
             <span className="text-xs text-muted block">Contact Phone / Email</span>
             <span>{company?.phone || '—'} | {company?.email || '—'}</span>
           </div>
-          <div style={{ gridColumn: 'span 2' }}>
+          <div className="company-address-grid-item">
             <span className="text-xs text-muted block">Registered Address</span>
             <span>{company?.address_line1 || company?.addressLine1 || '—'} {company?.address_line2 || company?.addressLine2 ? `, ${company.address_line2 || company.addressLine2}` : ''}, {company?.city} - {company?.pincode}</span>
           </div>
@@ -224,7 +224,8 @@ export function CompanyBrandAdmin() {
           )}
         </div>
 
-        <div className="admin-table-card">
+        {/* Brands Desktop Table */}
+        <div className="admin-table-card desktop-table-view">
           <table className="admin-table">
             <thead>
               <tr>
@@ -268,6 +269,51 @@ export function CompanyBrandAdmin() {
               })}
             </tbody>
           </table>
+        </div>
+
+        {/* Brands Mobile Card View */}
+        <div className="saas-mobile-brands-list">
+          {brands.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>No brands registered.</div>
+          ) : (
+            brands.map((b) => {
+              const isBrandActive = b.isActive !== undefined ? Boolean(b.isActive) : Boolean(b.is_active);
+              const displayOrder = b.displayOrder !== undefined ? b.displayOrder : b.display_order;
+              return (
+                <div key={b.id} className="saas-brand-mobile-card">
+                  <div className="saas-brand-mobile-header">
+                    <div>
+                      <h4 className="saas-brand-mobile-name">{b.name}</h4>
+                      <span className="saas-brand-mobile-code mono">{b.code}</span>
+                    </div>
+                    <Badge status={isBrandActive ? 'ACTIVE' : 'INACTIVE'} />
+                  </div>
+
+                  {b.description && (
+                    <p className="saas-brand-mobile-desc text-xs text-secondary">{b.description}</p>
+                  )}
+
+                  <div className="saas-brand-mobile-meta text-xs text-muted">
+                    Display Order: <strong>{displayOrder}</strong>
+                  </div>
+
+                  <div className="saas-brand-mobile-actions">
+                    <Button variant="outline" size="sm" onClick={() => handleOpenEditBrand(b)} style={{ flex: 1, minHeight: '38px' }}>
+                      Edit
+                    </Button>
+                    <Button
+                      variant={isBrandActive ? 'danger' : 'success'}
+                      size="sm"
+                      onClick={() => handleToggleBrandStatus(b)}
+                      style={{ flex: 1, minHeight: '38px' }}
+                    >
+                      {isBrandActive ? 'Deactivate' : 'Activate'}
+                    </Button>
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
       </div>
 

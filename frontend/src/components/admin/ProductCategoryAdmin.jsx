@@ -346,7 +346,7 @@ export function ProductCategoryAdmin({ initialTab = 'products' } = {}) {
         <div>
           {/* Products Toolbar */}
           <div className="admin-toolbar">
-            <div style={{ display: 'flex', gap: '10px', flex: 1 }}>
+            <div className="admin-toolbar-filters" style={{ display: 'flex', gap: '10px', flex: 1, flexWrap: 'wrap' }}>
               <input
                 type="text"
                 className="form-control"
@@ -408,8 +408,8 @@ export function ProductCategoryAdmin({ initialTab = 'products' } = {}) {
             </Button>
           </div>
 
-          {/* Products Table */}
-          <div className="admin-table-card">
+          {/* Products Desktop Table */}
+          <div className="admin-table-card desktop-table-view">
             <table className="admin-table">
               <thead>
                 <tr>
@@ -485,6 +485,76 @@ export function ProductCategoryAdmin({ initialTab = 'products' } = {}) {
               </tbody>
             </table>
           </div>
+
+          {/* Products Mobile Card View */}
+          <div className="saas-mobile-products-list">
+            {loading ? (
+              <div style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>Loading products...</div>
+            ) : products.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>No products found.</div>
+            ) : (
+              products.map((p) => {
+                const isActive = (p.isActive !== undefined ? p.isActive : p.is_active);
+                return (
+                  <div key={p.id} className="saas-product-mobile-card">
+                    <div className="saas-product-mobile-header">
+                      <div>
+                        <h4 className="saas-product-mobile-name">{p.name}</h4>
+                        <span className="saas-product-mobile-sku mono">{p.item_code || p.sku}</span>
+                      </div>
+                      <span className="saas-product-mobile-price mono">
+                        ₹{Number(p.selling_price).toFixed(2)}
+                      </span>
+                    </div>
+
+                    <div className="saas-product-mobile-tags">
+                      <span className="product-brand-tag">{p.brand_name}</span>
+                      {p.category_name && <span className="saas-product-cat-tag">{p.category_name}</span>}
+                      {p.is_kitchen_item ? (
+                        <span className="ui-badge ui-badge--warning">Kitchen</span>
+                      ) : (
+                        <span className="ui-badge ui-badge--ghost">Retail</span>
+                      )}
+                      <Badge status={isActive ? 'ACTIVE' : 'INACTIVE'} />
+                    </div>
+
+                    <div className="saas-product-mobile-hsn mono text-xs text-muted">
+                      HSN: {p.hsn_code || '—'} ({p.tax_rate_percentage || '5'}% GST)
+                    </div>
+
+                    <div className="saas-product-mobile-actions">
+                      <Button variant="outline" size="sm" onClick={() => handleOpenEditProduct(p)} style={{ flex: 1, minHeight: '40px' }}>
+                        Edit
+                      </Button>
+                      <Button
+                        variant={isActive ? 'danger' : 'success'}
+                        size="sm"
+                        onClick={() => handleToggleProductStatus(p)}
+                        style={{ flex: 1, minHeight: '40px' }}
+                      >
+                        {isActive ? 'Deactivate' : 'Activate'}
+                      </Button>
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        onClick={() => handleDeleteProduct(p)}
+                        style={{
+                          background: '#FEE2E2',
+                          color: '#DC2626',
+                          border: '1px solid #FECACA',
+                          minHeight: '40px',
+                          padding: '0 14px'
+                        }}
+                        title={`Delete product ${p.name}`}
+                      >
+                        Delete
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
       )}
 
@@ -503,7 +573,8 @@ export function ProductCategoryAdmin({ initialTab = 'products' } = {}) {
             </Button>
           </div>
 
-          <div className="admin-table-card">
+          {/* Categories Desktop Table */}
+          <div className="admin-table-card desktop-table-view">
             <table className="admin-table">
               <thead>
                 <tr>
@@ -564,6 +635,66 @@ export function ProductCategoryAdmin({ initialTab = 'products' } = {}) {
                 ))}
               </tbody>
             </table>
+          </div>
+
+          {/* Categories Mobile Card View */}
+          <div className="saas-mobile-categories-list">
+            {categories.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>No categories defined.</div>
+            ) : (
+              categories.map((c) => {
+                const bName = c.brand_name || c.brandName || brands.find(b => b.id === (c.brand_id || c.brandId))?.name || '—';
+                const bClass = String(bName).toLowerCase().includes('seri') ? 'brand-seris' : 'brand-8it';
+                const isActive = (c.isActive !== undefined ? c.isActive : c.is_active);
+                return (
+                  <div key={c.id} className="saas-category-mobile-card">
+                    <div className="saas-cat-mobile-header">
+                      <div>
+                        <h4 className="saas-cat-mobile-name">{c.name}</h4>
+                        {c.description && <p className="saas-cat-mobile-desc">{c.description}</p>}
+                      </div>
+                      <Badge status={isActive ? 'ACTIVE' : 'INACTIVE'} />
+                    </div>
+
+                    <div className="saas-cat-mobile-meta">
+                      <span className={`product-brand-tag ${bClass}`}>{bName}</span>
+                      <span className="saas-cat-mobile-order text-xs text-muted">
+                        Display Order: <strong>{c.displayOrder !== undefined ? c.displayOrder : c.display_order}</strong>
+                      </span>
+                    </div>
+
+                    <div className="saas-cat-mobile-actions">
+                      <Button variant="outline" size="sm" onClick={() => handleOpenEditCategory(c)} style={{ flex: 1, minHeight: '40px' }}>
+                        Edit
+                      </Button>
+                      <Button
+                        variant={isActive ? 'danger' : 'success'}
+                        size="sm"
+                        onClick={() => handleToggleCategoryStatus(c)}
+                        style={{ flex: 1, minHeight: '40px' }}
+                      >
+                        {isActive ? 'Deactivate' : 'Activate'}
+                      </Button>
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        onClick={() => handleDeleteCategory(c)}
+                        style={{
+                          background: '#FEE2E2',
+                          color: '#DC2626',
+                          border: '1px solid #FECACA',
+                          minHeight: '40px',
+                          padding: '0 14px'
+                        }}
+                        title={`Delete category ${c.name}`}
+                      >
+                        Delete
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
       )}

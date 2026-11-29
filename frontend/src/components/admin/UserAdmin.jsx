@@ -227,7 +227,8 @@ export function UserAdmin() {
         </Button>
       </div>
 
-      <div className="admin-table-card">
+      {/* Users Desktop Table */}
+      <div className="admin-table-card desktop-table-view">
         <table className="admin-table">
           <thead>
             <tr>
@@ -292,6 +293,74 @@ export function UserAdmin() {
             })}
           </tbody>
         </table>
+      </div>
+
+      {/* Users Mobile Card View */}
+      <div className="saas-mobile-users-list">
+        {loading ? (
+          <div style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>Loading staff users...</div>
+        ) : users.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>No staff members registered.</div>
+        ) : (
+          users.map((u) => {
+            const roleCode = u.roleCode || u.role_code || u.role?.code || 'CASHIER';
+            const fullName = u.fullName || u.full_name || u.username;
+            const isActive = u.isActive !== undefined ? Boolean(u.isActive) : Boolean(u.is_active);
+            return (
+              <div key={u.id} className="saas-user-mobile-card">
+                <div className="saas-user-mobile-header">
+                  <div>
+                    <h4 className="saas-user-mobile-name">
+                      {fullName}
+                      {u.id === currentUser?.id && (
+                        <span style={{ fontSize: '0.72rem', color: 'var(--primary)', marginLeft: '6px', fontWeight: 600 }}>(You)</span>
+                      )}
+                    </h4>
+                    <span className="saas-user-mobile-username mono">@{u.username}</span>
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                    <Badge status={roleCode} />
+                    <Badge status={isActive ? 'ACTIVE' : 'INACTIVE'} />
+                  </div>
+                </div>
+
+                {(u.phone || u.email) && (
+                  <div className="saas-user-mobile-contact text-xs text-muted">
+                    {u.phone && <span>📞 {u.phone}</span>}
+                    {u.email && <span>✉️ {u.email}</span>}
+                  </div>
+                )}
+
+                <div className="saas-user-mobile-actions">
+                  <Button variant="outline" size="sm" onClick={() => handleOpenEdit(u)} style={{ flex: 1, minHeight: '38px' }}>
+                    Edit
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={() => handleOpenRole(u)} style={{ flex: 1, minHeight: '38px' }}>
+                    Role
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => handleOpenPassword(u)} style={{ flex: 1, minHeight: '38px' }}>
+                    Passwd
+                  </Button>
+                  {isAdmin && roleCode === 'CASHIER' && (
+                    <Button variant="outline" size="sm" onClick={() => handleOpenPin(u)} title="Reset Cashier 4-Digit PIN" style={{ minHeight: '38px', padding: '0 12px' }}>
+                      PIN
+                    </Button>
+                  )}
+                  {u.id !== currentUser?.id && (
+                    <Button
+                      variant={isActive ? 'danger' : 'success'}
+                      size="sm"
+                      onClick={() => handleToggleStatus(u)}
+                      style={{ minHeight: '38px', padding: '0 12px' }}
+                    >
+                      {isActive ? 'Disable' : 'Enable'}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
       </div>
 
       {/* Create User Modal */}

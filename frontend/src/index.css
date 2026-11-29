@@ -3741,21 +3741,25 @@ h1, h2, h3, h4 {
 }
 
 /* 2. WAITER APPLICATION INTERFACE */
+.app-shell.waiter-portal {
+  height: 100%;
+  height: 100dvh;
+  min-height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
 .waiter-app-shell {
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
+  height: 100%;
+  height: 100dvh;
   min-height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
   background: var(--color-surface-muted);
-}
-
-@media (max-width: 900px) {
-  .waiter-app-shell {
-    height: 100dvh;
-    min-height: 100dvh;
-    max-height: 100dvh;
-    overflow: hidden;
-  }
 }
 
 .waiter-top-header {
@@ -3844,11 +3848,23 @@ h1, h2, h3, h4 {
 }
 
 .waiter-floor-main {
-  flex: 1;
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  -webkit-overflow-scrolling: touch !important;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
   padding: 24px;
   max-width: 1400px;
   margin: 0 auto;
   width: 100%;
+}
+
+@media (max-width: 1024px) {
+  .waiter-floor-main {
+    padding: max(16px, env(safe-area-inset-top, 16px)) max(16px, env(safe-area-inset-right, 16px)) calc(120px + env(safe-area-inset-bottom, 34px)) max(16px, env(safe-area-inset-left, 16px)) !important;
+  }
 }
 
 @media (max-width: 900px) {
@@ -3891,15 +3907,6 @@ h1, h2, h3, h4 {
     padding: 6px 10px;
     min-height: 40px;
     font-size: 0.75rem;
-  }
-  .waiter-floor-main {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto !important;
-    overflow-x: hidden !important;
-    -webkit-overflow-scrolling: touch !important;
-    overscroll-behavior-y: contain;
-    padding: max(12px, env(safe-area-inset-top, 12px)) max(12px, env(safe-area-inset-right, 12px)) calc(120px + env(safe-area-inset-bottom, 34px)) max(12px, env(safe-area-inset-left, 12px)) !important;
   }
   .floor-hero-banner {
     padding: 12px 14px;
@@ -5479,4 +5486,391 @@ html, body, #root {
   background: rgba(255, 255, 255, 0.22);
   color: #ffffff;
   border-color: rgba(255, 255, 255, 0.4);
+}
+
+/* ==========================================================================
+   ADMIN PANEL COMPREHENSIVE MOBILE RESPONSIVENESS (iPhone & Android)
+   Dual-presentation cards for mobile screens (<768px) with zero desktop regression
+   ========================================================================== */
+
+/* 1. Body Drawer Lock */
+body.saas-drawer-open {
+  overflow: hidden !important;
+}
+
+/* 2. Desktop Table Views vs Mobile Card Views */
+.desktop-table-view {
+  display: block;
+}
+
+.saas-mobile-invoices-list,
+.saas-mobile-payments-list,
+.saas-mobile-refunds-list,
+.saas-mobile-products-list,
+.saas-mobile-categories-list,
+.saas-mobile-users-list,
+.saas-mobile-brands-list,
+.saas-mobile-agents-list {
+  display: none;
+}
+
+/* 3. Base Card Styles for Mobile Views */
+.saas-invoice-mobile-card,
+.saas-payment-mobile-card,
+.saas-refund-mobile-card,
+.saas-product-mobile-card,
+.saas-category-mobile-card,
+.saas-user-mobile-card,
+.saas-brand-mobile-card,
+.saas-agent-mobile-card {
+  background: var(--color-surface, #ffffff);
+  border: 1px solid var(--color-border, #e2e8f0);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+
+/* Card Headers */
+.saas-inv-mobile-header,
+.saas-pmt-mobile-header,
+.saas-ref-mobile-header,
+.saas-product-mobile-header,
+.saas-cat-mobile-header,
+.saas-user-mobile-header,
+.saas-brand-mobile-header,
+.saas-agent-mobile-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.saas-inv-mobile-num,
+.saas-pmt-mobile-num,
+.saas-ref-mobile-num {
+  font-weight: 700;
+  font-size: 0.95rem;
+  color: var(--color-heading, #063F2E);
+}
+
+.saas-inv-mobile-order,
+.saas-product-mobile-sku,
+.saas-user-mobile-username,
+.saas-brand-mobile-code,
+.saas-agent-mobile-code {
+  font-size: 0.78rem;
+  color: var(--color-text-muted, #64748b);
+  display: block;
+  margin-top: 2px;
+}
+
+.saas-product-mobile-name,
+.saas-cat-mobile-name,
+.saas-user-mobile-name,
+.saas-brand-mobile-name,
+.saas-agent-mobile-name {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--color-heading, #0f172a);
+  margin: 0;
+}
+
+.saas-cat-mobile-desc,
+.saas-brand-mobile-desc {
+  margin: 4px 0 0 0;
+  font-size: 0.8rem;
+  color: var(--color-text-muted, #64748b);
+  line-height: 1.35;
+}
+
+/* Card Bodies & Meta Rows */
+.saas-inv-mobile-body,
+.saas-pmt-mobile-body,
+.saas-ref-mobile-body {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.saas-inv-mobile-meta,
+.saas-pmt-mobile-meta,
+.saas-cat-mobile-meta,
+.saas-agent-mobile-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.saas-inv-mobile-amount,
+.saas-pmt-mobile-amount,
+.saas-ref-mobile-amount,
+.saas-product-mobile-price {
+  font-size: 1.15rem;
+  font-weight: 800;
+  color: var(--color-heading, #063F2E);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.saas-product-mobile-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.saas-product-cat-tag {
+  font-size: 0.72rem;
+  background: var(--color-surface-muted, #f1f5f9);
+  color: var(--color-text, #334155);
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+
+.saas-user-mobile-contact {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 4px 0;
+}
+
+/* Action Button Rows (Minimum 40px touch height) */
+.saas-inv-mobile-actions,
+.saas-product-mobile-actions,
+.saas-cat-mobile-actions,
+.saas-user-mobile-actions,
+.saas-brand-mobile-actions,
+.saas-agent-mobile-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--color-border, #f1f5f9);
+  padding-top: 10px;
+  margin-top: 2px;
+  flex-wrap: wrap;
+}
+
+.saas-inv-mobile-actions button,
+.saas-product-mobile-actions button,
+.saas-cat-mobile-actions button,
+.saas-user-mobile-actions button,
+.saas-brand-mobile-actions button,
+.saas-agent-mobile-actions button {
+  min-height: 40px;
+  font-size: 0.82rem;
+}
+
+/* 4. Responsive Queries for Screen Widths <= 768px */
+@media (max-width: 768px) {
+  /* Toggle Views */
+  .desktop-table-view {
+    display: none !important;
+  }
+
+  .saas-mobile-invoices-list,
+  .saas-mobile-payments-list,
+  .saas-mobile-refunds-list,
+  .saas-mobile-products-list,
+  .saas-mobile-categories-list,
+  .saas-mobile-users-list,
+  .saas-mobile-brands-list,
+  .saas-mobile-agents-list {
+    display: flex !important;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+  }
+
+  /* Admin Header Top Bar */
+  .saas-top-header {
+    height: 56px !important;
+    padding: 0 12px !important;
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: center !important;
+  }
+
+  .saas-top-left {
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+  }
+
+  .saas-header-title,
+  .saas-header-page-title {
+    margin: 0 !important;
+    font-size: 1.05rem !important;
+    font-weight: 700 !important;
+    color: var(--color-heading, #063F2E) !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    max-width: none !important;
+  }
+
+  .saas-header-desc {
+    display: none !important;
+  }
+
+  .saas-header-menu-btn,
+  .saas-toggle-menu-btn {
+    width: 38px !important;
+    height: 38px !important;
+    min-width: 38px !important;
+    padding: 0 !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex-shrink: 0 !important;
+  }
+
+  .saas-top-right {
+    display: flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    flex-shrink: 0 !important;
+  }
+
+  .saas-btn-text,
+  .saas-fullscreen-text,
+  .saas-clock {
+    display: none !important;
+  }
+
+  .saas-fullscreen-btn {
+    display: none !important;
+  }
+
+  .saas-top-right .saas-pill-btn {
+    width: 38px !important;
+    height: 38px !important;
+    min-height: 38px !important;
+    padding: 0 !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    border-radius: 8px !important;
+  }
+
+  /* Dashboard Hero Greeting Grid (2-row layout) */
+  .saas-hero {
+    display: grid !important;
+    grid-template-columns: auto 1fr !important;
+    grid-template-rows: auto auto !important;
+    align-items: center !important;
+    gap: 12px 8px !important;
+    padding: 14px 16px !important;
+    min-height: auto !important;
+  }
+
+  .saas-hero__left {
+    grid-column: 1 !important;
+    grid-row: 1 !important;
+  }
+
+  .saas-hero__actions {
+    grid-column: 2 !important;
+    grid-row: 1 !important;
+    justify-content: flex-end !important;
+    gap: 6px !important;
+  }
+
+  .saas-hero__clock {
+    display: none !important;
+  }
+
+  .saas-hero__center {
+    grid-column: 1 / -1 !important;
+    grid-row: 2 !important;
+    text-align: left !important;
+    padding-top: 2px !important;
+  }
+
+  .saas-hero__name {
+    font-size: clamp(1.35rem, 5vw, 1.85rem) !important;
+    word-break: break-word !important;
+    margin: 2px 0 4px !important;
+  }
+
+  /* Admin Dashboard 2-column inline grid -> 1-column */
+  .saas-split-grid {
+    grid-template-columns: 1fr !important;
+    gap: 14px !important;
+  }
+
+  /* Dashboard KPI Card Grid */
+  .saas-dashboard-grid {
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 10px !important;
+  }
+
+  /* Reports KPI Cards */
+  .stat-card-row {
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 10px !important;
+  }
+
+  /* Admin Toolbars & Filters */
+  .admin-toolbar {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 12px !important;
+  }
+
+  .admin-toolbar-filters {
+    flex-direction: column !important;
+    width: 100% !important;
+  }
+
+  .admin-toolbar-filters input,
+  .admin-toolbar-filters select {
+    max-width: 100% !important;
+    width: 100% !important;
+  }
+
+  .admin-toolbar button {
+    width: 100% !important;
+  }
+
+  /* Company Profile Single-column on mobile */
+  .company-address-grid-item {
+    grid-column: span 1 !important;
+  }
+
+  /* Printer Credentials & URL input row */
+  .printer-credentials-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  .printer-cards-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  .printer-url-input-row {
+    flex-direction: column !important;
+    align-items: stretch !important;
+  }
+
+  .printer-url-input-row input {
+    width: 100% !important;
+  }
+
+  .printer-url-input-row button {
+    width: 100% !important;
+  }
+}
+
+/* 5. Extra small phones (<380px, e.g. iPhone SE) */
+@media (max-width: 380px) {
+  .saas-dashboard-grid,
+  .stat-card-row {
+    grid-template-columns: 1fr !important;
+  }
 }
