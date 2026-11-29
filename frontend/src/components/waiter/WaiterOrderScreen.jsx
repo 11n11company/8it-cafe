@@ -50,6 +50,9 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
   const [editingNoteItemId, setEditingNoteItemId] = useState(null);
   const [noteInputText, setNoteInputText] = useState('');
 
+  // Mobile navigation active tab ('menu' | 'order') for viewports < 900px
+  const [mobileTab, setMobileTab] = useState('menu');
+
   // 1. Fetch fresh table & session state
   const refreshTableDetails = useCallback(async () => {
     try {
@@ -439,6 +442,28 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
         </div>
 
         <div className="header-right">
+          {/* Mobile view switch pills */}
+          <div className="waiter-mobile-nav-toggle" role="tablist" aria-label="Order navigation">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === 'menu'}
+              className={`waiter-mobile-tab-btn ${mobileTab === 'menu' ? 'active' : ''}`}
+              onClick={() => setMobileTab('menu')}
+            >
+              Menu
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === 'order'}
+              className={`waiter-mobile-tab-btn ${mobileTab === 'order' ? 'active' : ''}`}
+              onClick={() => setMobileTab('order')}
+            >
+              Order {totalItemsCount > 0 && <span className="waiter-mobile-tab-badge">{totalItemsCount}</span>}
+            </button>
+          </div>
+
           <div className="waiter-session-tags">
             <span className="waiter-tag waiter-staff">
               Waiter: <strong>{waiterDisplayName}</strong>
@@ -456,7 +481,7 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
       </header>
 
       {/* 2. MAIN 3-COLUMN INTERFACE */}
-      <div className="waiter-order-body">
+      <div className={`waiter-order-body mobile-tab-${mobileTab}`}>
         {/* COLUMN 1: CATEGORIES & BRANDS SIDEBAR */}
         <aside className="waiter-categories-sidebar">
           {/* Categories Navigation */}
@@ -492,6 +517,27 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
 
         {/* COLUMN 2: MAIN PRODUCT AREA */}
         <main className="waiter-products-area">
+          {/* Mobile Categories Pill Strip */}
+          <div className="waiter-mobile-cat-chips" role="tablist" aria-label="Menu categories">
+            <button
+              type="button"
+              className={`waiter-cat-chip ${!selectedCategoryId ? 'active' : ''}`}
+              onClick={() => setSelectedCategoryId('')}
+            >
+              All ({products.length})
+            </button>
+            {displayedCategories.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                className={`waiter-cat-chip ${selectedCategoryId === c.id ? 'active' : ''}`}
+                onClick={() => setSelectedCategoryId(c.id)}
+              >
+                {c.name}
+              </button>
+            ))}
+          </div>
+
           {/* Search Bar & Kitchen Filter Toolbar */}
           <div className="waiter-search-bar">
             <div className="search-input-wrap">
@@ -581,6 +627,27 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
               })
             )}
           </div>
+
+          {/* Mobile floating bottom order review button */}
+          {totalItemsCount > 0 && (
+            <div className="waiter-mobile-bottom-bar">
+              <button
+                type="button"
+                className="waiter-mobile-view-order-btn"
+                onClick={() => setMobileTab('order')}
+                aria-label={`View current order of ${totalItemsCount} items`}
+              >
+                <span className="waiter-mobile-bar-left">
+                  <span className="waiter-mobile-bar-badge">{totalItemsCount}</span>
+                  <span className="waiter-mobile-bar-label">View Order</span>
+                </span>
+                <span className="waiter-mobile-bar-right">
+                  <span>₹{taxPreview ? Number(taxPreview.grandTotal).toFixed(2) : totalAmount.toFixed(2)}</span>
+                  <span className="waiter-mobile-bar-arrow">→</span>
+                </span>
+              </button>
+            </div>
+          )}
         </main>
 
         {/* COLUMN 3: RIGHT TABLE ORDER PANEL */}
@@ -866,6 +933,13 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
                     : `Confirm Order · Send KOT (${totalUnsentKitchenUnits})`
                   : 'Confirm Order'}
               </span>
+            </button>
+            <button
+              type="button"
+              className="wop-secondary waiter-mobile-add-more-btn"
+              onClick={() => setMobileTab('menu')}
+            >
+              + Add More Items
             </button>
             <button type="button" className="wop-secondary" onClick={handleBack} disabled={leaving}>
               <ArrowLeft className="ui-icon" aria-hidden="true" />

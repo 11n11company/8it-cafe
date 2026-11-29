@@ -90,7 +90,14 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
   // MANAGEMENT: 'company_settings', 'users', 'roles'
   // FINANCE: 'payments', 'refunds'
   const [activeTab, setActiveTab] = useState('orders');
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(typeof window !== 'undefined' ? window.innerWidth >= 1024 : true);
+
+  const handleSelectTab = (tab) => {
+    setActiveTab(tab);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setSidebarOpen(false);
+    }
+  };
   const { isFullscreen, toggleFullscreen } = useFullscreen();
 
   // Operating Brands for Brand Outlet selector
@@ -541,11 +548,21 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
       {/* 2. MAIN NAVIGATION SIDEBAR (Collapsible & Grouped) */}
       <aside className={`saas-sidebar ${!sidebarOpen ? 'collapsed' : ''}`}>
         <div className="saas-sidebar-brand">
-          <div className="saas-sidebar-logo">8it</div>
-          <div>
-            <div className="saas-sidebar-brand-name">8it Cafe</div>
-            <div className="saas-sidebar-brand-sub">{isAdmin ? 'Administration' : 'Store management'}</div>
+          <div className="saas-sidebar-brand-left">
+            <div className="saas-sidebar-logo">8it</div>
+            <div>
+              <div className="saas-sidebar-brand-name">8it Cafe</div>
+              <div className="saas-sidebar-brand-sub">{isAdmin ? 'Administration' : 'Store management'}</div>
+            </div>
           </div>
+          <button
+            type="button"
+            className="saas-sidebar-close-btn"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="Close navigation menu"
+          >
+            ✕
+          </button>
         </div>
         {/* Brand Outlet Header Selector */}
         <div className="saas-brand-selector">
@@ -576,7 +593,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <button
               type="button"
               className={`saas-nav-item ${activeTab === 'dashboard' ? 'active' : ''}`}
-              onClick={() => setActiveTab('dashboard')}
+              onClick={() => handleSelectTab('dashboard')}
             >
               <span className="saas-nav-icon"><LayoutGrid className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Dashboard</span>
@@ -585,7 +602,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <button
               type="button"
               className={`saas-nav-item ${activeTab === 'orders' ? 'active' : ''}`}
-              onClick={() => setActiveTab('orders')}
+              onClick={() => handleSelectTab('orders')}
             >
               <span className="saas-nav-icon"><ClipboardList className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Orders</span>
@@ -595,7 +612,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <button
               type="button"
               className={`saas-nav-item ${activeTab === 'invoices' ? 'active' : ''}`}
-              onClick={() => setActiveTab('invoices')}
+              onClick={() => handleSelectTab('invoices')}
             >
               <span className="saas-nav-icon"><ReceiptText className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Invoices</span>
@@ -604,7 +621,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <button
               type="button"
               className={`saas-nav-item ${activeTab === 'reports' ? 'active' : ''}`}
-              onClick={() => setActiveTab('reports')}
+              onClick={() => handleSelectTab('reports')}
             >
               <span className="saas-nav-icon"><BarChart3 className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Reports</span>
@@ -618,7 +635,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <button
               type="button"
               className={`saas-nav-item ${activeTab === 'tables' ? 'active' : ''}`}
-              onClick={() => setActiveTab('tables')}
+              onClick={() => handleSelectTab('tables')}
             >
               <span className="saas-nav-icon"><UtensilsCrossed className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Tables &amp; Floor</span>
@@ -627,7 +644,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <button
               type="button"
               className={`saas-nav-item ${activeTab === 'kitchen' ? 'active' : ''}`}
-              onClick={() => setActiveTab('kitchen')}
+              onClick={() => handleSelectTab('kitchen')}
             >
               <span className="saas-nav-icon"><ChefHat className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Kitchen / KOT</span>
@@ -641,7 +658,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <button
               type="button"
               className={`saas-nav-item ${activeTab === 'catalog' ? 'active' : ''}`}
-              onClick={() => setActiveTab('catalog')}
+              onClick={() => handleSelectTab('catalog')}
             >
               <span className="saas-nav-icon"><Package className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Products</span>
@@ -650,7 +667,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <button
               type="button"
               className={`saas-nav-item ${activeTab === 'categories' ? 'active' : ''}`}
-              onClick={() => setActiveTab('categories')}
+              onClick={() => handleSelectTab('categories')}
             >
               <span className="saas-nav-icon"><FolderTree className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Categories</span>
@@ -664,7 +681,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <button
               type="button"
               className={`saas-nav-item ${activeTab === 'company_settings' ? 'active' : ''}`}
-              onClick={() => setActiveTab('company_settings')}
+              onClick={() => handleSelectTab('company_settings')}
             >
               <span className="saas-nav-icon"><Settings className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Company Settings</span>
@@ -673,7 +690,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <button
               type="button"
               className={`saas-nav-item ${activeTab === 'users' ? 'active' : ''}`}
-              onClick={() => setActiveTab('users')}
+              onClick={() => handleSelectTab('users')}
             >
               <span className="saas-nav-icon"><Users className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Staff and Users</span>
@@ -682,7 +699,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <button
               type="button"
               className={`saas-nav-item ${activeTab === 'devices' ? 'active' : ''}`}
-              onClick={() => setActiveTab('devices')}
+              onClick={() => { setActiveTab('devices'); handleSelectTab('devices'); }}
             >
               <span className="saas-nav-icon"><Printer className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Devices &amp; Printers</span>
@@ -696,7 +713,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <button
               type="button"
               className={`saas-nav-item ${activeTab === 'payments' ? 'active' : ''}`}
-              onClick={() => setActiveTab('payments')}
+              onClick={() => handleSelectTab('payments')}
             >
               <span className="saas-nav-icon"><CreditCard className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Payment History</span>
@@ -705,7 +722,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <button
               type="button"
               className={`saas-nav-item ${activeTab === 'refunds' ? 'active' : ''}`}
-              onClick={() => setActiveTab('refunds')}
+              onClick={() => handleSelectTab('refunds')}
             >
               <span className="saas-nav-icon"><Undo2 className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Refunds</span>
@@ -1155,7 +1172,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                 <button
                   type="button"
                   className="saas-btn-primary"
-                  onClick={() => setActiveTab('reports')}
+                  onClick={() => handleSelectTab('reports')}
                 >
                   Open Full Reports →
                 </button>
@@ -1225,8 +1242,8 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
               </div>
 
               {/* Invoices Table */}
-              <div style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflow: 'hidden' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
+              <div className="table-responsive" style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                <table style={{ width: '100%', minWidth: '700px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
                   <thead>
                     <tr style={{ background: 'var(--color-surface-muted)', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
                       <th style={{ padding: '12px 16px' }}>INVOICE #</th>
@@ -1605,8 +1622,8 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                 </div>
               </div>
 
-              <div style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflow: 'hidden' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
+              <div className="table-responsive" style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                <table style={{ width: '100%', minWidth: '600px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
                   <thead>
                     <tr style={{ background: 'var(--color-surface-muted)', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
                       <th style={{ padding: '14px 16px' }}>CAPABILITY / MODULE</th>
@@ -1682,8 +1699,8 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
               </div>
 
               {/* Transactions Table */}
-              <div style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflow: 'hidden' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
+              <div className="table-responsive" style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                <table style={{ width: '100%', minWidth: '600px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
                   <thead>
                     <tr style={{ background: 'var(--color-surface-muted)', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
                       <th style={{ padding: '12px 16px' }}>INVOICE #</th>
@@ -1743,8 +1760,8 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                 </div>
               </div>
 
-              <div style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflow: 'hidden' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
+              <div className="table-responsive" style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                <table style={{ width: '100%', minWidth: '600px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
                   <thead>
                     <tr style={{ background: 'var(--color-surface-muted)', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
                       <th style={{ padding: '12px 16px' }}>INVOICE #</th>

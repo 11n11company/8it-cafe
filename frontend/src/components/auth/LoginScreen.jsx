@@ -33,8 +33,9 @@ function CafeBrandLogo() {
         </div>
 
         {/* 8'itcafe Title with Leaves */}
-        <div style={{ display: 'flex', alignItems: 'baseline', position: 'relative' }}>
+        <div className="cafe-brand-title-wrap" style={{ display: 'flex', alignItems: 'baseline', position: 'relative' }}>
           <span
+            className="cafe-brand-title-text"
             style={{
               fontFamily: "'Plus Jakarta Sans', serif",
               fontSize: '2.5rem',
@@ -49,6 +50,7 @@ function CafeBrandLogo() {
 
           {/* Leaf Accents above 'cafe' */}
           <svg
+            className="cafe-brand-leaf-accent"
             width="26"
             height="22"
             viewBox="0 0 28 24"
@@ -69,6 +71,7 @@ function CafeBrandLogo() {
 
         {/* & Seri's hub */}
         <div
+          className="cafe-brand-sub-text"
           style={{
             fontFamily: "'Plus Jakarta Sans', sans-serif",
             fontSize: '1.3rem',
@@ -266,7 +269,7 @@ export function LoginScreen() {
             </div>
           </div>
 
-          {/* Stay Signed In Checkbox */}
+          {/* Stay Signed In Checkbox and Forgot Password Link */}
           <div className="cafe-login-options">
             <label className="cafe-checkbox-label">
               <input
@@ -277,6 +280,13 @@ export function LoginScreen() {
               />
               <span>Stay signed in</span>
             </label>
+            <button
+              type="button"
+              className="cafe-forgot-link"
+              onClick={() => setError('Please contact system administrator to reset your account credentials or PIN.')}
+            >
+              Forgot password?
+            </button>
           </div>
 
           {/* Primary Sign In Button */}

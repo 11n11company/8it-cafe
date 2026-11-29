@@ -489,3 +489,293 @@
 /* Alert text shrinks; its action button never gets clipped */
 .wop-alert > span { flex: 1; min-width: 0; }
 .wop-alert > button { flex-shrink: 0; }
+
+/* --------------------------------------------------------------------------
+   Mobile responsive components & view toggle (< 900px)
+   -------------------------------------------------------------------------- */
+.waiter-mobile-nav-toggle {
+  display: none;
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: var(--radius-full, 9999px);
+  padding: 3px;
+  gap: 2px;
+}
+
+.waiter-mobile-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: var(--radius-full, 9999px);
+  border: none;
+  background: transparent;
+  color: var(--color-on-primary, #ffffff);
+  font-family: var(--font-body);
+  font-size: var(--fs-xs, 0.75rem);
+  font-weight: 700;
+  cursor: pointer;
+  transition: all var(--transition, 0.15s ease);
+  min-height: 36px;
+}
+
+.waiter-mobile-tab-btn.active {
+  background: #ffffff;
+  color: var(--color-primary, #063F2E);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.waiter-mobile-tab-badge {
+  background: var(--color-warning, #D97706);
+  color: #ffffff;
+  font-size: 0.65rem;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 10px;
+}
+
+.waiter-mobile-cat-chips {
+  display: none;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding: 2px 0 6px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.waiter-mobile-cat-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.waiter-cat-chip {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 7px 14px;
+  border-radius: var(--radius-full, 9999px);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--fs-xs, 0.75rem);
+  font-weight: 600;
+  cursor: pointer;
+  min-height: 38px;
+  display: inline-flex;
+  align-items: center;
+  transition: all var(--transition, 0.15s ease);
+}
+
+.waiter-cat-chip.active {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  border-color: var(--color-primary);
+}
+
+.waiter-mobile-bottom-bar {
+  display: none;
+  position: sticky;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  margin-top: auto;
+  padding: 10px 0 max(10px, env(safe-area-inset-bottom, 10px));
+  background: linear-gradient(to top, var(--color-bg) 70%, transparent);
+  z-index: 10;
+}
+
+.waiter-mobile-view-order-btn {
+  width: 100%;
+  min-height: 50px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  border-radius: var(--radius-md, 8px);
+  border: none;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font-family: var(--font-body);
+  font-weight: 700;
+  font-size: var(--fs-sm, 0.875rem);
+  box-shadow: 0 4px 14px rgba(6, 63, 46, 0.25);
+  cursor: pointer;
+}
+
+.waiter-mobile-bar-left,
+.waiter-mobile-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.waiter-mobile-bar-badge {
+  background: var(--color-warning, #D97706);
+  color: #ffffff;
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 0.75rem;
+  font-weight: 800;
+}
+
+.waiter-mobile-bar-arrow {
+  font-size: 1.1rem;
+}
+
+.waiter-mobile-add-more-btn {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .waiter-order-screen {
+    height: 100dvh;
+    max-width: 100vw;
+    overflow-x: hidden;
+  }
+
+  .waiter-mobile-nav-toggle {
+    display: inline-flex;
+  }
+
+  .waiter-mobile-cat-chips {
+    display: flex;
+  }
+
+  .waiter-categories-sidebar {
+    display: none !important;
+  }
+
+  .waiter-order-body {
+    flex-direction: column;
+    overflow: hidden;
+    height: calc(100dvh - 52px);
+  }
+
+  .waiter-order-body.mobile-tab-menu .waiter-products-area {
+    display: flex;
+    flex: 1;
+    width: 100%;
+    padding: 10px 12px 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .waiter-order-body.mobile-tab-menu .waiter-mobile-bottom-bar {
+    display: flex;
+  }
+
+  .waiter-order-body.mobile-tab-menu .waiter-order-panel.wop {
+    display: none !important;
+  }
+
+  .waiter-order-body.mobile-tab-order .waiter-products-area {
+    display: none !important;
+  }
+
+  .waiter-order-body.mobile-tab-order .waiter-order-panel.wop {
+    display: flex !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    flex: 1;
+    border-left: none;
+    overflow: hidden;
+  }
+
+  .waiter-order-body.mobile-tab-order .waiter-mobile-add-more-btn {
+    display: inline-flex;
+  }
+
+  .waiter-theme .wop {
+    width: 100% !important;
+  }
+
+  .waiter-products-grid {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)) !important;
+    gap: 10px !important;
+    padding-bottom: 20px;
+  }
+
+  .wop-footer {
+    padding-bottom: max(14px, env(safe-area-inset-bottom, 14px)) !important;
+  }
+}
+
+@media (max-width: 600px) {
+  .waiter-order-header {
+    height: 52px;
+    padding: 0 10px;
+  }
+
+  .waiter-back-btn span {
+    display: none;
+  }
+
+  .waiter-back-btn {
+    padding: 7px 10px;
+    min-width: 40px;
+    min-height: 40px;
+    justify-content: center;
+  }
+
+  .waiter-sub-tablename {
+    display: none;
+  }
+
+  .waiter-prominent-heading {
+    font-size: 1rem;
+  }
+
+  .waiter-session-tags {
+    display: none;
+  }
+
+  .waiter-status-badge {
+    display: none;
+  }
+
+  .waiter-products-grid {
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 8px !important;
+  }
+
+  .waiter-theme .waiter-product-card {
+    border-radius: var(--radius-md);
+  }
+
+  .wpc-body {
+    padding: 8px 10px;
+    gap: 4px;
+  }
+
+  .wpc-title {
+    font-size: 0.82rem;
+    min-height: 2.4em;
+  }
+
+  .wpc-price {
+    font-size: 0.88rem;
+  }
+
+  .wpc-add {
+    width: 36px;
+    height: 36px;
+  }
+
+  .wol-thumb {
+    width: 42px;
+    height: 42px;
+  }
+
+  .wol-name {
+    font-size: 0.88rem;
+  }
+
+  .wol-stepper button {
+    width: 42px;
+    height: 42px;
+  }
+}
+
+@media (max-width: 360px) {
+  .waiter-products-grid {
+    grid-template-columns: 1fr !important;
+  }
+}
