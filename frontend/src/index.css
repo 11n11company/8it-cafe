@@ -149,6 +149,13 @@ html, body {
   overflow: hidden;
 }
 
+@media (max-width: 900px) {
+  html, body {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+}
+
 #root {
   height: 100%;
   width: 100%;
@@ -3738,7 +3745,17 @@ h1, h2, h3, h4 {
   display: flex;
   flex-direction: column;
   min-height: 100vh;
+  min-height: 100dvh;
   background: var(--color-surface-muted);
+}
+
+@media (max-width: 900px) {
+  .waiter-app-shell {
+    height: 100dvh;
+    min-height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+  }
 }
 
 .waiter-top-header {
@@ -3834,7 +3851,7 @@ h1, h2, h3, h4 {
   width: 100%;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 900px) {
   .waiter-top-header {
     padding: 8px 12px !important;
     min-height: 50px;
@@ -3876,7 +3893,13 @@ h1, h2, h3, h4 {
     font-size: 0.75rem;
   }
   .waiter-floor-main {
-    padding: max(12px, env(safe-area-inset-top, 12px)) max(12px, env(safe-area-inset-right, 12px)) max(16px, env(safe-area-inset-bottom, 16px)) max(12px, env(safe-area-inset-left, 12px)) !important;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    -webkit-overflow-scrolling: touch !important;
+    overscroll-behavior-y: contain;
+    padding: max(12px, env(safe-area-inset-top, 12px)) max(12px, env(safe-area-inset-right, 12px)) calc(120px + env(safe-area-inset-bottom, 34px)) max(12px, env(safe-area-inset-left, 12px)) !important;
   }
   .floor-hero-banner {
     padding: 12px 14px;

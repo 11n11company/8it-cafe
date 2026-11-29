@@ -214,8 +214,18 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
   const unsentRetailOnly = activeItems.some((i) => !i.isKitchenItem && i.quantity > (i.sentQuantity || 0)) && !hasUnsentKitchenItems;
 
   // Totals calculation
-  const totalAmount = activeItems.reduce((sum, i) => sum + (Number(i.unitPrice) * i.quantity), 0);
+  const totalAmount = activeItems.reduce((sum, i) => sum + (Number(i.unitPrice ?? i.unit_price ?? i.price ?? 0) * (i.quantity || 1)), 0);
   const totalItemsCount = activeItems.reduce((sum, i) => sum + i.quantity, 0);
+
+  // Safe currency display helper to guarantee no NaN ever leaks to the screen
+  const safeFormatPrice = (val, fallback = 0) => {
+    const num = Number(val);
+    if (!isNaN(num) && val !== null && val !== undefined) {
+      return num.toFixed(2);
+    }
+    const fbNum = Number(fallback);
+    return (!isNaN(fbNum) ? fbNum : 0).toFixed(2);
+  };
 
   const productForItem = (item) =>
     productIndex[item.productId] || { name: item.productName, image_url: null };
@@ -230,9 +240,10 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
   const waiterDisplayName = session?.waiterName || user?.fullName || user?.username || 'Waiter';
 
   // Header Title logic
+  const displayTableNum = currentTable?.tableNumber ?? currentTable?.table_number ?? table?.tableNumber ?? table?.table_number ?? '';
   const headerOrderStateTitle = !isAdditionalOrder && kotsList.length === 0
-    ? `TABLE ${currentTable.tableNumber} — NEW ORDER`
-    : `TABLE ${currentTable.tableNumber} — IN SERVICE`;
+    ? `TABLE ${displayTableNum} — NEW ORDER`
+    : `TABLE ${displayTableNum} — IN SERVICE`;
 
   // -------------------------------------------------------------
   // USER ACTIONS
@@ -436,7 +447,11 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
           </button>
 
           <div className="waiter-heading-block">
-            <h2 className="waiter-prominent-heading">{headerOrderStateTitle}</h2>
+            <h2 className="waiter-prominent-heading">
+              <span>TABLE {displayTableNum}</span>
+              <span className="heading-sub-sep"> — </span>
+              <span className="heading-sub-text">{activeItems.length > 0 ? 'CURRENT ORDER' : 'NEW ORDER'}</span>
+            </h2>
             <span className="waiter-sub-tablename">{currentTable.name}</span>
           </div>
         </div>
@@ -480,6 +495,31 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
         </div>
       </header>
 
+      {/* Mobile Sticky Category Navigation Strip */}
+      <div className={`waiter-mobile-cat-bar ${mobileTab === 'order' ? 'is-hidden-mobile' : ''}`} role="tablist" aria-label="Menu categories">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!selectedCategoryId}
+          className={`waiter-cat-chip ${!selectedCategoryId ? 'active' : ''}`}
+          onClick={() => setSelectedCategoryId('')}
+        >
+          All ({products.length})
+        </button>
+        {displayedCategories.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            role="tab"
+            aria-selected={selectedCategoryId === c.id}
+            className={`waiter-cat-chip ${selectedCategoryId === c.id ? 'active' : ''}`}
+            onClick={() => setSelectedCategoryId(c.id)}
+          >
+            {c.name}
+          </button>
+        ))}
+      </div>
+
       {/* 2. MAIN 3-COLUMN INTERFACE */}
       <div className={`waiter-order-body mobile-tab-${mobileTab}`}>
         {/* COLUMN 1: CATEGORIES & BRANDS SIDEBAR */}
@@ -517,27 +557,6 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
 
         {/* COLUMN 2: MAIN PRODUCT AREA */}
         <main className="waiter-products-area">
-          {/* Mobile Categories Pill Strip */}
-          <div className="waiter-mobile-cat-chips" role="tablist" aria-label="Menu categories">
-            <button
-              type="button"
-              className={`waiter-cat-chip ${!selectedCategoryId ? 'active' : ''}`}
-              onClick={() => setSelectedCategoryId('')}
-            >
-              All ({products.length})
-            </button>
-            {displayedCategories.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                className={`waiter-cat-chip ${selectedCategoryId === c.id ? 'active' : ''}`}
-                onClick={() => setSelectedCategoryId(c.id)}
-              >
-                {c.name}
-              </button>
-            ))}
-          </div>
-
           {/* Search Bar & Kitchen Filter Toolbar */}
           <div className="waiter-search-bar">
             <div className="search-input-wrap">
@@ -604,19 +623,19 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
                       <span className="ui-badge ui-badge--success wpc-stock">In Stock</span>
                     </div>
                     <div className="wpc-body">
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
+                      <div className="wpc-header-row">
                         <h4 className="wpc-title">{prod.name}</h4>
                         {isExactCodeMatch && (
-                          <span className="ui-badge ui-badge--success" style={{ fontSize: '0.6rem', padding: '1px 5px', fontWeight: 700 }}>
-                            EXACT MATCH
+                          <span className="ui-badge ui-badge--success exact-badge">
+                            EXACT
                           </span>
                         )}
                       </div>
-                      <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', fontFamily: 'monospace', margin: '2px 0 6px 0' }}>
+                      <div className="wpc-code">
                         CODE: {prod.item_code || prod.sku || '—'}
                       </div>
                       <div className="wpc-footer">
-                        <span className="wpc-price">₹{Number(prod.selling_price || 0).toFixed(2)}</span>
+                        <span className="wpc-price">₹{Number(prod.selling_price || prod.sellingPrice || prod.price || 0).toFixed(2)}</span>
                         <span className="wpc-add" aria-hidden="true">
                           <Plus className="ui-icon" />
                         </span>
@@ -642,7 +661,7 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
                   <span className="waiter-mobile-bar-label">View Order</span>
                 </span>
                 <span className="waiter-mobile-bar-right">
-                  <span>₹{taxPreview ? Number(taxPreview.grandTotal).toFixed(2) : totalAmount.toFixed(2)}</span>
+                  <span>₹{safeFormatPrice(taxPreview?.grandTotal, totalAmount)}</span>
                   <span className="waiter-mobile-bar-arrow">→</span>
                 </span>
               </button>
@@ -715,7 +734,7 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
                                 </span>
                               )}
                               <div className="wol-subline">
-                                <span className="wol-unit">₹{Number(item.unitPrice).toFixed(2)}</span>
+                                <span className="wol-unit">₹{Number(item.unitPrice ?? item.unit_price ?? item.price ?? 0).toFixed(2)}</span>
                                 {item.isKitchenItem ? (
                                   <>
                                     {sentQty > 0 && (
@@ -772,7 +791,7 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
                                 <Plus className="ui-icon" aria-hidden="true" />
                               </button>
                             </div>
-                            <span className="wol-total">₹{(Number(item.unitPrice) * item.quantity).toFixed(2)}</span>
+                            <span className="wol-total">₹{(Number(item.unitPrice ?? item.unit_price ?? item.price ?? 0) * item.quantity).toFixed(2)}</span>
                           </div>
 
                           {/* Preparation note */}
@@ -882,7 +901,7 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
             <div className="wop-totals">
               <div className="wop-row">
                 <span>Subtotal</span>
-                <span>₹{taxPreview ? Number(taxPreview.subtotalGross).toFixed(2) : totalAmount.toFixed(2)}</span>
+                <span>₹{safeFormatPrice(taxPreview?.subtotalGross, totalAmount)}</span>
               </div>
               {taxPreview && Number(taxPreview.totalCgstAmount || 0) > 0 && (
                 <div className="wop-row is-tax">
@@ -910,7 +929,7 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
               )}
               <div className="wop-row is-total">
                 <span>Total Payable</span>
-                <span>₹{taxPreview ? Number(taxPreview.grandTotal).toFixed(2) : totalAmount.toFixed(2)}</span>
+                <span>₹{safeFormatPrice(taxPreview?.grandTotal, totalAmount)}</span>
               </div>
             </div>
 
