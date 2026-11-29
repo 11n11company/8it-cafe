@@ -207,7 +207,7 @@ class EscPosBuilder(
 
         // Shop Branding Header
         doubleSize(true).bold(true)
-        line(payload.header.ifEmpty { "8bit Cafe & Seri's Hub" })
+        line(payload.header.ifEmpty { "8it Cafe & Seri's Hub" })
         doubleSize(false)
 
         bold(true)
@@ -283,7 +283,7 @@ class EscPosBuilder(
         alignCenter()
         val totalKitchenItems = payload.items.sumOf { it.quantity }
         bold(true)
-        line("TOTAL KITCHEN ITEMS: $totalKitchenItems (${payload.items.size} unique lines)")
+        line("TOTAL KITCHEN ITEMS: $totalKitchenItems")
         bold(false)
         divider('-')
         line("[ END OF KITCHEN ORDER ]")
@@ -302,7 +302,7 @@ class EscPosBuilder(
 
         // Shop Branding Header
         doubleSize(true).bold(true)
-        line(payload.header.ifEmpty { "8bit Cafe & Seri's Hub" })
+        line(payload.header.ifEmpty { "8it Cafe & Seri's Hub" })
         doubleSize(false)
 
         bold(true)
@@ -388,9 +388,6 @@ class EscPosBuilder(
         if (payload.totalSgstAmount > 0) {
             twoColumns("SGST Amount:", String.format(Locale.US, "Rs. %.2f", payload.totalSgstAmount))
         }
-        if (payload.roundingAdjustment != 0.0) {
-            twoColumns("Rounding Adj:", String.format(Locale.US, "Rs. %+.2f", payload.roundingAdjustment))
-        }
 
         doubleDivider()
         bold(true).doubleSize(true)
@@ -421,7 +418,7 @@ class EscPosBuilder(
         alignCenter()
         doubleDivider()
         bold(true).doubleSize(true)
-        line(payload.header.ifEmpty { "8bit Cafe & Seri's Hub" })
+        line(payload.header.ifEmpty { "8it Cafe & Seri's Hub" })
         doubleSize(false)
         line(payload.title.ifEmpty { "TEST PRINT" })
         doubleDivider()
@@ -457,7 +454,7 @@ class EscPosBuilder(
         bold(true).doubleSize(true)
         line("*** KOT CANCELLATION ***")
         doubleSize(false)
-        line(payload.header.ifEmpty { "8bit Cafe & Seri's Hub" })
+        line(payload.header.ifEmpty { "8it Cafe & Seri's Hub" })
         doubleDivider()
 
         alignLeft()
@@ -503,7 +500,7 @@ class EscPosBuilder(
         alignCenter()
         doubleDivider()
         bold(true).doubleSize(true)
-        line("8bit Cafe & Seri's Hub")
+        line("8it Cafe & Seri's Hub")
         doubleSize(false)
         line("PRINTER DIAGNOSTIC TEST")
         doubleDivider()

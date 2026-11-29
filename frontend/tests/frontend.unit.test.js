@@ -1695,11 +1695,12 @@ describe('Frontend POS & Administration Interface Tests', () => {
   // SUITE 33: POS RECEIPT & KITCHEN ORDER TICKET (KOT) REDESIGN
   // ==========================================================================
   describe('Suite 33: POS Receipt & Kitchen Order Ticket (KOT) Redesign', () => {
-    it('33.1 Customer Tax Invoice displays 8bit Cafe & Seri’s Hub with Title Case address centered', () => {
+    it('33.1 Customer Tax Invoice displays 8it Cafe & Seri’s Hub with Title Case address centered', () => {
       const receiptCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/ReceiptModal.jsx'), 'utf8');
-      assert.ok(receiptCode.includes("8bit Cafe & Seri's Hub"), 'Receipt displays 8bit Cafe & Seri’s Hub');
+      assert.ok(receiptCode.includes("8it Cafe & Seri's Hub"), 'Receipt displays 8it Cafe & Seri’s Hub');
       assert.ok(receiptCode.includes('Swagathamad Kottakkal Malappuram Kerala'), 'Receipt displays Title Case address Swagathamad Kottakkal Malappuram Kerala');
       assert.ok(receiptCode.includes('receipt-address'), 'Receipt renders address with receipt-address styling');
+      assert.ok(!receiptCode.includes('receipt-logo-wrap'), 'Receipt does not render logo');
     });
 
     it('33.2 Customer Tax Invoice conditionally renders customer name and omits for empty/invalid values', () => {
@@ -1722,11 +1723,13 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(!receiptCode.includes("8it Cafe & Seri's Hub POS System"), 'Omits old software branding from customer invoice footer');
     });
 
-    it('33.5 EscPosBuilder KOT preserves TOTAL KITCHEN ITEMS and unique lines count', () => {
+    it('33.5 EscPosBuilder KOT preserves TOTAL KITCHEN ITEMS and removes unique lines count and rounding adjustment', () => {
       const escPosCode = fs.readFileSync(path.join(__dirname, '../../android-print-agent/app/src/main/java/com/eightitcafe/printagent/escpos/EscPosBuilder.kt'), 'utf8');
       assert.ok(escPosCode.includes('TOTAL KITCHEN ITEMS:'), 'EscPosBuilder KOT generator includes TOTAL KITCHEN ITEMS line');
-      assert.ok(escPosCode.includes('unique lines'), 'EscPosBuilder KOT generator includes unique lines count');
+      assert.ok(!escPosCode.includes('unique lines'), 'EscPosBuilder KOT generator removes unique lines count');
+      assert.ok(!escPosCode.includes('Rounding Adj:'), 'EscPosBuilder customer invoice removes Rounding Adj line');
       assert.ok(escPosCode.includes('[ END OF KITCHEN ORDER ]'), 'KOT ends cleanly with END OF KITCHEN ORDER');
+      assert.ok(escPosCode.includes('8it Cafe & Seri\'s Hub'), 'EscPosBuilder default brand is 8it Cafe & Seri\'s Hub');
       assert.ok(escPosCode.includes('Swagathamad Kottakkal Malappuram Kerala'), 'EscPosBuilder default address is Swagathamad Kottakkal Malappuram Kerala');
       assert.ok(!escPosCode.includes("8it Cafe & Seri's Hub POS System"), 'EscPosBuilder footer omits POS system software branding');
     });

@@ -120,7 +120,7 @@ class EscPosBuilderArchitectureTest {
         val builder = EscPosBuilder(config)
         val payloadWithoutCustomer = PrintJobPayload(
             title = "TAX INVOICE",
-            header = "8bit Cafe & Seri's Hub",
+            header = "8it Cafe & Seri's Hub",
             invoiceNumber = "INV-2026-0002",
             customerName = null,
             items = listOf(PrintJobItem(itemName = "Espresso", brandName = "8bit Cafe", quantity = 1, unitPrice = 120.0, lineTotal = 120.0))
@@ -142,7 +142,7 @@ class EscPosBuilderArchitectureTest {
         val builder = EscPosBuilder(config)
         val payload = PrintJobPayload(
             title = "PARCEL / TAKEAWAY ORDER",
-            header = "8bit Cafe & Seri's Hub",
+            header = "8it Cafe & Seri's Hub",
             orderType = "PARCEL",
             parcelOrderNumber = "PCL-20261128-XXXX",
             kotNumber = "KOT-PCL-00023",
@@ -156,8 +156,9 @@ class EscPosBuilderArchitectureTest {
         val bytes = builder.buildKot(payload)
         val text = String(bytes, Charsets.UTF_8)
 
-        assertTrue(text.contains("TOTAL KITCHEN ITEMS: 3 (2 unique lines)"))
-        assertTrue(text.contains("8bit Cafe & Seri's Hub"))
+        assertTrue(text.contains("TOTAL KITCHEN ITEMS: 3"))
+        assertFalse(text.contains("unique lines"))
+        assertTrue(text.contains("8it Cafe & Seri's Hub"))
         assertTrue(text.contains("PARCEL / TAKEAWAY ORDER"))
         assertTrue(text.contains("KOT-PCL-00023"))
         assertTrue(text.contains("REF: PCL-20261128-XXXX"))
@@ -180,7 +181,7 @@ class EscPosBuilderArchitectureTest {
         val builder = EscPosBuilder(config)
         val payload = PrintJobPayload(
             title = "TAX INVOICE",
-            header = "8bit Cafe & Seri's Hub",
+            header = "8it Cafe & Seri's Hub",
             address = null, // Should default to Swagathamad Kottakkal Malappuram Kerala
             invoiceNumber = "INV-202611-00024",
             cashierName = "Shibil",
@@ -196,10 +197,13 @@ class EscPosBuilderArchitectureTest {
         val bytes = builder.buildReceipt(payload)
         val text = String(bytes, Charsets.UTF_8)
 
-        assertTrue(text.contains("8bit Cafe & Seri's Hub"))
+        assertTrue(text.contains("8it Cafe & Seri's Hub"))
         assertTrue(text.contains("Swagathamad Kottakkal Malappuram Kerala"))
         assertTrue(text.contains("CUSTOMER: John"))
         assertTrue(text.contains("Thank you for visiting! Have a wonderful day."))
+        // Ensure rounding adjustment row was removed from printed customer invoice
+        assertFalse(text.contains("Rounding Adj:"))
+        assertFalse(text.contains("ROUNDING ADJ"))
         // Ensure software branding was removed
         assertFalse(text.contains("8it Cafe & Seri's Hub POS System"))
         assertFalse(text.contains("8bit Cafe & Seri's Hub POS System"))
@@ -218,7 +222,7 @@ class EscPosBuilderArchitectureTest {
         for (invalid in invalidNames) {
             val payload = PrintJobPayload(
                 title = "TAX INVOICE",
-                header = "8bit Cafe & Seri's Hub",
+                header = "8it Cafe & Seri's Hub",
                 invoiceNumber = "INV-2026-TEST",
                 customerName = invalid,
                 items = listOf(PrintJobItem(itemName = "Espresso", brandName = "8bit Cafe", quantity = 1, unitPrice = 120.0, lineTotal = 120.0))
