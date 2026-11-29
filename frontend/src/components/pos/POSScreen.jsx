@@ -389,11 +389,20 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
     }
   };
 
-  // Checkout Success Callback: Modal closes after cashier finishes and clears cart
+  // Checkout Success Callback: Trigger print directly upon clicking 'Print Bill'
   const handleCheckoutSuccess = (invoice) => {
     setCheckoutOpen(false);
-    setDirectPrintInvoice(null);
+    setDirectPrintInvoice(invoice);
     handleClearCart();
+
+    // Directly trigger 80mm thermal receipt print without showing intermediate preview modal
+    setTimeout(() => {
+      try {
+        window.print();
+      } catch (err) {
+        console.error('Direct receipt print failed:', err);
+      }
+    }, 150);
   };
 
   // Filter products by kitchen item toggle if active

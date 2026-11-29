@@ -110,12 +110,6 @@ export function CheckoutModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  // Direct thermal print notifications & state
-  const [settledInvoice, setSettledInvoice] = useState(null);
-  const [printSuccess, setPrintSuccess] = useState(null);
-  const [printError, setPrintError] = useState(null);
-  const [isPrinting, setIsPrinting] = useState(false);
-
   // KOT payment guard inside modal
   const [kotDispatchRequired, setKotDispatchRequired] = useState(false);
   const [isSendingKot, setIsSendingKot] = useState(false);
@@ -137,10 +131,6 @@ export function CheckoutModal({
       setKotDispatchRequired(false);
       setIsSendingKot(false);
       setKotError(null);
-      setSettledInvoice(null);
-      setPrintSuccess(null);
-      setPrintError(null);
-      setIsPrinting(false);
 
       const half = grandTotal > 0 ? (grandTotal / 2).toFixed(2) : '0.00';
       const rem = grandTotal > 0 ? (grandTotal - parseFloat(half)).toFixed(2) : '0.00';
@@ -219,37 +209,9 @@ export function CheckoutModal({
     setCashTendered(Number(amount).toFixed(2));
   };
 
-  const handleCloseModal = () => {
-    if (settledInvoice) {
-      onCheckoutSuccess(settledInvoice);
-    } else {
-      onClose();
-    }
-  };
-
   const handleCheckout = async () => {
-    if (loading || isPrinting) return;
     setError(null);
-    setPrintError(null);
-    setPrintSuccess(null);
-
-    // If invoice was already settled in this open modal, trigger direct thermal reprint
-    if (settledInvoice) {
-      setIsPrinting(true);
-      try {
-        const invId = settledInvoice.id || settledInvoice.invoice_id;
-        await api.billing.printReceipt(invId, { reason: 'Cashier manual receipt reprint' });
-        setPrintSuccess(`Receipt reprinted to thermal printer successfully (Invoice: ${settledInvoice.invoice_number}).`);
-      } catch (printErr) {
-        setPrintError(printErr.message || 'Thermal printer unreachable. Check printer connection.');
-      } finally {
-        setIsPrinting(false);
-      }
-      return;
-    }
-
     setLoading(true);
-    setIsPrinting(true);
 
     try {
       const activeToken = getToken();
@@ -316,7 +278,7 @@ export function CheckoutModal({
         }
       }
 
-      let newInvoice = null;
+      let settledInvoice = null;
       const cleanCustomerName = customerName.trim() || null;
 
       // If checking out an active table dining session
@@ -326,7 +288,7 @@ export function CheckoutModal({
           { tenders, customerName: cleanCustomerName },
           idempotencyKey
         );
-        newInvoice = checkoutRes.data?.invoice || checkoutRes.invoice || checkoutRes.data || checkoutRes;
+        settledInvoice = checkoutRes.data?.invoice || checkoutRes.invoice || checkoutRes.data || checkoutRes;
       } else if (activeDraftInvoiceId) {
         // If checking out an existing resumed draft invoice
         const checkoutRes = await api.billing.checkoutInvoice(
@@ -334,7 +296,7 @@ export function CheckoutModal({
           { tenders, customerName: cleanCustomerName },
           idempotencyKey
         );
-        newInvoice = checkoutRes.data || checkoutRes;
+        settledInvoice = checkoutRes.data || checkoutRes;
       } else {
         // Create immediate settled invoice
         const itemsPayload = cartItems.map((item) => ({
@@ -353,29 +315,16 @@ export function CheckoutModal({
           },
           idempotencyKey
         );
-        newInvoice = invoiceRes.data || invoiceRes;
+        settledInvoice = invoiceRes.data || invoiceRes;
       }
 
-      if (newInvoice) {
-        if (!newInvoice.id && newInvoice.invoice_id) {
-          newInvoice.id = newInvoice.invoice_id;
+      if (settledInvoice) {
+        if (!settledInvoice.id && settledInvoice.invoice_id) {
+          settledInvoice.id = settledInvoice.invoice_id;
         }
-        setSettledInvoice(newInvoice);
-        window.dispatchEvent(new CustomEvent('sale_completed', { detail: newInvoice }));
-        setPrintSuccess(`Bill sent to thermal printer successfully (Invoice: ${newInvoice.invoice_number}).`);
+        window.dispatchEvent(new CustomEvent('sale_completed', { detail: settledInvoice }));
+        onCheckoutSuccess(settledInvoice);
       }
-    } catch (err) {
-      if (err.code === 'KOT_DISPATCH_REQUIRED') {
-        setKotDispatchRequired(true);
-        setError('Kitchen ticket has not been sent. Please send the KOT before completing payment.');
-      } else {
-        setError(err.message || 'Checkout failed. Please try again.');
-      }
-    } finally {
-      setLoading(false);
-      setIsPrinting(false);
-    }
-  };
     } catch (err) {
       if (err.code === 'KOT_DISPATCH_REQUIRED') {
         setKotDispatchRequired(true);
@@ -426,13 +375,10 @@ export function CheckoutModal({
 
   const isCheckoutDisabled =
     loading ||
-    isPrinting ||
     isSendingKot ||
     kotDispatchRequired ||
-    (!settledInvoice && (
-      (!isSplitMode && paymentMethod === 'CASH' && isCashInsufficient) ||
-      (isSplitMode && (!isSplitBalanced || hasInvalidSplitAmount || hasCashShortageInSplit))
-    ));
+    (!isSplitMode && paymentMethod === 'CASH' && isCashInsufficient) ||
+    (isSplitMode && (!isSplitBalanced || hasInvalidSplitAmount || hasCashShortageInSplit));
 
   const PAYMENT_MODES = [
     { id: 'CASH', label: 'Cash', icon: CashNotesIcon },
@@ -446,14 +392,14 @@ export function CheckoutModal({
   return (
     <Modal
       isOpen={isOpen}
-      onClose={loading || isPrinting ? undefined : handleCloseModal}
+      onClose={loading ? undefined : onClose}
       title="Complete Payment"
       className="checkout-modal"
       maxWidth="580px"
       footer={
         <div className="pay-footer">
-          <button type="button" className="pay-btn pay-btn--cancel" onClick={handleCloseModal} disabled={loading || isPrinting}>
-            {settledInvoice ? 'Close' : 'Cancel'}
+          <button type="button" className="pay-btn pay-btn--cancel" onClick={onClose} disabled={loading}>
+            Cancel
           </button>
           <button
             type="button"
@@ -462,7 +408,7 @@ export function CheckoutModal({
             disabled={isCheckoutDisabled}
           >
             <Printer className="ui-icon" aria-hidden="true" />
-            {loading || isPrinting ? (
+            {loading ? (
               <span>Printing Bill...</span>
             ) : (
               <span>Print Bill</span>
@@ -472,16 +418,6 @@ export function CheckoutModal({
       }
     >
       <div className="pay-body">
-        {printSuccess && (
-          <div style={{ marginBottom: '14px' }}>
-            <Alert type="success" message={printSuccess} />
-          </div>
-        )}
-        {printError && (
-          <div style={{ marginBottom: '14px' }}>
-            <Alert type="error" message={printError} />
-          </div>
-        )}
         {kotDispatchRequired ? (
           <div style={{ marginBottom: '16px', border: '1px solid #f59e0b', borderRadius: '8px', padding: '14px', background: '#fffbeb' }}>
             <Alert
