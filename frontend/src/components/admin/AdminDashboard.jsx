@@ -424,9 +424,9 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
     setLoadingStats(true);
     try {
       const [dashRes, brandRes, prodRes, payRes] = await Promise.allSettled([
-        api.reports.getDashboard({ brandId: selectedBrandId || undefined }),
+        api.reports.getDashboard({ preset: 'today', brandId: selectedBrandId || undefined }),
         api.reports.getBrandWise({ preset: 'today' }),
-        api.reports.getProductWise({ limit: 5, brandId: selectedBrandId || undefined }),
+        api.reports.getProductWise({ preset: 'today', limit: 5, brandId: selectedBrandId || undefined }),
         api.reports.getPayments({ preset: 'today', brandId: selectedBrandId || undefined })
       ]);
 
@@ -449,7 +449,12 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
       if (payRes.status === 'fulfilled') {
         const rows = payRes.value?.data || [];
         const pick = (m) => Number(rows.find((r) => r.paymentMethod === m)?.totalCollected || 0).toFixed(2);
-        setPaymentStats({ cash: pick('CASH'), upi: pick('UPI'), card: pick('CARD') });
+        setPaymentStats({
+          cash: pick('CASH'),
+          upi: pick('UPI'),
+          card: pick('CARD'),
+          paymentDataStatus: payRes.value?.summary?.paymentDataStatus || 'AVAILABLE'
+        });
       }
     } catch {
       // Fallback
@@ -1092,7 +1097,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                     <span className="kpi-currency">₹</span>{dashboardStats?.today?.netSales || '0.00'}
                   </div>
                   <div className="saas-kpi-sub">
-                    Invoices: {dashboardStats?.today?.invoiceCount || totalCount}
+                    Invoices: {dashboardStats?.today?.invoiceCount ?? 0}
                   </div>
                 </div>
 
@@ -1136,20 +1141,26 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
               <div className="saas-split-grid" style={{ marginBottom: '24px' }}>
                 <div className="saas-kpi-card">
                   <h4 style={{ color: 'var(--color-heading)', marginBottom: '14px' }}>Payment Mode Breakdown</h4>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 14px', background: 'var(--color-surface-muted)', borderRadius: '8px' }}>
-                      <span style={{ fontWeight: 600 }}>Cash</span>
-                      <span className="mono font-bold" style={{ color: 'var(--color-heading)' }}>₹{paymentStats?.cash || '0.00'}</span>
+                  {paymentStats?.paymentDataStatus === 'MISSING_RECORDS' ? (
+                    <div className="rpt-notice rpt-notice--warning">
+                      Payment collection records are unavailable for billed invoices today.
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 14px', background: 'var(--color-surface-muted)', borderRadius: '8px' }}>
-                      <span style={{ fontWeight: 600 }}>UPI</span>
-                      <span className="mono font-bold" style={{ color: 'var(--color-heading)' }}>₹{paymentStats?.upi || '0.00'}</span>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 14px', background: 'var(--color-surface-muted)', borderRadius: '8px' }}>
+                        <span style={{ fontWeight: 600 }}>Cash</span>
+                        <span className="mono font-bold" style={{ color: 'var(--color-heading)' }}>₹{paymentStats?.cash || '0.00'}</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 14px', background: 'var(--color-surface-muted)', borderRadius: '8px' }}>
+                        <span style={{ fontWeight: 600 }}>UPI</span>
+                        <span className="mono font-bold" style={{ color: 'var(--color-heading)' }}>₹{paymentStats?.upi || '0.00'}</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 14px', background: 'var(--color-surface-muted)', borderRadius: '8px' }}>
+                        <span style={{ fontWeight: 600 }}>Card</span>
+                        <span className="mono font-bold" style={{ color: 'var(--color-heading)' }}>₹{paymentStats?.card || '0.00'}</span>
+                      </div>
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 14px', background: 'var(--color-surface-muted)', borderRadius: '8px' }}>
-                      <span style={{ fontWeight: 600 }}>Card</span>
-                      <span className="mono font-bold" style={{ color: 'var(--color-heading)' }}>₹{paymentStats?.card || '0.00'}</span>
-                    </div>
-                  </div>
+                  )}
                 </div>
 
                 <div className="saas-kpi-card">

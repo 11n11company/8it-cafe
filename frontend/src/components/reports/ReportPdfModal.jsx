@@ -1,75 +1,138 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { jsPDF } from 'jspdf';
+import { Download, Printer, RefreshCw } from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { Alert } from '../common/Alert';
 import { api } from '../../services/api';
+import {
+  formatINR,
+  formatInt,
+  formatDisplayDate,
+  formatPeriodDisplay,
+  getISTTodayStr,
+  resolveReportTitle,
+  resolveCompanyMeta,
+  resolveOutletMeta,
+  safeText
+} from '../../utils/reportFormatters';
+import { downloadReportPdf } from '../../utils/reportPdfGenerator';
+import {
+  ReportDocumentHeader,
+  BusinessOverviewGrid,
+  ReportNotice,
+  OutletSalesSection,
+  OrderSummarySection,
+  PaymentSummarySection,
+  GstSummarySection,
+  TopSellingProductsSection,
+  ReportLedgerCard
+} from './ReportPrimitives';
 
-/**
- * Helper to compute IST local date string: YYYY-MM-DD
- */
-function getTodayDateStr() {
-  const d = new Date();
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+function getISTYesterdayStr() {
+  const today = getISTTodayStr();
+  const d = new Date(Date.parse(`${today}T00:00:00+05:30`) - 86400000);
+  return d.toISOString().slice(0, 10);
 }
 
-/**
- * Helper to compute yesterday IST local date string: YYYY-MM-DD
- */
-function getYesterdayDateStr() {
-  const d = new Date(Date.now() - 86400000);
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+function getISTMonthStr() {
+  return getISTTodayStr().slice(0, 7);
 }
 
-/**
- * Helper to compute current month string: YYYY-MM
- */
-function getCurrentMonthStr() {
-  const d = new Date();
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  return `${year}-${month}`;
-}
-
-/**
- * Helper to compute previous month string: YYYY-MM
- */
-function getPreviousMonthStr() {
-  const d = new Date();
-  d.setDate(1);
-  d.setMonth(d.getMonth() - 1);
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  return `${year}-${month}`;
-}
-
-/**
- * Helper to get month start and end dates (YYYY-MM-DD)
- */
-function getMonthRange(yearMonthStr) {
-  if (!yearMonthStr || !yearMonthStr.includes('-')) {
-    const cur = getCurrentMonthStr();
-    return getMonthRange(cur);
-  }
-  const [y, m] = yearMonthStr.split('-').map(Number);
+function getMonthDateRange(ym) {
+  const clean = /^\d{4}-\d{2}$/.test(String(ym || '')) ? ym : getISTMonthStr();
+  const [y, m] = clean.split('-').map(Number);
   const lastDay = new Date(y, m, 0).getDate();
-  const start = `${yearMonthStr}-01`;
-  const end = `${yearMonthStr}-${String(lastDay).padStart(2, '0')}`;
-  return { start, end };
+  return {
+    startDate: `${clean}-01`,
+    endDate: `${clean}-${String(lastDay).padStart(2, '0')}`
+  };
 }
 
-/**
- * Format currency in Indian Rupees
- */
-function formatRupee(val) {
-  const num = Number(val || 0);
-  return '₹' + num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function getFinancialYearRange(fyStr) {
+  const m = /^(\d{4})-(\d{2,4})$/.exec(String(fyStr || '').trim());
+  if (m) {
+    const sy = parseInt(m[1], 10);
+    return { startDate: `${sy}-04-01`, endDate: `${sy + 1}-03-31` };
+  }
+  const yr = /^\d{4}$/.test(String(fyStr || '').trim()) ? parseInt(fyStr, 10) : parseInt(getISTTodayStr().slice(0, 4), 10);
+  return { startDate: `${yr}-01-01`, endDate: `${yr}-12-31` };
+}
+
+function buildPrintableHtml({ companyMeta, reportTitle, periodDisplay, outletMeta, sheetInnerHtml }) {
+  const outletLine =
+    outletMeta?.isConsolidated && outletMeta?.outletNamesText && outletMeta?.outletNamesText !== 'All Outlets'
+      ? `Consolidated (${outletMeta.outletNamesText})`
+      : outletMeta?.outletLabel || 'All Outlets';
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>${safeText(reportTitle)} — ${safeText(companyMeta.businessName)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 12mm; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      background: #FFFFFF;
+      color: #111827;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .print-wrap { max-width: 780px; margin: 0 auto; padding: 16px; background: #FFFFFF; }
+    .rpt-doc-header { border-bottom: 1px solid #E2E8F0; padding-bottom: 12px; margin-bottom: 16px; }
+    .rpt-doc-brand-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 10px; }
+    .rpt-doc-identity { display: flex; align-items: center; gap: 10px; }
+    .rpt-doc-logo { width: 36px; height: 36px; border-radius: 6px; object-fit: contain; border: 1px solid #E2E8F0; }
+    .rpt-doc-business-name { font-size: 15px; font-weight: 700; color: #111827; }
+    .rpt-doc-submeta { font-size: 11px; color: #64748B; }
+    .rpt-doc-period-meta { font-size: 11px; color: #64748B; text-align: right; }
+    .rpt-meta-val { color: #111827; font-weight: 600; }
+    .rpt-doc-title { margin: 0; font-size: 22px; font-weight: 700; color: #111827; letter-spacing: -0.02em; }
+    .rpt-section { margin-bottom: 16px; page-break-inside: avoid; }
+    .rpt-section-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+    .rpt-section-title { margin: 0 0 6px; font-size: 13px; font-weight: 700; color: #111827; }
+    .rpt-section-head .rpt-section-title { margin-bottom: 0; }
+    .rpt-section-hint { font-size: 11px; color: #64748B; }
+    .rpt-kpi-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+    .rpt-kpi-card { border: 1px solid #E2E8F0; border-radius: 6px; padding: 10px 14px; background: #FFFFFF; }
+    .rpt-kpi-card--featured { background: #F8FAFC; border-color: #CBD5E1; }
+    .rpt-kpi-label { font-size: 11px; color: #64748B; margin-bottom: 3px; }
+    .rpt-kpi-value { font-size: 22px; font-weight: 700; color: #111827; font-variant-numeric: tabular-nums; }
+    .rpt-kpi-value--featured { font-size: 25px; }
+    .rpt-table-wrap { border: 1px solid #E2E8F0; border-radius: 6px; overflow: hidden; }
+    .rpt-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .rpt-table th { background: #F8FAFC; color: #64748B; font-size: 11px; font-weight: 600; text-align: left; padding: 7px 10px; border-bottom: 1px solid #E2E8F0; }
+    .rpt-table td { padding: 7px 10px; border-bottom: 1px solid #E2E8F0; }
+    .rpt-table tbody tr:last-child td { border-bottom: none; }
+    .rpt-table tfoot td { padding: 8px 10px; background: #F8FAFC; border-top: 1px solid #E2E8F0; font-weight: 700; }
+    .rpt-num { text-align: right !important; font-variant-numeric: tabular-nums; }
+    .rpt-cell-strong { font-weight: 600; }
+    .rpt-cell-danger { color: #B91C1C; font-weight: 600; }
+    .rpt-notice { padding: 10px 12px; border: 1px solid #E2E8F0; background: #F8FAFC; color: #64748B; border-radius: 6px; font-size: 11.5px; }
+    .rpt-notice--warning { background: #FFFBEB; border-color: #FDE68A; color: #92400E; }
+    .rpt-empty-cell { padding: 14px; text-align: center; color: #64748B; font-size: 12px; }
+    .rpt-print-footer { margin-top: 18px; padding-top: 10px; border-top: 1px solid #E2E8F0; display: flex; justify-content: space-between; font-size: 10.5px; color: #64748B; }
+    @media print {
+      .print-actions { display: none !important; }
+      .print-wrap { padding: 0; max-width: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="print-wrap">
+    ${sheetInnerHtml}
+    <div class="rpt-print-footer">
+      <span>${safeText(companyMeta.businessName)} • ${safeText(outletLine)}</span>
+      <span>${safeText(periodDisplay)}</span>
+    </div>
+  </div>
+</body>
+</html>`;
 }
 
 export function ReportPdfModal({
@@ -77,1199 +140,711 @@ export function ReportPdfModal({
   onClose,
   brands = [],
   initialBrandId = '',
-  company = null
+  company = null,
+  initialReportType = 'summary',
+  initialPreset = 'today',
+  initialStartDate = '',
+  initialEndDate = ''
 }) {
+  const [reportType, setReportType] = useState(initialReportType || 'summary');
+  const [periodMode, setPeriodMode] = useState('daily'); // daily | weekly | monthly | yearly | custom
   const [selectedBrandId, setSelectedBrandId] = useState(initialBrandId || '');
-  const [frequency, setFrequency] = useState('daily'); // 'daily' | 'monthly'
-  const [selectedDate, setSelectedDate] = useState(getTodayDateStr());
-  const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthStr());
-  const [previewMode, setPreviewMode] = useState(false);
-  const [downloadSuccess, setDownloadSuccess] = useState(null);
+  const [dailyDate, setDailyDate] = useState(getISTTodayStr());
+  const [selectedMonth, setSelectedMonth] = useState(getISTMonthStr());
+  const [weekPreset, setWeekPreset] = useState('this_week');
+  const [yearValue, setYearValue] = useState(() => {
+    const today = getISTTodayStr();
+    const y = parseInt(today.slice(0, 4), 10);
+    const m = parseInt(today.slice(5, 7), 10);
+    const fyStart = m >= 4 ? y : y - 1;
+    return `${fyStart}-${String(fyStart + 1).slice(-2)}`;
+  });
+  const [customStart, setCustomStart] = useState(getISTTodayStr());
+  const [customEnd, setCustomEnd] = useState(getISTTodayStr());
 
   const [loading, setLoading] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState(null);
-  const [reportData, setReportData] = useState(null);
+  const [payload, setPayload] = useState(null);
+  const previewRef = React.useRef(null);
 
-  // Sync initial brand when modal opens
+  // Sync incoming filter state when modal opens
   useEffect(() => {
-    if (initialBrandId !== undefined) {
-      setSelectedBrandId(initialBrandId || '');
-    }
-  }, [initialBrandId, isOpen]);
-
-  // Find selected brand details
-  const selectedBrand = useMemo(() => {
-    if (!selectedBrandId) return null;
-    return brands.find((b) => b.id === selectedBrandId) || null;
-  }, [brands, selectedBrandId]);
-
-  const outletDisplayName = selectedBrand 
-    ? `${selectedBrand.name}${selectedBrand.code ? ` (${selectedBrand.code})` : ''}`
-    : "8it Cafe & Seri's Hub (Consolidated Outlets)";
-
-  // Resolve query parameters for data fetching
-  const queryParams = useMemo(() => {
-    const params = {};
-    if (selectedBrandId) {
-      params.brandId = selectedBrandId;
-    }
-
-    if (frequency === 'daily') {
-      const todayStr = getTodayDateStr();
-      const yesterdayStr = getYesterdayDateStr();
-      if (selectedDate === todayStr) {
-        params.datePreset = 'today';
-      } else if (selectedDate === yesterdayStr) {
-        params.datePreset = 'yesterday';
+    if (!isOpen) return;
+    setSelectedBrandId(initialBrandId || '');
+    setReportType(initialReportType || 'summary');
+    if (initialPreset === 'yesterday') {
+      setPeriodMode('daily');
+      setDailyDate(getISTYesterdayStr());
+    } else if (initialPreset === 'this_week' || initialPreset === 'last_week') {
+      setPeriodMode('weekly');
+      setWeekPreset(initialPreset);
+    } else if (initialPreset === 'this_month' || initialPreset === 'last_month') {
+      setPeriodMode('monthly');
+      if (initialStartDate && /^\d{4}-\d{2}/.test(initialStartDate)) {
+        setSelectedMonth(initialStartDate.slice(0, 7));
       } else {
-        params.datePreset = 'custom';
-        params.startDate = selectedDate;
-        params.endDate = selectedDate;
+        setSelectedMonth(getISTMonthStr());
       }
+    } else if (
+      initialPreset === 'this_year' ||
+      initialPreset === 'last_year' ||
+      initialPreset === 'this_financial_year' ||
+      initialPreset === 'last_financial_year'
+    ) {
+      setPeriodMode('yearly');
+    } else if (initialPreset === 'custom' && initialStartDate && initialEndDate) {
+      setPeriodMode('custom');
+      setCustomStart(initialStartDate);
+      setCustomEnd(initialEndDate);
     } else {
-      // Monthly
-      const curMonth = getCurrentMonthStr();
-      const prevMonth = getPreviousMonthStr();
-      if (selectedMonth === curMonth) {
-        params.datePreset = 'this_month';
-      } else if (selectedMonth === prevMonth) {
-        params.datePreset = 'last_month';
-      } else {
-        const { start, end } = getMonthRange(selectedMonth);
-        params.datePreset = 'custom';
-        params.startDate = start;
-        params.endDate = end;
-      }
+      setPeriodMode('daily');
+      setDailyDate(getISTTodayStr());
     }
-    return params;
-  }, [selectedBrandId, frequency, selectedDate, selectedMonth]);
+  }, [isOpen, initialBrandId, initialReportType, initialPreset, initialStartDate, initialEndDate]);
 
-  // Load report data
-  const fetchReportData = useCallback(async () => {
+  const queryParams = useMemo(() => {
+    const base = {};
+    if (selectedBrandId) base.brandId = selectedBrandId;
+
+    if (periodMode === 'daily') {
+      return { ...base, preset: 'custom', startDate: dailyDate, endDate: dailyDate, resolvedPreset: 'daily' };
+    }
+    if (periodMode === 'weekly') {
+      return { ...base, preset: weekPreset, resolvedPreset: weekPreset };
+    }
+    if (periodMode === 'monthly') {
+      const r = getMonthDateRange(selectedMonth);
+      return { ...base, preset: 'custom', startDate: r.startDate, endDate: r.endDate, resolvedPreset: 'monthly' };
+    }
+    if (periodMode === 'yearly') {
+      const r = getFinancialYearRange(yearValue);
+      return { ...base, preset: 'custom', startDate: r.startDate, endDate: r.endDate, financialYear: yearValue, resolvedPreset: 'yearly' };
+    }
+    return { ...base, preset: 'custom', startDate: customStart, endDate: customEnd, resolvedPreset: 'custom' };
+  }, [selectedBrandId, periodMode, dailyDate, weekPreset, selectedMonth, yearValue, customStart, customEnd]);
+
+  const fetchReportPayload = useCallback(async () => {
+    if (!isOpen) return;
+    if (periodMode === 'custom' && (!customStart || !customEnd)) return;
+    if (periodMode === 'custom' && customStart > customEnd) {
+      setError('Start date cannot be after end date.');
+      return;
+    }
+
     setLoading(true);
     setError(null);
-    setDownloadSuccess(null);
     try {
-      const res = await api.reports.getDashboard(queryParams);
-      setReportData(res?.data || null);
+      const { resolvedPreset: _rp, financialYear, ...apiParams } = queryParams;
+
+      if (reportType === 'summary' || reportType === 'consolidated') {
+        const res = await api.reports.getDashboard(apiParams);
+        setPayload({ type: reportType, dashboardData: res?.data || res });
+      } else if (reportType === 'daily_breakdown') {
+        const res = await api.reports.getDaily(apiParams);
+        setPayload({ type: reportType, seriesData: res?.data || [], seriesSummary: res?.summary || null, period: res?.period });
+      } else if (reportType === 'weekly_breakdown') {
+        const res = await api.reports.getWeekly(apiParams);
+        setPayload({ type: reportType, seriesData: res?.data || [], seriesSummary: res?.summary || null, period: res?.period });
+      } else if (reportType === 'monthly_breakdown') {
+        const res = await api.reports.getMonthly(apiParams);
+        setPayload({ type: reportType, seriesData: res?.data || [], seriesSummary: res?.summary || null, period: res?.period });
+      } else if (reportType === 'yearly_breakdown') {
+        const res = await api.reports.getFinancialYear({ ...apiParams, financialYear });
+        setPayload({ type: reportType, seriesData: res?.data || [], seriesSummary: res?.summary || null, period: res?.period });
+      } else if (reportType === 'payments') {
+        const res = await api.reports.getPayments(apiParams);
+        setPayload({
+          type: 'payments',
+          paymentData: {
+            summary: res?.summary || {},
+            methods: res?.data || [],
+            brands: res?.brands || [],
+            period: res?.period
+          }
+        });
+      } else if (reportType === 'gst') {
+        const res = await api.reports.getTaxSummary(apiParams);
+        setPayload({
+          type: 'gst',
+          gstData: {
+            summary: res?.summary || {},
+            rateSlabs: res?.rateSlabs || [],
+            placeOfSupplyBreakdown: res?.placeOfSupplyBreakdown || [],
+            creditNotes: res?.creditNotes || {},
+            period: res?.period
+          }
+        });
+      } else if (reportType === 'products') {
+        const res = await api.reports.getProductWise({ ...apiParams, page: 1, limit: 250 });
+        setPayload({
+          type: 'products',
+          productData: {
+            summary: res?.summary || null,
+            products: res?.data || [],
+            period: res?.period
+          }
+        });
+      }
     } catch (err) {
-      setError(err.message || 'Failed to fetch report data for PDF generation');
+      setError(err?.message || 'Failed to load report data for PDF generation.');
     } finally {
       setLoading(false);
     }
-  }, [queryParams]);
+  }, [isOpen, periodMode, customStart, customEnd, queryParams, reportType]);
 
   useEffect(() => {
-    if (isOpen) {
-      fetchReportData();
-    }
-  }, [isOpen, fetchReportData]);
+    fetchReportPayload();
+  }, [fetchReportPayload]);
 
-  // Readable period display
-  const periodLabel = useMemo(() => {
-    if (frequency === 'daily') {
-      try {
-        const parts = selectedDate.split('-');
-        const dateObj = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-        return dateObj.toLocaleDateString('en-IN', {
-          weekday: 'long',
-          day: '2-digit',
-          month: 'long',
-          year: 'numeric'
-        });
-      } catch (e) {
-        return selectedDate;
-      }
-    } else {
-      try {
-        const parts = selectedMonth.split('-');
-        const dateObj = new Date(Number(parts[0]), Number(parts[1]) - 1, 1);
-        return dateObj.toLocaleDateString('en-IN', {
-          month: 'long',
-          year: 'numeric'
-        });
-      } catch (e) {
-        return selectedMonth;
-      }
-    }
-  }, [frequency, selectedDate, selectedMonth]);
+  const companyMeta = useMemo(() => resolveCompanyMeta(company), [company]);
+  const outletMeta = useMemo(() => resolveOutletMeta(brands, selectedBrandId), [brands, selectedBrandId]);
 
-  /**
-   * DIRECT 1-CLICK PDF FILE DOWNLOAD
-   * Generates a genuine .pdf binary document file and saves directly to the browser Downloads folder.
-   */
-  const handleDirectPdfDownload = () => {
-    if (!reportData) return;
+  const effectivePeriod = useMemo(() => {
+    if (payload?.dashboardData?.period) return payload.dashboardData.period;
+    if (payload?.period) return payload.period;
+    if (payload?.paymentData?.period) return payload.paymentData.period;
+    if (payload?.gstData?.period) return payload.gstData.period;
+    if (payload?.productData?.period) return payload.productData.period;
+    return { startDate: queryParams.startDate, endDate: queryParams.endDate, preset: queryParams.resolvedPreset };
+  }, [payload, queryParams]);
 
+  const periodDisplay = formatPeriodDisplay(effectivePeriod.startDate, effectivePeriod.endDate, effectivePeriod.label || '');
+  const reportTitle = resolveReportTitle({
+    reportType,
+    preset: queryParams.resolvedPreset,
+    isConsolidated: outletMeta.isConsolidated
+  });
+
+  const handleDirectDownload = async () => {
+    if (!payload) return;
+    setDownloading(true);
+    setError(null);
     try {
-      const summary = reportData.summary || {};
-      const payments = reportData.payments || {};
-      const topProducts = reportData.topSellingProducts || [];
-      const taxBreakdown = reportData.taxBreakdown || [];
-      const orderTypes = reportData.orderTypeBreakdown || {};
-
-      const tradeName = company?.trade_name || company?.tradeName || "8it Cafe & Seri's Hub";
-      const address = `${company?.address_line1 || company?.addressLine1 || 'Main Street Promenade'}, ${company?.city || 'Kozhikode'} - ${company?.pincode || '673001'}`;
-      const gstin = company?.gstin || '';
-
-      const safeFileBrand = (selectedBrand?.name || 'Consolidated').replace(/[^a-zA-Z0-9_-]/g, '_');
-      const safeFilePeriod = frequency === 'daily' ? selectedDate : selectedMonth;
-      const documentTitle = `8it_Cafe_${safeFileBrand}_${frequency === 'daily' ? 'Daily' : 'Monthly'}_Report_${safeFilePeriod}.pdf`;
-
-      const doc = new jsPDF('p', 'mm', 'a4');
-      const pageWidth = doc.internal.pageSize.getWidth(); // 210mm
-      let y = 16;
-
-      // Header
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(15);
-      doc.setTextColor(15, 23, 42); // slate-900
-      doc.text(tradeName.toUpperCase(), 14, y);
-      y += 6;
-
-      doc.setFontSize(10.5);
-      doc.setTextColor(13, 148, 136); // teal-600
-      const reportTypeTitle = frequency === 'daily'
-        ? 'DAILY BUSINESS PERFORMANCE REPORT'
-        : 'MONTHLY BUSINESS SUMMARY REPORT';
-      doc.text(reportTypeTitle, 14, y);
-      y += 5;
-
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8);
-      doc.setTextColor(71, 85, 105); // slate-600
-      doc.text(`${address}${gstin ? ` | GSTIN: ${gstin}` : ''}`, 14, y);
-      y += 5;
-
-      // Divider line
-      doc.setDrawColor(203, 213, 225);
-      doc.setLineWidth(0.4);
-      doc.line(14, y, pageWidth - 14, y);
-      y += 5;
-
-      // Scope Banner Box
-      doc.setFillColor(241, 245, 249);
-      doc.roundedRect(14, y, pageWidth - 28, 9, 1.5, 1.5, 'F');
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.5);
-      doc.setTextColor(15, 23, 42);
-      doc.text(`Outlet: ${outletDisplayName}`, 18, y + 5.8);
-      doc.setTextColor(13, 148, 136);
-      doc.text(`Period: ${periodLabel}`, pageWidth - 18, y + 5.8, { align: 'right' });
-      y += 14;
-
-      // Executive KPI Summary Section
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(9.5);
-      doc.setTextColor(15, 23, 42);
-      doc.text('EXECUTIVE FINANCIAL SUMMARY', 14, y);
-      y += 4;
-
-      const kpiWidth = (pageWidth - 28 - 9) / 4;
-      const kpis = [
-        { title: 'NET TURNOVER', val: formatRupee(summary.netSales), sub: `Gross: ${formatRupee(summary.grossSales)}` },
-        { title: 'BILLS / INVOICES', val: String(summary.invoiceCount || 0), sub: `Avg Bill: ${formatRupee(summary.averageInvoiceValue)}` },
-        { title: 'PRODUCTS SOLD', val: `${summary.itemsSold || 0} items`, sub: 'Customer turns' },
-        { title: 'TOTAL GST TAX', val: formatRupee(summary.totalTax), sub: `CGST: ${formatRupee(summary.cgst)}` }
-      ];
-
-      kpis.forEach((kpi, i) => {
-        const kX = 14 + i * (kpiWidth + 3);
-        doc.setFillColor(248, 250, 252);
-        doc.setDrawColor(226, 232, 240);
-        doc.roundedRect(kX, y, kpiWidth, 15, 1, 1, 'FD');
-
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(6.5);
-        doc.setTextColor(100, 116, 139);
-        doc.text(kpi.title, kX + 3, y + 4.2);
-
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(10);
-        doc.setTextColor(15, 23, 42);
-        doc.text(kpi.val, kX + 3, y + 9.5);
-
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(6);
-        doc.setTextColor(100, 116, 139);
-        doc.text(kpi.sub, kX + 3, y + 13.2);
+      await downloadReportPdf({
+        reportType,
+        preset: queryParams.resolvedPreset,
+        period: effectivePeriod,
+        company,
+        brands,
+        selectedBrandId,
+        dashboardData: payload.dashboardData,
+        seriesData: payload.seriesData,
+        seriesSummary: payload.seriesSummary,
+        paymentData: payload.paymentData,
+        gstData: payload.gstData,
+        productData: payload.productData
       });
-      y += 20;
-
-      // Order Channels & Payments (Two Columns)
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.5);
-      doc.setTextColor(15, 23, 42);
-      doc.text('ORDER FULFILLMENT CHANNELS', 14, y);
-      doc.text('PAYMENT TENDER RECONCILIATION', 110, y);
-      y += 4;
-
-      // Channels Table
-      const colW1 = 90;
-      doc.setFillColor(241, 245, 249);
-      doc.rect(14, y, colW1, 5, 'F');
-      doc.setFontSize(7);
-      doc.setTextColor(30, 41, 59);
-      doc.text('Channel', 16, y + 3.5);
-      doc.text('Orders', 60, y + 3.5, { align: 'center' });
-      doc.text('Net Sales', 102, y + 3.5, { align: 'right' });
-      y += 5;
-
-      const channels = [
-        { name: 'Dine-In (Waiter Tables)', orders: orderTypes?.dineIn?.invoiceCount || 0, net: formatRupee(orderTypes?.dineIn?.netSales) },
-        { name: 'Parcel / Takeaway (Counter)', orders: orderTypes?.parcel?.invoiceCount || 0, net: formatRupee(orderTypes?.parcel?.netSales) }
-      ];
-      channels.forEach(ch => {
-        doc.setFont('helvetica', 'normal');
-        doc.text(ch.name, 16, y + 3.5);
-        doc.text(String(ch.orders), 60, y + 3.5, { align: 'center' });
-        doc.setFont('helvetica', 'bold');
-        doc.text(ch.net, 102, y + 3.5, { align: 'right' });
-        doc.setDrawColor(226, 232, 240);
-        doc.line(14, y + 4.5, 14 + colW1, y + 4.5);
-        y += 5;
-      });
-
-      // Payments Table (Right Column)
-      let payY = y - 15;
-      const colW2 = 86;
-      doc.setFillColor(241, 245, 249);
-      doc.rect(110, payY, colW2, 5, 'F');
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7);
-      doc.setTextColor(30, 41, 59);
-      doc.text('Payment Tender', 112, payY + 3.5);
-      doc.text('Txns', 155, payY + 3.5, { align: 'center' });
-      doc.text('Collected', 194, payY + 3.5, { align: 'right' });
-      payY += 5;
-
-      const tenders = [
-        { name: 'Cash Collections', txns: payments.byMethod?.CASH?.count || 0, amt: formatRupee(payments.byMethod?.CASH?.amount) },
-        { name: 'UPI Digital Payments', txns: payments.byMethod?.UPI?.count || 0, amt: formatRupee(payments.byMethod?.UPI?.amount) },
-        { name: 'Card Swipes', txns: payments.byMethod?.CARD?.count || 0, amt: formatRupee(payments.byMethod?.CARD?.amount) }
-      ];
-      tenders.forEach(t => {
-        doc.setFont('helvetica', 'normal');
-        doc.text(t.name, 112, payY + 3.5);
-        doc.text(String(t.txns), 155, payY + 3.5, { align: 'center' });
-        doc.setFont('helvetica', 'bold');
-        doc.text(t.amt, 194, payY + 3.5, { align: 'right' });
-        doc.setDrawColor(226, 232, 240);
-        doc.line(110, payY + 4.5, 110 + colW2, payY + 4.5);
-        payY += 5;
-      });
-
-      y = Math.max(y, payY) + 6;
-
-      // Statutory GST Slabs Table
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.5);
-      doc.setTextColor(15, 23, 42);
-      doc.text('STATUTORY GST TAX ALLOCATION (SLAB-WISE)', 14, y);
-      y += 4;
-
-      doc.setFillColor(241, 245, 249);
-      doc.rect(14, y, pageWidth - 28, 5, 'F');
-      doc.setFontSize(7);
-      doc.setTextColor(30, 41, 59);
-      doc.text('GST Slab', 16, y + 3.5);
-      doc.text('Items', 55, y + 3.5, { align: 'right' });
-      doc.text('Taxable Value', 85, y + 3.5, { align: 'right' });
-      doc.text('CGST', 115, y + 3.5, { align: 'right' });
-      doc.text('SGST', 145, y + 3.5, { align: 'right' });
-      doc.text('Total GST', 170, y + 3.5, { align: 'right' });
-      doc.text('Gross Total', 194, y + 3.5, { align: 'right' });
-      y += 5;
-
-      if (taxBreakdown.length === 0) {
-        doc.setFont('helvetica', 'normal');
-        doc.text('No tax breakdown recorded for this period.', 16, y + 3.5);
-        y += 5;
-      } else {
-        taxBreakdown.forEach(tb => {
-          doc.setFont('helvetica', 'bold');
-          doc.text(tb.slabName, 16, y + 3.5);
-          doc.setFont('helvetica', 'normal');
-          doc.text(String(tb.itemsSold), 55, y + 3.5, { align: 'right' });
-          doc.text(formatRupee(tb.taxableAmount), 85, y + 3.5, { align: 'right' });
-          doc.text(formatRupee(tb.cgst), 115, y + 3.5, { align: 'right' });
-          doc.text(formatRupee(tb.sgst), 145, y + 3.5, { align: 'right' });
-          doc.setFont('helvetica', 'bold');
-          doc.setTextColor(13, 148, 136);
-          doc.text(formatRupee(tb.totalTax), 170, y + 3.5, { align: 'right' });
-          doc.setTextColor(15, 23, 42);
-          doc.text(formatRupee(tb.netSales), 194, y + 3.5, { align: 'right' });
-          doc.setDrawColor(226, 232, 240);
-          doc.line(14, y + 4.5, pageWidth - 14, y + 4.5);
-          y += 5;
-        });
-      }
-      y += 5;
-
-      // Top Selling Products Table
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.5);
-      doc.setTextColor(15, 23, 42);
-      doc.text('TOP SELLING PRODUCTS', 14, y);
-      y += 4;
-
-      doc.setFillColor(241, 245, 249);
-      doc.rect(14, y, pageWidth - 28, 5, 'F');
-      doc.setFontSize(7);
-      doc.setTextColor(30, 41, 59);
-      doc.text('#', 16, y + 3.5);
-      doc.text('Item Code', 26, y + 3.5);
-      doc.text('Product Name', 65, y + 3.5);
-      doc.text('Brand', 125, y + 3.5);
-      doc.text('Units Sold', 160, y + 3.5, { align: 'right' });
-      doc.text('Net Revenue', 194, y + 3.5, { align: 'right' });
-      y += 5;
-
-      const prodsToRender = topProducts.slice(0, 8);
-      if (prodsToRender.length === 0) {
-        doc.setFont('helvetica', 'normal');
-        doc.text('No product sales recorded for this period.', 16, y + 3.5);
-        y += 5;
-      } else {
-        prodsToRender.forEach((tp, idx) => {
-          doc.setFont('helvetica', 'normal');
-          doc.text(String(idx + 1), 16, y + 3.5);
-          doc.text(String(tp.itemCode || '-'), 26, y + 3.5);
-          doc.setFont('helvetica', 'bold');
-          doc.text(String(tp.productName).slice(0, 32), 65, y + 3.5);
-          doc.setFont('helvetica', 'normal');
-          doc.text(String(tp.brandName || '-'), 125, y + 3.5);
-          doc.text(String(tp.unitsSold), 160, y + 3.5, { align: 'right' });
-          doc.setFont('helvetica', 'bold');
-          doc.text(formatRupee(tp.netRevenue), 194, y + 3.5, { align: 'right' });
-          doc.setDrawColor(226, 232, 240);
-          doc.line(14, y + 4.5, pageWidth - 14, y + 4.5);
-          y += 5;
-        });
-      }
-      y += 10;
-
-      // Signatures
-      doc.setDrawColor(148, 163, 184);
-      doc.setLineDashPattern([1, 1], 0);
-      doc.line(14, y, 75, y);
-      doc.line(pageWidth - 75, y, pageWidth - 14, y);
-      doc.setLineDashPattern([], 0);
-
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.5);
-      doc.setTextColor(71, 85, 105);
-      doc.text('Prepared By: Cashier / Duty Manager', 14, y + 4);
-      doc.text('Verified & Approved: Store Manager / Auditor', pageWidth - 14, y + 4, { align: 'right' });
-
-      // Save PDF file to Downloads directly!
-      doc.save(documentTitle);
-      setDownloadSuccess(`PDF successfully downloaded: ${documentTitle}`);
     } catch (err) {
-      setError(`PDF generation failed: ${err.message}`);
+      setError(err?.message || 'Unable to generate PDF file.');
+    } finally {
+      setDownloading(false);
     }
   };
 
-  /**
-   * PRINT / PRINT-TO-PDF VIA BROWSER DIALOG
-   * Opens an isolated A4 print preview window with auto-print.
-   */
   const handlePrintPreview = () => {
-    if (!reportData) return;
-
-    const summary = reportData.summary || {};
-    const payments = reportData.payments || {};
-    const categorySales = reportData.categorySales || [];
-    const topProducts = reportData.topSellingProducts || [];
-    const taxBreakdown = reportData.taxBreakdown || [];
-    const orderTypes = reportData.orderTypeBreakdown || {};
-
-    const tradeName = company?.trade_name || company?.tradeName || "8it Cafe & Seri's Hub";
-    const address = `${company?.address_line1 || company?.addressLine1 || 'Main Street Promenade'}${company?.address_line2 || company?.addressLine2 ? `, ${company.address_line2 || company.addressLine2}` : ''}, ${company?.city || 'Kozhikode'}${company?.state_name || company?.stateName ? `, ${company.state_name || company.stateName}` : ''} - ${company?.pincode || '673001'}`;
-    const phone = company?.phone ? `Ph: ${company.phone}` : '';
-    const gstin = company?.gstin || '';
-
-    const reportTypeTitle = frequency === 'daily' 
-      ? 'DAILY BUSINESS PERFORMANCE REPORT' 
-      : 'MONTHLY BUSINESS SUMMARY REPORT';
-
-    const safeFileBrand = (selectedBrand?.name || 'Consolidated').replace(/[^a-zA-Z0-9_-]/g, '_');
-    const safeFilePeriod = frequency === 'daily' ? selectedDate : selectedMonth;
-    const documentTitle = `8it_Cafe_${safeFileBrand}_${frequency === 'daily' ? 'Daily' : 'Monthly'}_Report_${safeFilePeriod}.pdf`;
-
-    const generatedAt = new Date().toLocaleString('en-IN', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true
+    if (!previewRef.current) return;
+    const win = window.open('', '_blank', 'width=900,height=1050');
+    if (!win) {
+      setError('Popup blocked by browser. Please allow popups or use Download PDF.');
+      return;
+    }
+    const html = buildPrintableHtml({
+      companyMeta,
+      reportTitle,
+      periodDisplay,
+      outletMeta,
+      sheetInnerHtml: previewRef.current.innerHTML
     });
-
-    const reportHtml = `
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <title>${documentTitle}</title>
-  <style>
-    @page {
-      size: A4 portrait;
-      margin: 12mm 14mm 14mm 14mm;
-    }
-    * {
-      box-sizing: border-box;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-    }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-      color: #0f172a;
-      background: #ffffff;
-      margin: 0;
-      padding: 0;
-      font-size: 11px;
-      line-height: 1.4;
-    }
-    .no-print-bar {
-      position: sticky;
-      top: 0;
-      background: #1e293b;
-      color: #ffffff;
-      padding: 10px 20px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      box-shadow: 0 2px 10px rgba(0,0,0,0.2);
-      z-index: 1000;
-      font-size: 13px;
-    }
-    .btn-print {
-      background: #0d9488;
-      color: #ffffff;
-      border: none;
-      padding: 7px 16px;
-      border-radius: 6px;
-      font-weight: 600;
-      cursor: pointer;
-      font-size: 12px;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .btn-close {
-      background: #475569;
-      color: #ffffff;
-      border: none;
-      padding: 7px 14px;
-      border-radius: 6px;
-      cursor: pointer;
-      font-size: 12px;
-    }
-    .report-sheet {
-      max-width: 800px;
-      margin: 0 auto;
-      padding: 15px 20px;
-      background: #ffffff;
-    }
-    @media print {
-      .no-print-bar {
-        display: none !important;
-      }
-      .report-sheet {
-        padding: 0 !important;
-        max-width: none !important;
-        margin: 0 !important;
-      }
-    }
-    /* Header */
-    .header-table {
-      width: 100%;
-      border-bottom: 2px solid #0f172a;
-      padding-bottom: 10px;
-      margin-bottom: 12px;
-    }
-    .brand-name {
-      font-size: 18px;
-      font-weight: 800;
-      color: #0f172a;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      margin: 0;
-    }
-    .report-title-badge {
-      font-size: 12px;
-      font-weight: 700;
-      color: #0d9488;
-      text-transform: uppercase;
-      margin-top: 2px;
-    }
-    .header-meta {
-      font-size: 10px;
-      color: #475569;
-      line-height: 1.35;
-    }
-    .outlet-banner {
-      background: #f1f5f9;
-      border: 1px solid #cbd5e1;
-      border-radius: 6px;
-      padding: 8px 12px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 14px;
-    }
-    .outlet-tag {
-      font-size: 12px;
-      font-weight: 700;
-      color: #0f172a;
-    }
-    .period-tag {
-      font-size: 11px;
-      font-weight: 600;
-      color: #0d9488;
-    }
-    /* KPI Summary Cards */
-    .kpi-grid {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 10px;
-      margin-bottom: 14px;
-    }
-    .kpi-card {
-      border: 1px solid #e2e8f0;
-      border-radius: 6px;
-      padding: 8px 10px;
-      background: #f8fafc;
-    }
-    .kpi-title {
-      font-size: 9.5px;
-      font-weight: 600;
-      color: #64748b;
-      text-transform: uppercase;
-    }
-    .kpi-value {
-      font-size: 15px;
-      font-weight: 800;
-      color: #0f172a;
-      margin: 3px 0 0 0;
-      font-family: monospace, monospace;
-    }
-    .kpi-sub {
-      font-size: 9px;
-      color: #64748b;
-      margin-top: 2px;
-    }
-    /* Section Headers */
-    .section-title {
-      font-size: 11px;
-      font-weight: 700;
-      color: #0f172a;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      border-bottom: 1px solid #cbd5e1;
-      padding-bottom: 3px;
-      margin: 14px 0 8px 0;
-    }
-    /* Tables */
-    .data-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 10px;
-      margin-bottom: 12px;
-    }
-    .data-table th {
-      background: #f1f5f9;
-      color: #1e293b;
-      font-weight: 700;
-      text-align: left;
-      padding: 5px 8px;
-      border-top: 1px solid #cbd5e1;
-      border-bottom: 1px solid #cbd5e1;
-    }
-    .data-table td {
-      padding: 4.5px 8px;
-      border-bottom: 1px solid #e2e8f0;
-      color: #1e293b;
-    }
-    .text-right {
-      text-align: right;
-    }
-    .text-center {
-      text-align: center;
-    }
-    .font-mono {
-      font-family: monospace, monospace;
-    }
-    .font-bold {
-      font-weight: 700;
-    }
-    /* Signatures & Footer */
-    .sign-table {
-      width: 100%;
-      margin-top: 24px;
-      page-break-inside: avoid;
-    }
-    .sign-box {
-      width: 45%;
-      border-top: 1px dashed #94a3b8;
-      padding-top: 5px;
-      font-size: 9.5px;
-      color: #475569;
-    }
-    .footer-legal {
-      margin-top: 20px;
-      font-size: 8.5px;
-      color: #94a3b8;
-      text-align: center;
-      border-top: 1px solid #e2e8f0;
-      padding-top: 8px;
-      line-height: 1.4;
-      page-break-inside: avoid;
-    }
-  </style>
-</head>
-<body>
-  <div class="no-print-bar">
-    <div>
-      <strong>8it Cafe Cloud POS – Business Report Generator</strong>
-      <span style="margin-left: 10px; color: #94a3b8;">${outletDisplayName} • ${periodLabel}</span>
-    </div>
-    <div style="display: flex; gap: 8px;">
-      <button class="btn-print" onclick="window.print()">Save as PDF / Print</button>
-      <button class="btn-close" onclick="window.close()">Close</button>
-    </div>
-  </div>
-
-  <div class="report-sheet">
-    <!-- Header -->
-    <table class="header-table">
-      <tr>
-        <td style="vertical-align: middle;">
-          <h1 class="brand-name">${tradeName}</h1>
-          <div class="report-title-badge">${reportTypeTitle}</div>
-          <div style="font-size: 9.5px; color: #475569; margin-top: 3px;">${address} ${phone ? `| ${phone}` : ''}</div>
-          ${gstin ? `<div style="font-size: 10px; font-weight: 700; color: #0f172a; margin-top: 2px;">GSTIN: ${gstin}</div>` : ''}
-        </td>
-        <td class="text-right header-meta" style="vertical-align: top; width: 220px;">
-          <div><strong>Report Scope:</strong> ${selectedBrand ? 'Single Outlet' : 'Consolidated Outlets'}</div>
-          <div><strong>Frequency:</strong> ${frequency === 'daily' ? 'Daily Report' : 'Monthly Summary'}</div>
-          <div><strong>Period:</strong> ${periodLabel}</div>
-          <div><strong>Generated At:</strong> ${generatedAt}</div>
-        </td>
-      </tr>
-    </table>
-
-    <!-- Outlet Scope Banner -->
-    <div class="outlet-banner">
-      <div class="outlet-tag">
-        Outlet: <strong>${outletDisplayName}</strong>
-      </div>
-      <div class="period-tag">
-        Coverage: <strong>${periodLabel}</strong>
-      </div>
-    </div>
-
-    <!-- Executive KPI Grid -->
-    <div class="kpi-grid">
-      <div class="kpi-card">
-        <div class="kpi-title">Net Sales Turnover</div>
-        <div class="kpi-value">${formatRupee(summary.netSales)}</div>
-        <div class="kpi-sub">Gross: ${formatRupee(summary.grossSales)} | Disc: ${formatRupee(summary.totalDiscounts)}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-title">Bills / Invoices</div>
-        <div class="kpi-value">${summary.invoiceCount || 0}</div>
-        <div class="kpi-sub">Avg Bill Value: ${formatRupee(summary.averageInvoiceValue)}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-title">Products Sold</div>
-        <div class="kpi-value">${summary.itemsSold || 0}</div>
-        <div class="kpi-sub">Units served across customer turns</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-title">Total Taxes (GST)</div>
-        <div class="kpi-value" style="color: #0d9488;">${formatRupee(summary.totalTax)}</div>
-        <div class="kpi-sub">CGST: ${formatRupee(summary.cgst)} | SGST: ${formatRupee(summary.sgst)}</div>
-      </div>
-    </div>
-
-    <!-- Fulfillment Channels & Payment Collections Grid -->
-    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 12px;">
-      <div>
-        <div class="section-title">Order Fulfillment Channels</div>
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Channel</th>
-              <th class="text-center">Orders</th>
-              <th class="text-right">Net Sales</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>Dine-In (Waiter Tables)</td>
-              <td class="text-center font-mono">${orderTypes?.dineIn?.invoiceCount || 0}</td>
-              <td class="text-right font-mono font-bold">${formatRupee(orderTypes?.dineIn?.netSales)}</td>
-            </tr>
-            <tr>
-              <td>Parcel / Takeaway (Counter)</td>
-              <td class="text-center font-mono">${orderTypes?.parcel?.invoiceCount || 0}</td>
-              <td class="text-right font-mono font-bold">${formatRupee(orderTypes?.parcel?.netSales)}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <div>
-        <div class="section-title">Payment Tender Reconciliation</div>
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Payment Tender</th>
-              <th class="text-center">Txns</th>
-              <th class="text-right">Collected</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>Cash Collections</td>
-              <td class="text-center font-mono">${payments.byMethod?.CASH?.count || 0}</td>
-              <td class="text-right font-mono font-bold">${formatRupee(payments.byMethod?.CASH?.amount)}</td>
-            </tr>
-            <tr>
-              <td>UPI Digital Payments</td>
-              <td class="text-center font-mono">${payments.byMethod?.UPI?.count || 0}</td>
-              <td class="text-right font-mono font-bold">${formatRupee(payments.byMethod?.UPI?.amount)}</td>
-            </tr>
-            <tr>
-              <td>Card Swipes</td>
-              <td class="text-center font-mono">${payments.byMethod?.CARD?.count || 0}</td>
-              <td class="text-right font-mono font-bold">${formatRupee(payments.byMethod?.CARD?.amount)}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <!-- Statutory GST Slab Distribution -->
-    <div class="section-title">Statutory GST Tax Allocation (Slab-wise Breakdown)</div>
-    <table class="data-table">
-      <thead>
-        <tr>
-          <th>GST Tax Slab</th>
-          <th class="text-right">Items Sold</th>
-          <th class="text-right">Taxable Value</th>
-          <th class="text-right">CGST</th>
-          <th class="text-right">SGST</th>
-          <th class="text-right">Cess</th>
-          <th class="text-right">Total GST</th>
-          <th class="text-right">Gross Total</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${taxBreakdown.length === 0 ? `
-          <tr><td colspan="8" class="text-center" style="padding: 10px; color: #64748b;">No tax records for this period.</td></tr>
-        ` : taxBreakdown.map(tb => `
-          <tr>
-            <td class="font-bold">${tb.slabName}</td>
-            <td class="text-right font-mono">${tb.itemsSold}</td>
-            <td class="text-right font-mono">${formatRupee(tb.taxableAmount)}</td>
-            <td class="text-right font-mono">${formatRupee(tb.cgst)}</td>
-            <td class="text-right font-mono">${formatRupee(tb.sgst)}</td>
-            <td class="text-right font-mono">${formatRupee(tb.cess)}</td>
-            <td class="text-right font-mono font-bold" style="color: #0d9488;">${formatRupee(tb.totalTax)}</td>
-            <td class="text-right font-mono font-bold">${formatRupee(tb.netSales)}</td>
-          </tr>
-        `).join('')}
-      </tbody>
-    </table>
-
-    <!-- Top Selling Products -->
-    <div class="section-title">Top Selling Products (${selectedBrand ? selectedBrand.name : 'All Brands'})</div>
-    <table class="data-table">
-      <thead>
-        <tr>
-          <th style="width: 30px;">#</th>
-          <th>Item Code</th>
-          <th>Product Name</th>
-          <th>Brand</th>
-          <th class="text-right">Units Sold</th>
-          <th class="text-right">Net Revenue</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${topProducts.length === 0 ? `
-          <tr><td colspan="6" class="text-center" style="padding: 10px; color: #64748b;">No product sales recorded for this period.</td></tr>
-        ` : topProducts.slice(0, 10).map((tp, idx) => `
-          <tr>
-            <td class="text-center font-mono">${idx + 1}</td>
-            <td class="font-mono font-bold">${tp.itemCode || '-'}</td>
-            <td class="font-bold">${tp.productName}</td>
-            <td>${tp.brandName || '-'}</td>
-            <td class="text-right font-mono">${tp.unitsSold}</td>
-            <td class="text-right font-mono font-bold">${formatRupee(tp.netRevenue)}</td>
-          </tr>
-        `).join('')}
-      </tbody>
-    </table>
-
-    <!-- Category Sales Breakdown -->
-    ${categorySales.length > 0 ? `
-      <div class="section-title">Category Performance Breakdown</div>
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>Category Name</th>
-            <th>Brand</th>
-            <th class="text-right">Bills Count</th>
-            <th class="text-right">Items Sold</th>
-            <th class="text-right">Taxable Value</th>
-            <th class="text-right">GST Tax</th>
-            <th class="text-right">Net Sales</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${categorySales.map(cs => `
-            <tr>
-              <td class="font-bold">${cs.categoryName}</td>
-              <td>${cs.brandName}</td>
-              <td class="text-right font-mono">${cs.invoiceCount}</td>
-              <td class="text-right font-mono">${cs.itemsSold}</td>
-              <td class="text-right font-mono">${formatRupee(cs.taxableAmount)}</td>
-              <td class="text-right font-mono">${formatRupee(cs.totalTax)}</td>
-              <td class="text-right font-mono font-bold">${formatRupee(cs.netSales)}</td>
-            </tr>
-          `).join('')}
-        </tbody>
-      </table>
-    ` : ''}
-
-    <!-- Sign-off Block -->
-    <table class="sign-table">
-      <tr>
-        <td class="sign-box">
-          <strong>Prepared By:</strong><br />
-          Cashier / Shift In-Charge<br />
-          Date: ________________________
-        </td>
-        <td style="width: 10%;"></td>
-        <td class="sign-box" style="text-align: right;">
-          <strong>Verified & Approved By:</strong><br />
-          Store Manager / Auditor<br />
-          Signature: ____________________
-        </td>
-      </tr>
-    </table>
-
-    <!-- Legal Disclaimer -->
-    <div class="footer-legal">
-      Statutory Business Report generated by 8it Cafe Cloud POS v0.1.0 on ${generatedAt}. All financial calculations are derived from immutable snapshot records adhering to Indian GST statutory audit requirements.
-    </div>
-  </div>
-
-  <script>
-    window.onload = function() {
-      setTimeout(function() {
-        window.print();
-      }, 350);
-    };
-  </script>
-</body>
-</html>
-    `;
-
-    const printWindow = window.open('', '_blank');
-    if (printWindow) {
-      printWindow.document.open();
-      printWindow.document.write(reportHtml);
-      printWindow.document.close();
-    } else {
-      alert('Popup was blocked by your browser. Please allow popups for this site, or use the "Download PDF File" button to download directly.');
-      setPreviewMode(true);
-    }
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    win.focus();
+    setTimeout(() => win.print(), 250);
   };
 
-  if (!isOpen) return null;
+  // Generate selectable FY options (current & previous 3)
+  const fyOptions = useMemo(() => {
+    const todayY = parseInt(getISTTodayStr().slice(0, 4), 10);
+    const list = [];
+    for (let y = todayY + 1; y >= todayY - 3; y -= 1) {
+      list.push({ value: `${y - 1}-${String(y).slice(-2)}`, label: `FY ${y - 1}-${String(y).slice(-2)} (Apr–Mar)` });
+    }
+    for (let y = todayY; y >= todayY - 2; y -= 1) {
+      list.push({ value: String(y), label: `Calendar Year ${y}` });
+    }
+    return list;
+  }, []);
 
-  const summary = reportData?.summary || {};
+  const renderPreviewContent = () => {
+    if (!payload) return null;
+
+    if (reportType === 'summary' || reportType === 'consolidated') {
+      const d = payload.dashboardData || {};
+      const sum = d.summary || {};
+      const totalBills = Number(sum.totalInvoices || 0);
+      return (
+        <>
+          <BusinessOverviewGrid
+            cards={[
+              { key: 'sales', label: 'Total Sales', value: formatINR(sum.netSales || '0.00'), featured: true },
+              { key: 'bills', label: 'Total Bills', value: formatInt(totalBills) },
+              { key: 'items', label: 'Items Sold', value: formatInt(sum.itemsSold || 0) },
+              { key: 'aov', label: 'Average Bill Value', value: formatINR(sum.averageInvoiceValue || '0.00') }
+            ]}
+          />
+          {totalBills === 0 ? (
+            <ReportNotice message="No recorded sales transactions were found for the selected outlet and reporting period." />
+          ) : null}
+          {outletMeta.isConsolidated ? <OutletSalesSection brands={d.brandPerformance || []} /> : null}
+          <OrderSummarySection orderTypeBreakdown={d.orderTypeBreakdown} />
+          <PaymentSummarySection payments={d.payments} refunds={d.refunds} />
+          <GstSummarySection summary={sum} />
+          <TopSellingProductsSection products={d.topProducts || []} limit={5} />
+        </>
+      );
+    }
+
+    if (
+      reportType === 'daily_breakdown' ||
+      reportType === 'weekly_breakdown' ||
+      reportType === 'monthly_breakdown' ||
+      reportType === 'yearly_breakdown'
+    ) {
+      const rows = payload.seriesData || [];
+      const sum = payload.seriesSummary || {};
+      const bills = Number(sum.totalInvoices || rows.reduce((a, r) => a + Number(r.invoiceCount || 0), 0));
+      const items = Number(sum.itemsSold || rows.reduce((a, r) => a + Number(r.itemsSold || 0), 0));
+      const net = sum.netSales || '0.00';
+      const avg = sum.averageInvoiceValue || '0.00';
+      const colLabel =
+        reportType === 'daily_breakdown' ? 'Date' :
+        reportType === 'weekly_breakdown' ? 'Week Starting' : 'Month';
+
+      return (
+        <>
+          <BusinessOverviewGrid
+            cards={[
+              { key: 'sales', label: 'Total Sales', value: formatINR(net), featured: true },
+              { key: 'bills', label: 'Total Bills', value: formatInt(bills) },
+              { key: 'items', label: 'Items Sold', value: formatInt(items) },
+              { key: 'aov', label: 'Average Bill Value', value: formatINR(avg) }
+            ]}
+          />
+          <ReportLedgerCard title="Period Breakdown">
+            {rows.length === 0 ? (
+              <div className="rpt-empty-cell">No recorded sales transactions in this period.</div>
+            ) : (
+              <table className="rpt-table">
+                <thead>
+                  <tr>
+                    <th>{colLabel}</th>
+                    <th className="rpt-num">Bills</th>
+                    <th className="rpt-num">Items Sold</th>
+                    <th className="rpt-num">Taxable</th>
+                    <th className="rpt-num">Total GST</th>
+                    <th className="rpt-num">Total Sales</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r, i) => (
+                    <tr key={r.date || r.weekStart || r.month || i}>
+                      <td className="rpt-cell-strong">{formatDisplayDate(r.date || r.weekStart || r.month || r.label)}</td>
+                      <td className="rpt-num">{formatInt(r.invoiceCount || 0)}</td>
+                      <td className="rpt-num">{formatInt(r.itemsSold || 0)}</td>
+                      <td className="rpt-num">{formatINR(r.taxableAmount || '0.00')}</td>
+                      <td className="rpt-num">{formatINR(r.totalTax || '0.00')}</td>
+                      <td className="rpt-num rpt-cell-strong">{formatINR(r.netSales || '0.00')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td>Total</td>
+                    <td className="rpt-num">{formatInt(bills)}</td>
+                    <td className="rpt-num">{formatInt(items)}</td>
+                    <td className="rpt-num">{formatINR(sum.taxableAmount || '0.00')}</td>
+                    <td className="rpt-num">{formatINR(sum.totalTax || '0.00')}</td>
+                    <td className="rpt-num">{formatINR(net)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            )}
+          </ReportLedgerCard>
+        </>
+      );
+    }
+
+    if (reportType === 'payments') {
+      const p = payload.paymentData || {};
+      const sum = p.summary || {};
+      const methods = p.methods || [];
+      return (
+        <>
+          <BusinessOverviewGrid
+            title="Payment Overview"
+            cards={[
+              { key: 'col', label: 'Total Collected', value: formatINR(sum.totalCollected || '0.00'), featured: true },
+              { key: 'tx', label: 'Transactions', value: formatInt(sum.totalTransactions || 0) },
+              { key: 'out', label: 'Outstanding Amount', value: formatINR(sum.outstandingAmount || '0.00') },
+              { key: 'ref', label: 'Refunds', value: formatINR(sum.refundsAmount || '0.00') }
+            ]}
+          />
+          {sum.paymentDataStatus === 'MISSING_RECORDS' ? (
+            <ReportNotice tone="warning" message="Payment collection records are unavailable for billed invoices in this period." />
+          ) : null}
+          <ReportLedgerCard title="Payment Summary">
+            <table className="rpt-table">
+              <thead>
+                <tr>
+                  <th>Payment Method</th>
+                  <th className="rpt-num">Transactions</th>
+                  <th className="rpt-num">Share</th>
+                  <th className="rpt-num">Amount Collected</th>
+                </tr>
+              </thead>
+              <tbody>
+                {methods.map((m) => (
+                  <tr key={m.paymentMethod}>
+                    <td className="rpt-cell-strong">{safeText(m.label || m.paymentMethod, 'Other')}</td>
+                    <td className="rpt-num">{formatInt(m.transactionCount || 0)}</td>
+                    <td className="rpt-num">{Number(m.percentageShare || 0).toFixed(1)}%</td>
+                    <td className="rpt-num rpt-cell-strong">{formatINR(m.totalCollected || '0.00')}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td>Total Collected</td>
+                  <td className="rpt-num">{formatInt(sum.totalTransactions || 0)}</td>
+                  <td className="rpt-num">100.0%</td>
+                  <td className="rpt-num">{formatINR(sum.totalCollected || '0.00')}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </ReportLedgerCard>
+        </>
+      );
+    }
+
+    if (reportType === 'gst') {
+      const g = payload.gstData || {};
+      const sum = g.summary || {};
+      const slabs = g.rateSlabs || [];
+      return (
+        <>
+          <BusinessOverviewGrid
+            title="GST Overview"
+            cards={[
+              { key: 'gross', label: 'Total Sales Including GST', value: formatINR(sum.outwardGrossValue || '0.00'), featured: true },
+              { key: 'taxable', label: 'Taxable Amount', value: formatINR(sum.outwardTaxableAmount || '0.00') },
+              { key: 'tax', label: 'Total GST', value: formatINR(sum.outwardTotalTax || '0.00') },
+              { key: 'net', label: 'Net GST Liability', value: formatINR(sum.netTotalTaxLiability || sum.outwardTotalTax || '0.00') }
+            ]}
+          />
+          <GstSummarySection
+            summary={{
+              taxableAmount: sum.outwardTaxableAmount,
+              cgst: sum.outwardCgst,
+              sgst: sum.outwardSgst,
+              igst: sum.outwardIgst,
+              cess: sum.outwardCess,
+              totalTax: sum.outwardTotalTax,
+              netSales: sum.outwardGrossValue
+            }}
+          />
+          <ReportLedgerCard title="GST Rate Slab Breakdown">
+            {slabs.length === 0 ? (
+              <div className="rpt-empty-cell">No taxable GST rate slabs recorded in this period.</div>
+            ) : (
+              <table className="rpt-table">
+                <thead>
+                  <tr>
+                    <th>GST Rate</th>
+                    <th className="rpt-num">Items</th>
+                    <th className="rpt-num">Taxable</th>
+                    <th className="rpt-num">CGST</th>
+                    <th className="rpt-num">SGST</th>
+                    <th className="rpt-num">Total Value</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {slabs.map((s) => (
+                    <tr key={s.taxRate}>
+                      <td className="rpt-cell-strong">{Number(s.taxRate || 0).toFixed(2)}%</td>
+                      <td className="rpt-num">{formatInt(s.itemCount || 0)}</td>
+                      <td className="rpt-num">{formatINR(s.taxableAmount || '0.00')}</td>
+                      <td className="rpt-num">{formatINR(s.cgstAmount || '0.00')}</td>
+                      <td className="rpt-num">{formatINR(s.sgstAmount || '0.00')}</td>
+                      <td className="rpt-num rpt-cell-strong">{formatINR(s.grossAmount || '0.00')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </ReportLedgerCard>
+        </>
+      );
+    }
+
+    if (reportType === 'products') {
+      const p = payload.productData || {};
+      const items = p.products || [];
+      const sum = p.summary || {};
+      const totalQty = Number(sum.totalQuantity || items.reduce((a, r) => a + Number(r.quantitySold ?? r.totalQuantity ?? 0), 0));
+      const totalRev = sum.totalRevenue || '0.00';
+
+      return (
+        <>
+          <BusinessOverviewGrid
+            title="Product Sales Overview"
+            cards={[
+              { key: 'rev', label: 'Total Product Sales', value: formatINR(totalRev), featured: true },
+              { key: 'qty', label: 'Total Quantity Sold', value: formatInt(totalQty) },
+              { key: 'cnt', label: 'Products Sold', value: formatInt(sum.totalProducts ?? items.length) },
+              {
+                key: 'avg',
+                label: 'Average Revenue / Unit',
+                value: formatINR(totalQty > 0 ? (Number(totalRev || 0) / totalQty).toFixed(2) : '0.00')
+              }
+            ]}
+          />
+          <ReportLedgerCard title="Product Sales Breakdown" rightHint={`${items.length} products`}>
+            {items.length === 0 ? (
+              <div className="rpt-empty-cell">No product sales recorded in this period.</div>
+            ) : (
+              <table className="rpt-table">
+                <thead>
+                  <tr>
+                    <th>Product Name</th>
+                    <th>Code</th>
+                    <th className="rpt-num">Qty Sold</th>
+                    <th className="rpt-num">Taxable</th>
+                    <th className="rpt-num">GST</th>
+                    <th className="rpt-num">Sales Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((item, idx) => (
+                    <tr key={item.productId || idx}>
+                      <td className="rpt-cell-strong">{safeText(item.productName ?? item.name, 'Unnamed Item')}</td>
+                      <td className="rpt-cell-muted">{safeText(item.sku ?? item.itemCode, '—')}</td>
+                      <td className="rpt-num">{formatInt(item.quantitySold ?? item.totalQuantity ?? 0)}</td>
+                      <td className="rpt-num">{formatINR(item.taxableAmount || '0.00')}</td>
+                      <td className="rpt-num">{formatINR(item.totalTax || '0.00')}</td>
+                      <td className="rpt-num rpt-cell-strong">{formatINR(item.salesAmount ?? item.totalRevenue ?? '0.00')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </ReportLedgerCard>
+        </>
+      );
+    }
+
+    return null;
+  };
 
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Generate Business Report (PDF)"
-      maxWidth="780px"
-      footer={
-        <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setPreviewMode(!previewMode)}
-          >
-            {previewMode ? 'Report Settings' : 'Preview Document'}
-          </Button>
+      title="Export Business Summary Report (PDF)"
+      maxWidth="920px"
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        {/* Filter Controls */}
+        <div className="rpt-controls-card" style={{ padding: '14px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+            <div>
+              <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#64748B', marginBottom: '4px' }}>
+                Report Type
+              </label>
+              <select
+                className="rpt-select"
+                style={{ width: '100%' }}
+                value={reportType}
+                onChange={(e) => setReportType(e.target.value)}
+              >
+                <option value="summary">General Sales Summary</option>
+                <option value="payments">Payment Summary</option>
+                <option value="gst">GST Summary</option>
+                <option value="products">Product Sales Summary</option>
+                <option value="daily_breakdown">Daily Breakdown</option>
+                <option value="weekly_breakdown">Weekly Breakdown</option>
+                <option value="monthly_breakdown">Monthly Breakdown</option>
+                <option value="yearly_breakdown">Yearly Breakdown</option>
+              </select>
+            </div>
 
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <Button variant="outline" size="sm" onClick={onClose}>
-              Close
+            <div>
+              <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#64748B', marginBottom: '4px' }}>
+                Outlet
+              </label>
+              <select
+                className="rpt-select"
+                style={{ width: '100%' }}
+                value={selectedBrandId}
+                onChange={(e) => setSelectedBrandId(e.target.value)}
+              >
+                <option value="">Consolidated (All Outlets)</option>
+                {brands.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#64748B', marginBottom: '4px' }}>
+                Period Type
+              </label>
+              <select
+                className="rpt-select"
+                style={{ width: '100%' }}
+                value={periodMode}
+                onChange={(e) => setPeriodMode(e.target.value)}
+              >
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+                <option value="yearly">Yearly / Financial Year</option>
+                <option value="custom">Custom Date Range</option>
+              </select>
+            </div>
+
+            {periodMode === 'daily' && (
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#64748B', marginBottom: '4px' }}>
+                  Select Date
+                </label>
+                <input
+                  type="date"
+                  className="rpt-date-input"
+                  style={{ width: '100%' }}
+                  value={dailyDate}
+                  max={getISTTodayStr()}
+                  onChange={(e) => setDailyDate(e.target.value)}
+                />
+              </div>
+            )}
+
+            {periodMode === 'weekly' && (
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#64748B', marginBottom: '4px' }}>
+                  Select Week
+                </label>
+                <select
+                  className="rpt-select"
+                  style={{ width: '100%' }}
+                  value={weekPreset}
+                  onChange={(e) => setWeekPreset(e.target.value)}
+                >
+                  <option value="this_week">This Week (Mon–Sun)</option>
+                  <option value="last_week">Last Week (Mon–Sun)</option>
+                </select>
+              </div>
+            )}
+
+            {periodMode === 'monthly' && (
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#64748B', marginBottom: '4px' }}>
+                  Select Month
+                </label>
+                <input
+                  type="month"
+                  className="rpt-date-input"
+                  style={{ width: '100%' }}
+                  value={selectedMonth}
+                  onChange={(e) => setSelectedMonth(e.target.value)}
+                />
+              </div>
+            )}
+
+            {periodMode === 'yearly' && (
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#64748B', marginBottom: '4px' }}>
+                  Select Year
+                </label>
+                <select
+                  className="rpt-select"
+                  style={{ width: '100%' }}
+                  value={yearValue}
+                  onChange={(e) => setYearValue(e.target.value)}
+                >
+                  {fyOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {periodMode === 'custom' && (
+              <>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#64748B', marginBottom: '4px' }}>
+                    From Date
+                  </label>
+                  <input
+                    type="date"
+                    className="rpt-date-input"
+                    style={{ width: '100%' }}
+                    value={customStart}
+                    onChange={(e) => setCustomStart(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#64748B', marginBottom: '4px' }}>
+                    To Date
+                  </label>
+                  <input
+                    type="date"
+                    className="rpt-date-input"
+                    style={{ width: '100%' }}
+                    value={customEnd}
+                    onChange={(e) => setCustomEnd(e.target.value)}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="rpt-action-group" style={{ justifyContent: 'flex-end', paddingTop: '6px' }}>
+            <Button variant="secondary" onClick={fetchReportPayload} disabled={loading}>
+              <RefreshCw size={15} /> Refresh
             </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handlePrintPreview}
-              disabled={loading || !reportData}
-              title="Open full A4 print layout"
-            >
-              Print / Preview
+            <Button variant="secondary" onClick={handlePrintPreview} disabled={loading || !payload}>
+              <Printer size={15} /> Print / Save PDF
             </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={handleDirectPdfDownload}
-              disabled={loading || !reportData}
-              style={{ minWidth: '170px', fontWeight: 700 }}
-              title="Download .pdf file directly to your device"
-            >
-              Download PDF File
+            <Button variant="primary" onClick={handleDirectDownload} disabled={loading || downloading || !payload}>
+              <Download size={15} /> {downloading ? 'Generating PDF...' : 'Download PDF File'}
             </Button>
           </div>
         </div>
-      }
-    >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-        {error && <Alert type="error" message={error} />}
-        {downloadSuccess && <Alert type="success" message={downloadSuccess} />}
 
-        {!previewMode ? (
-          <>
-            {/* Control Form: Outlet Selection + Daily/Monthly Toggle */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', background: 'var(--bg-surface-elevated)', padding: '16px', borderRadius: '8px', border: '1px solid var(--border-default)' }}>
-              {/* Outlet / Brand Selector */}
-              <div>
-                <label className="form-label" style={{ fontSize: '0.82rem', fontWeight: 600, display: 'block', marginBottom: '6px' }}>
-                  Select Outlet / Brand:
-                </label>
-                <select
-                  className="form-control"
-                  value={selectedBrandId}
-                  onChange={(e) => setSelectedBrandId(e.target.value)}
-                  style={{ width: '100%', height: '36px', fontSize: '0.85rem' }}
-                >
-                  <option value="">Consolidated (All Outlets)</option>
-                  {brands.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name} {b.code ? `(${b.code})` : ''}
-                    </option>
-                  ))}
-                </select>
-                <span className="text-xs text-muted" style={{ display: 'block', marginTop: '4px' }}>
-                  Choose single outlet for dedicated report
-                </span>
-              </div>
+        {error ? <Alert variant="danger">{error}</Alert> : null}
 
-              {/* Frequency Toggle: Daily vs Monthly */}
-              <div>
-                <label className="form-label" style={{ fontSize: '0.82rem', fontWeight: 600, display: 'block', marginBottom: '6px' }}>
-                  Report Frequency:
-                </label>
-                <div style={{ display: 'flex', gap: '4px', background: 'var(--bg-surface)', padding: '3px', borderRadius: '6px', border: '1px solid var(--border-default)' }}>
-                  <button
-                    type="button"
-                    className={`btn-sm ${frequency === 'daily' ? 'font-bold' : ''}`}
-                    onClick={() => setFrequency('daily')}
-                    style={{
-                      flex: 1,
-                      border: 'none',
-                      background: frequency === 'daily' ? 'var(--color-primary)' : 'transparent',
-                      color: frequency === 'daily' ? 'var(--color-on-primary)' : 'var(--text-secondary)',
-                      borderRadius: '4px',
-                      padding: '6px 10px',
-                      cursor: 'pointer',
-                      fontSize: '0.82rem'
-                    }}
-                  >
-                    Daily Report
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn-sm ${frequency === 'monthly' ? 'font-bold' : ''}`}
-                    onClick={() => setFrequency('monthly')}
-                    style={{
-                      flex: 1,
-                      border: 'none',
-                      background: frequency === 'monthly' ? 'var(--color-primary)' : 'transparent',
-                      color: frequency === 'monthly' ? 'var(--color-on-primary)' : 'var(--text-secondary)',
-                      borderRadius: '4px',
-                      padding: '6px 10px',
-                      cursor: 'pointer',
-                      fontSize: '0.82rem'
-                    }}
-                  >
-                    Monthly Report
-                  </button>
-                </div>
-              </div>
-
-              {/* Date / Month Picker */}
-              <div>
-                <label className="form-label" style={{ fontSize: '0.82rem', fontWeight: 600, display: 'block', marginBottom: '6px' }}>
-                  {frequency === 'daily' ? 'Specific Date:' : 'Specific Month:'}
-                </label>
-
-                {frequency === 'daily' ? (
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    <input
-                      type="date"
-                      className="form-control"
-                      value={selectedDate}
-                      onChange={(e) => setSelectedDate(e.target.value)}
-                      max={getTodayDateStr()}
-                      style={{ width: '100%', height: '36px', fontSize: '0.85rem' }}
-                    />
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setSelectedDate(getTodayDateStr())}
-                      style={{ whiteSpace: 'nowrap', padding: '0 8px' }}
-                    >
-                      Today
-                    </Button>
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    <input
-                      type="month"
-                      className="form-control"
-                      value={selectedMonth}
-                      onChange={(e) => setSelectedMonth(e.target.value)}
-                      max={getCurrentMonthStr()}
-                      style={{ width: '100%', height: '36px', fontSize: '0.85rem' }}
-                    />
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setSelectedMonth(getCurrentMonthStr())}
-                      style={{ whiteSpace: 'nowrap', padding: '0 8px' }}
-                    >
-                      Current
-                    </Button>
-                  </div>
-                )}
-                <span className="text-xs text-muted" style={{ display: 'block', marginTop: '4px' }}>
-                  {periodLabel}
-                </span>
-              </div>
-            </div>
-
-            {/* Quick Live Aggregate Preview */}
-            <div style={{ background: 'var(--bg-surface)', padding: '16px', borderRadius: '8px', border: '1px solid var(--border-default)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                <span style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                  Snapshot for {outletDisplayName}
-                </span>
-                {loading && <span className="text-xs text-muted">Loading metrics...</span>}
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '10px' }}>
-                <div style={{ padding: '10px', background: 'var(--bg-surface-elevated)', borderRadius: '6px' }}>
-                  <span className="text-xs text-muted">Net Turnover</span>
-                  <div className="mono font-bold" style={{ fontSize: '1.1rem', color: 'var(--color-heading)', marginTop: '2px' }}>
-                    {formatRupee(summary.netSales)}
-                  </div>
-                </div>
-
-                <div style={{ padding: '10px', background: 'var(--bg-surface-elevated)', borderRadius: '6px' }}>
-                  <span className="text-xs text-muted">Invoices / Bills</span>
-                  <div className="mono font-bold" style={{ fontSize: '1.1rem', color: 'var(--color-info)', marginTop: '2px' }}>
-                    {summary.invoiceCount || 0}
-                  </div>
-                </div>
-
-                <div style={{ padding: '10px', background: 'var(--bg-surface-elevated)', borderRadius: '6px' }}>
-                  <span className="text-xs text-muted">Units Sold</span>
-                  <div className="mono font-bold" style={{ fontSize: '1.1rem', color: 'var(--color-primary)', marginTop: '2px' }}>
-                    {summary.itemsSold || 0}
-                  </div>
-                </div>
-
-                <div style={{ padding: '10px', background: 'var(--bg-surface-elevated)', borderRadius: '6px' }}>
-                  <span className="text-xs text-muted">Total Tax (GST)</span>
-                  <div className="mono font-bold" style={{ fontSize: '1.1rem', color: 'var(--color-accent)', marginTop: '2px' }}>
-                    {formatRupee(summary.totalTax)}
-                  </div>
-                </div>
-
-                <div style={{ padding: '10px', background: 'var(--bg-surface-elevated)', borderRadius: '6px' }}>
-                  <span className="text-xs text-muted">Avg Ticket (AOV)</span>
-                  <div className="mono font-bold" style={{ fontSize: '1.1rem', color: 'var(--color-success)', marginTop: '2px' }}>
-                    {formatRupee(summary.averageInvoiceValue)}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', background: 'rgba(13, 148, 136, 0.08)', padding: '10px 14px', borderRadius: '6px', borderLeft: '4px solid var(--color-primary)' }}>
-              Click <strong>"Download PDF File"</strong> to directly save the official report as a .pdf file, or <strong>"Print / Preview"</strong> to open the full printable sheet.
-            </div>
-          </>
-        ) : (
-          /* Live Document Preview inside Modal */
-          <div style={{ maxHeight: '60vh', overflowY: 'auto', border: '1px solid var(--border-default)', borderRadius: '8px', padding: '20px', background: '#ffffff', color: '#0f172a' }}>
-            <div style={{ textAlign: 'center', borderBottom: '2px solid #0f172a', paddingBottom: '10px', marginBottom: '14px' }}>
-              <h3 style={{ margin: 0, textTransform: 'uppercase', fontSize: '1.2rem', color: '#0f172a' }}>
-                {company?.trade_name || "8it Cafe & Seri's Hub"}
-              </h3>
-              <div style={{ fontSize: '0.9rem', fontWeight: 700, color: '#0d9488', marginTop: '2px' }}>
-                {frequency === 'daily' ? 'DAILY BUSINESS PERFORMANCE REPORT' : 'MONTHLY BUSINESS SUMMARY REPORT'}
-              </div>
-              <div style={{ fontSize: '0.8rem', color: '#475569', marginTop: '3px' }}>
-                Outlet: <strong>{outletDisplayName}</strong> • Coverage: <strong>{periodLabel}</strong>
-              </div>
-            </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px', marginBottom: '14px', fontSize: '0.85rem' }}>
-              <div style={{ border: '1px solid #e2e8f0', borderRadius: '6px', padding: '10px' }}>
-                <div style={{ fontWeight: 700, marginBottom: '6px', color: '#0f172a' }}>Financial Summary:</div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px' }}>
-                  <span>Gross Sales:</span>
-                  <span className="mono font-bold">{formatRupee(summary.grossSales)}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px' }}>
-                  <span>Discounts:</span>
-                  <span className="mono">-{formatRupee(summary.totalDiscounts)}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #cbd5e1', paddingTop: '4px', fontWeight: 700 }}>
-                  <span>Net Turnover:</span>
-                  <span className="mono font-bold" style={{ color: '#0d9488' }}>{formatRupee(summary.netSales)}</span>
-                </div>
-              </div>
-
-              <div style={{ border: '1px solid #e2e8f0', borderRadius: '6px', padding: '10px' }}>
-                <div style={{ fontWeight: 700, marginBottom: '6px', color: '#0f172a' }}>Statutory Taxes:</div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px' }}>
-                  <span>CGST:</span>
-                  <span className="mono">{formatRupee(summary.cgst)}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px' }}>
-                  <span>SGST:</span>
-                  <span className="mono">{formatRupee(summary.sgst)}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #cbd5e1', paddingTop: '4px', fontWeight: 700 }}>
-                  <span>Total GST:</span>
-                  <span className="mono font-bold" style={{ color: '#0d9488' }}>{formatRupee(summary.totalTax)}</span>
-                </div>
-              </div>
-            </div>
-
-            <div style={{ fontSize: '0.78rem', color: '#64748b', textAlign: 'center', marginTop: '10px' }}>
-              Full report includes fulfillment channels, payment tender breakdown, GST slabs, and top products table.
-            </div>
-          </div>
-        )}
+        {/* Crisp A4 White Preview */}
+        <div
+          ref={previewRef}
+          className="rpt-sheet"
+          style={{ maxHeight: '60vh', overflowY: 'auto' }}
+        >
+          <ReportDocumentHeader
+            companyMeta={companyMeta}
+            reportTitle={reportTitle}
+            periodDisplay={periodDisplay}
+            outletMeta={outletMeta}
+          />
+          {loading ? (
+            <div className="rpt-empty-cell">Loading reconciled report figures...</div>
+          ) : (
+            renderPreviewContent()
+          )}
+        </div>
       </div>
     </Modal>
   );
 }
-
-export default ReportPdfModal;

@@ -892,31 +892,46 @@ export const api = {
     getDashboard: (params = {}) => {
       return request(`/reports/dashboard?${qs(params)}`);
     },
-    getDaily: (date, brandId) => {
-      const q = new URLSearchParams({ date: date || '' });
+    getDaily: (dateOrParams, brandId) => {
+      if (dateOrParams && typeof dateOrParams === 'object') {
+        return request(`/reports/sales/daily?${qs(dateOrParams)}`);
+      }
+      const q = new URLSearchParams({ date: dateOrParams || '' });
       if (brandId) q.set('brandId', brandId);
       return request(`/reports/sales/daily?${q.toString()}`);
     },
-    getWeekly: (date, brandId) => {
-      const q = new URLSearchParams({ date: date || '' });
+    getWeekly: (dateOrParams, brandId) => {
+      if (dateOrParams && typeof dateOrParams === 'object') {
+        return request(`/reports/sales/weekly?${qs(dateOrParams)}`);
+      }
+      const q = new URLSearchParams({ date: dateOrParams || '' });
       if (brandId) q.set('brandId', brandId);
       return request(`/reports/sales/weekly?${q.toString()}`);
     },
-    getMonthly: (year, month, brandId) => {
-      const q = new URLSearchParams({ year, month });
+    getMonthly: (yearOrParams, month, brandId) => {
+      if (yearOrParams && typeof yearOrParams === 'object') {
+        return request(`/reports/sales/monthly?${qs(yearOrParams)}`);
+      }
+      const q = new URLSearchParams({ year: yearOrParams, month });
       if (brandId) q.set('brandId', brandId);
       return request(`/reports/sales/monthly?${q.toString()}`);
     },
-    getFinancialYear: (year, brandId) => {
-      const q = new URLSearchParams({ year });
+    getFinancialYear: (yearOrParams, brandId) => {
+      if (yearOrParams && typeof yearOrParams === 'object') {
+        return request(`/reports/sales/financial-year?${qs(yearOrParams)}`);
+      }
+      const q = new URLSearchParams({ financialYear: yearOrParams });
       if (brandId) q.set('brandId', brandId);
       return request(`/reports/sales/financial-year?${q.toString()}`);
     },
     getBrandWise: (params = {}) => request(`/reports/sales/brand-wise?${qs(params)}`),
     getProductWise: (params = {}) => request(`/reports/sales/product-wise?${qs(params)}`),
     getCategoryWise: (params = {}) => request(`/reports/sales/category-wise?${qs(params)}`),
-    getHourly: (date, brandId) => {
-      const q = new URLSearchParams({ date: date || '' });
+    getHourly: (dateOrParams, brandId) => {
+      if (dateOrParams && typeof dateOrParams === 'object') {
+        return request(`/reports/sales/hourly?${qs(dateOrParams)}`);
+      }
+      const q = new URLSearchParams({ date: dateOrParams || '' });
       if (brandId) q.set('brandId', brandId);
       return request(`/reports/sales/hourly?${q.toString()}`);
     },

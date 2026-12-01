@@ -1,35 +1,91 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { Download, ExternalLink } from 'lucide-react';
-import { Button } from '../common/Button';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { Download, FileText, RefreshCw, ExternalLink } from 'lucide-react';
 import { Alert } from '../common/Alert';
-import { ResponsiveTabs, TableScrollContainer } from '../common/PagePrimitives';
 import { api } from '../../services/api';
 import { ReportPdfModal } from './ReportPdfModal';
+import {
+  formatINR,
+  formatInt,
+  formatDisplayDate,
+  formatPeriodDisplay,
+  getISTTodayStr,
+  resolveReportTitle,
+  resolveCompanyMeta,
+  resolveOutletMeta,
+  safeText
+} from '../../utils/reportFormatters';
+import { downloadReportPdf } from '../../utils/reportPdfGenerator';
+import {
+  ReportDocumentHeader,
+  BusinessOverviewGrid,
+  ReportNotice,
+  OutletSalesSection,
+  OrderSummarySection,
+  PaymentSummarySection,
+  GstSummarySection,
+  TopSellingProductsSection,
+  ReportLedgerCard
+} from './ReportPrimitives';
+
+const REPORT_TABS = [
+  { id: 'summary', label: 'Summary' },
+  { id: 'trends', label: 'Period Breakdown' },
+  { id: 'payments', label: 'Payment Summary' },
+  { id: 'gst', label: 'GST Summary' },
+  { id: 'products', label: 'Product Sales' }
+];
+
+const PERIOD_PRESETS = [
+  { value: 'today', label: 'Today' },
+  { value: 'yesterday', label: 'Yesterday' },
+  { value: 'this_week', label: 'This Week' },
+  { value: 'last_week', label: 'Last Week' },
+  { value: 'this_month', label: 'This Month' },
+  { value: 'last_month', label: 'Last Month' },
+  { value: 'this_year', label: 'This Year' },
+  { value: 'this_financial_year', label: 'This Financial Year' },
+  { value: 'last_financial_year', label: 'Last Financial Year' },
+  { value: 'custom', label: 'Custom Range' }
+];
+
+const TREND_GRANULARITIES = [
+  { id: 'daily_breakdown', label: 'Daily' },
+  { id: 'weekly_breakdown', label: 'Weekly' },
+  { id: 'monthly_breakdown', label: 'Monthly' },
+  { id: 'yearly_breakdown', label: 'Yearly' }
+];
 
 export function ReportsScreen({ brandId: initialBrandId = '', onBrandChange = null }) {
+  const [activeTab, setActiveTab] = useState('summary');
+  const [trendMode, setTrendMode] = useState('daily_breakdown');
   const [datePreset, setDatePreset] = useState('today');
-  const [brandId, setBrandId] = useState(initialBrandId);
+  const [customStart, setCustomStart] = useState(getISTTodayStr());
+  const [customEnd, setCustomEnd] = useState(getISTTodayStr());
+  const [brandId, setBrandId] = useState(initialBrandId || '');
+  const [productPage, setProductPage] = useState(1);
+
   const [brands, setBrands] = useState([]);
   const [company, setCompany] = useState(null);
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [error, setError] = useState(null);
 
-  // Sync external brandId if passed as prop
   useEffect(() => {
     if (initialBrandId !== undefined) {
-      setBrandId(initialBrandId);
+      setBrandId(initialBrandId || '');
+      setProductPage(1);
     }
   }, [initialBrandId]);
 
   const handleBrandSelect = (bId) => {
     setBrandId(bId);
+    setProductPage(1);
     if (onBrandChange) onBrandChange(bId);
   };
 
-  // Load Brands and Company
   useEffect(() => {
     api.brands.list()
       .then((res) => setBrands(res?.data || []))
@@ -39,445 +95,703 @@ export function ReportsScreen({ brandId: initialBrandId = '', onBrandChange = nu
       .catch(() => {});
   }, []);
 
-  // Load Dashboard Data
-  const loadReports = useCallback(async () => {
+  const effectiveParams = useMemo(() => {
+    const p = { preset: datePreset };
+    if (brandId) p.brandId = brandId;
+    if (datePreset === 'custom') {
+      p.startDate = customStart;
+      p.endDate = customEnd;
+    }
+    return p;
+  }, [datePreset, brandId, customStart, customEnd]);
+
+  const fetchReport = useCallback(async () => {
+    if (datePreset === 'custom') {
+      if (!customStart || !customEnd) return;
+      if (customStart > customEnd) {
+        setError('Start date cannot be after end date.');
+        return;
+      }
+    }
+
     setLoading(true);
     setError(null);
     try {
-      const res = await api.reports.getDashboard({
-        datePreset,
-        brandId: brandId || undefined
-      });
-      setData(res?.data || null);
+      if (activeTab === 'summary') {
+        const res = await api.reports.getDashboard(effectiveParams);
+        setData({ kind: 'summary', dashboard: res?.data || res });
+      } else if (activeTab === 'trends') {
+        if (trendMode === 'daily_breakdown') {
+          const res = await api.reports.getDaily(effectiveParams);
+          setData({ kind: trendMode, rows: res?.data || [], summary: res?.summary || null, period: res?.period });
+        } else if (trendMode === 'weekly_breakdown') {
+          const res = await api.reports.getWeekly(effectiveParams);
+          setData({ kind: trendMode, rows: res?.data || [], summary: res?.summary || null, period: res?.period });
+        } else if (trendMode === 'monthly_breakdown') {
+          const res = await api.reports.getMonthly(effectiveParams);
+          setData({ kind: trendMode, rows: res?.data || [], summary: res?.summary || null, period: res?.period });
+        } else {
+          const res = await api.reports.getFinancialYear(effectiveParams);
+          setData({ kind: trendMode, rows: res?.data || [], summary: res?.summary || null, period: res?.period });
+        }
+      } else if (activeTab === 'payments') {
+        const res = await api.reports.getPayments(effectiveParams);
+        setData({
+          kind: 'payments',
+          summary: res?.summary || {},
+          methods: res?.data || [],
+          brands: res?.brands || [],
+          period: res?.period
+        });
+      } else if (activeTab === 'gst') {
+        const res = await api.reports.getTaxSummary(effectiveParams);
+        setData({
+          kind: 'gst',
+          summary: res?.summary || {},
+          rateSlabs: res?.rateSlabs || [],
+          placeOfSupplyBreakdown: res?.placeOfSupplyBreakdown || [],
+          creditNotes: res?.creditNotes || {},
+          period: res?.period,
+          meta: res?.meta || {}
+        });
+      } else if (activeTab === 'products') {
+        const res = await api.reports.getProductWise({ ...effectiveParams, page: productPage, limit: 50 });
+        setData({
+          kind: 'products',
+          summary: res?.summary || null,
+          products: res?.data || [],
+          pagination: res?.pagination || { page: 1, totalPages: 1, totalCount: 0 },
+          period: res?.period
+        });
+      }
     } catch (err) {
-      setError(err.message || 'Failed to load business reports');
+      setError(err?.message || 'Failed to load business report.');
     } finally {
       setLoading(false);
     }
-  }, [datePreset, brandId]);
+  }, [activeTab, trendMode, datePreset, customStart, customEnd, effectiveParams, productPage]);
 
   useEffect(() => {
-    loadReports();
-    const interval = setInterval(loadReports, 6000);
-    const handleSaleCompleted = () => {
-      loadReports();
-    };
-    window.addEventListener('sale_completed', handleSaleCompleted);
-    return () => {
-      clearInterval(interval);
-      window.removeEventListener('sale_completed', handleSaleCompleted);
-    };
-  }, [loadReports]);
+    fetchReport();
+  }, [fetchReport]);
 
-  const summary = data?.summary || {};
-  const payments = data?.payments || {};
-  const refunds = data?.refunds || {};
-  const brandsPerf = data?.brandPerformance || [];
-  const topProducts = data?.topSellingProducts || [];
-  const categorySales = data?.categorySales || [];
-  const taxBreakdown = data?.taxBreakdown || [];
-  const orderTypeBreakdown = data?.orderTypeBreakdown || {
-    dineIn: { netSales: '0.00', invoiceCount: 0, taxableAmount: '0.00', totalTax: '0.00' },
-    parcel: { netSales: '0.00', invoiceCount: 0, taxableAmount: '0.00', totalTax: '0.00' }
+  const companyMeta = useMemo(() => resolveCompanyMeta(company), [company]);
+  const outletMeta = useMemo(() => resolveOutletMeta(brands, brandId), [brands, brandId]);
+
+  const activeReportType = useMemo(() => {
+    if (activeTab === 'trends') return trendMode;
+    return activeTab;
+  }, [activeTab, trendMode]);
+
+  const activePeriod = useMemo(() => {
+    if (data?.kind === 'summary') return data.dashboard?.period || {};
+    return data?.period || { startDate: customStart, endDate: customEnd, preset: datePreset };
+  }, [data, customStart, customEnd, datePreset]);
+
+  const periodDisplay = formatPeriodDisplay(
+    activePeriod.startDate,
+    activePeriod.endDate,
+    activePeriod.label || ''
+  );
+
+  const reportTitle = resolveReportTitle({
+    reportType: activeReportType,
+    preset: activePeriod.preset || datePreset,
+    isConsolidated: outletMeta.isConsolidated
+  });
+
+  const handleQuickPdfDownload = async () => {
+    if (!data) return;
+    setDownloadingPdf(true);
+    setError(null);
+    try {
+      let productExportData = null;
+      if (activeTab === 'products') {
+        const allRes = await api.reports.getProductWise({ ...effectiveParams, page: 1, limit: 250 });
+        productExportData = {
+          summary: allRes?.summary || data.summary,
+          products: allRes?.data || data.products,
+          period: allRes?.period || data.period
+        };
+      }
+
+      await downloadReportPdf({
+        reportType: activeReportType,
+        preset: datePreset,
+        period: activePeriod,
+        company,
+        brands,
+        selectedBrandId: brandId,
+        dashboardData: data?.kind === 'summary' ? data.dashboard : null,
+        seriesData: activeTab === 'trends' ? data.rows : [],
+        seriesSummary: activeTab === 'trends' ? data.summary : null,
+        paymentData: data?.kind === 'payments' ? data : null,
+        gstData: data?.kind === 'gst' ? data : null,
+        productData: productExportData
+      });
+    } catch (err) {
+      setError(err?.message || 'Failed to generate PDF export.');
+    } finally {
+      setDownloadingPdf(false);
+    }
   };
 
-  const activeBrandName = brandId
-    ? (brands.find((b) => b.id === brandId)?.name || data?.brand?.name || 'Selected Brand')
-    : 'Consolidated (All Brands)';
-
-  const businessTabs = [
-    { id: '', label: 'Consolidated' },
-    ...brands.map((b) => ({ id: b.id, label: b.name }))
-  ];
-
   return (
-    <div className="reports-view-container">
-      {/* Top Filter Bar & Brand Switcher */}
-      <div className="reports-toolbar">
-        <div>
-          <h2 className="ui-section-heading">
-            {brandId ? `${activeBrandName} — Business Reports` : 'Business Reports'}
-          </h2>
-          <p className="ui-section-subtitle" style={{ margin: '4px 0 0 0' }}>
-            {brandId
-              ? `Line-item snapshot attribution for ${activeBrandName}`
-              : 'Combined performance across 8it Cafe and Seri\'s Hub'}
-          </p>
+    <div className="rpt-shell">
+      {/* Unified Controls Bar */}
+      <div className="rpt-controls-card">
+        <div className="rpt-controls-top">
+          <div className="rpt-type-tabs" role="tablist" aria-label="Report types">
+            {REPORT_TABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === tab.id}
+                className={`rpt-type-tab${activeTab === tab.id ? ' rpt-type-tab--active' : ''}`}
+                onClick={() => setActiveTab(tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="rpt-action-group">
+            <button
+              type="button"
+              className="rpt-btn-secondary"
+              onClick={fetchReport}
+              disabled={loading}
+            >
+              <RefreshCw size={15} /> Refresh
+            </button>
+            <button
+              type="button"
+              className="rpt-btn-secondary"
+              onClick={handleQuickPdfDownload}
+              disabled={loading || downloadingPdf || !data}
+            >
+              <Download size={15} /> {downloadingPdf ? 'Exporting...' : 'Download PDF'}
+            </button>
+            <button
+              type="button"
+              className="rpt-btn-primary"
+              onClick={() => setPdfModalOpen(true)}
+            >
+              <FileText size={15} /> Generate PDF Report
+            </button>
+          </div>
         </div>
 
-        {/* Business Selection Tabs (Consolidated / 8it Cafe / Seri's Hub) */}
-        <ResponsiveTabs
-          tabs={businessTabs}
-          activeId={brandId}
-          onSelect={handleBrandSelect}
-        />
+        <div className="rpt-filter-bar">
+          <div className="rpt-filter-group">
+            <select
+              aria-label="Select Outlet"
+              className="rpt-select"
+              value={brandId}
+              onChange={(e) => handleBrandSelect(e.target.value)}
+            >
+              <option value="">Consolidated (All Outlets)</option>
+              {brands.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
 
-        {/* Date Preset Selector & Report Actions */}
-        <div className="reports-actions-group">
-          <select
-            className="form-control"
-            value={datePreset}
-            onChange={(e) => setDatePreset(e.target.value)}
-            aria-label="Select report date range"
-            style={{ width: '190px', minHeight: '38px', height: '38px' }}
-          >
-            <option value="today">Today</option>
-            <option value="yesterday">Yesterday</option>
-            <option value="this_week">This Week</option>
-            <option value="last_week">Last Week</option>
-            <option value="this_month">This Month</option>
-            <option value="last_month">Last Month</option>
-            <option value="this_financial_year">Financial Year (FY)</option>
-          </select>
+            <select
+              aria-label="Reporting Period"
+              className="rpt-select"
+              value={datePreset}
+              onChange={(e) => {
+                setDatePreset(e.target.value);
+                setProductPage(1);
+              }}
+            >
+              {PERIOD_PRESETS.map((p) => (
+                <option key={p.value} value={p.value}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
 
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => setPdfModalOpen(true)}
-            title="Download single outlet daily or monthly PDF report"
-            style={{ height: '38px', padding: '0 14px' }}
-          >
-            <Download className="ui-icon" aria-hidden="true" />
-            <span>Download / Generate PDF Report</span>
-          </Button>
+            {datePreset === 'custom' && (
+              <>
+                <input
+                  type="date"
+                  aria-label="Start Date"
+                  className="rpt-date-input"
+                  value={customStart}
+                  max={getISTTodayStr()}
+                  onChange={(e) => {
+                    setCustomStart(e.target.value);
+                    setProductPage(1);
+                  }}
+                />
+                <input
+                  type="date"
+                  aria-label="End Date"
+                  className="rpt-date-input"
+                  value={customEnd}
+                  max={getISTTodayStr()}
+                  onChange={(e) => {
+                    setCustomEnd(e.target.value);
+                    setProductPage(1);
+                  }}
+                />
+              </>
+            )}
+
+            {activeTab === 'trends' && (
+              <select
+                aria-label="Breakdown Granularity"
+                className="rpt-select"
+                value={trendMode}
+                onChange={(e) => setTrendMode(e.target.value)}
+              >
+                {TREND_GRANULARITIES.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.label} Breakdown
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
 
           <a
             href="/dashboard"
             target="_blank"
             rel="noopener noreferrer"
-            className="ui-btn ui-btn--outline ui-btn--sm"
-            style={{ height: '38px', padding: '0 12px', textDecoration: 'none' }}
+            className="rpt-btn-secondary"
           >
-            <ExternalLink className="ui-icon" aria-hidden="true" />
-            <span>Dashboard Hub</span>
+            <ExternalLink size={14} /> Dashboard Hub
           </a>
         </div>
       </div>
 
-      {error && <Alert type="error" message={error} />}
+      {error ? <Alert variant="danger">{error}</Alert> : null}
 
-      {/* KPI Summary Cards Grid */}
-      <div className="stat-card-row" style={{ marginBottom: 0 }}>
-        {/* 1. Net Sales Turnover */}
-        <div className="stat-card">
-          <span className="stat-card-title">Net Sales Turnover</span>
-          <span className="stat-card-val mono">
-            ₹{Number(summary.netSales || 0).toFixed(2)}
-          </span>
-          <span className="text-xs text-muted" style={{ marginTop: '4px' }}>
-            Gross: ₹{Number(summary.grossSales || 0).toFixed(2)} | Disc: ₹{Number(summary.totalDiscounts || 0).toFixed(2)}
-          </span>
-        </div>
-
-        {/* 2. Products Sold */}
-        <div className="stat-card">
-          <span className="stat-card-title">Products Sold</span>
-          <span className="stat-card-val mono">
-            {summary.itemsSold || 0} items
-          </span>
-          <span className="text-xs text-muted" style={{ marginTop: '4px' }}>
-            Units served across {summary.invoiceCount || 0} {summary.invoiceCountLabel || 'bills'}
-          </span>
-        </div>
-
-        {/* 3. Completed Invoices */}
-        <div className="stat-card">
-          <span className="stat-card-title">{brandId ? 'Invoices with Brand Items' : 'Completed Invoices'}</span>
-          <span className="stat-card-val mono">
-            {summary.invoiceCount || 0} bills
-          </span>
-          <span className="text-xs text-muted" style={{ marginTop: '4px' }}>
-            Avg Ticket: ₹{Number(summary.averageInvoiceValue || 0).toFixed(2)}
-          </span>
-        </div>
-
-        {/* 4. Statutory Taxes */}
-        <div className="stat-card">
-          <span className="stat-card-title">Statutory Taxes</span>
-          <span className="stat-card-val mono">
-            ₹{Number(summary.totalTax || 0).toFixed(2)}
-          </span>
-          <span className="text-xs text-muted" style={{ marginTop: '4px' }}>
-            CGST: ₹{Number(summary.cgst || 0).toFixed(2)} | SGST: ₹{Number(summary.sgst || 0).toFixed(2)}
-          </span>
-        </div>
-
-        {/* 5. Payments Collected */}
-        <div className="stat-card">
-          <span className="stat-card-title">Payments Collected</span>
-          <span className="stat-card-val mono">
-            ₹{Number(payments.totalSuccessfulAmount || 0).toFixed(2)}
-          </span>
-          <span className="text-xs text-muted" style={{ marginTop: '4px' }}>
-            {payments.totalSuccessfulCount || 0} successful transactions
-          </span>
-        </div>
-
-        {/* 6. Total Refunds */}
-        <div className="stat-card">
-          <span className="stat-card-title">{brandId ? 'Proportional Refunds' : 'Total Refunds'}</span>
-          <span className="stat-card-val mono">
-            ₹{Number(refunds.amount || 0).toFixed(2)}
-          </span>
-          <span className="text-xs text-muted" style={{ marginTop: '4px' }}>
-            {refunds.count || 0} vouchers processed
-          </span>
-        </div>
-      </div>
-
-      {/* Dine-In vs Parcel Order Workflows Breakdown */}
-      <div className="reports-channel-grid">
-        <div className="stat-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-            <span className="stat-card-title" style={{ fontWeight: 600 }}>Dine-In Sales (Waiter Tables)</span>
-            <span className="ui-badge ui-badge--info">
-              {orderTypeBreakdown?.dineIn?.invoiceCount || 0} orders
-            </span>
-          </div>
-          <span className="stat-card-val mono" style={{ marginTop: '6px' }}>
-            ₹{Number(orderTypeBreakdown?.dineIn?.netSales || 0).toFixed(2)}
-          </span>
-          <span className="text-xs text-muted" style={{ marginTop: '4px' }}>
-            Taxable: ₹{Number(orderTypeBreakdown?.dineIn?.taxableAmount || 0).toFixed(2)} | GST: ₹{Number(orderTypeBreakdown?.dineIn?.totalTax || 0).toFixed(2)}
-          </span>
-        </div>
-
-        <div className="stat-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-            <span className="stat-card-title" style={{ fontWeight: 600 }}>Parcel / Takeaway Sales (Counter)</span>
-            <span className="ui-badge ui-badge--warning">
-              {orderTypeBreakdown?.parcel?.invoiceCount || 0} orders
-            </span>
-          </div>
-          <span className="stat-card-val mono" style={{ marginTop: '6px' }}>
-            ₹{Number(orderTypeBreakdown?.parcel?.netSales || 0).toFixed(2)}
-          </span>
-          <span className="text-xs text-muted" style={{ marginTop: '4px' }}>
-            Taxable: ₹{Number(orderTypeBreakdown?.parcel?.taxableAmount || 0).toFixed(2)} | GST: ₹{Number(orderTypeBreakdown?.parcel?.totalTax || 0).toFixed(2)}
-          </span>
-        </div>
-      </div>
-
-      {/* Brand Performance Share (Visible on Consolidated View) */}
-      {!brandId && (
-        <div className="ui-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', gap: '8px', flexWrap: 'wrap' }}>
-            <h4 className="ui-card-heading" style={{ margin: 0 }}>Multi-Brand Revenue Segregation</h4>
-            <span className="text-xs text-muted">No Double Counting</span>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            {brandsPerf.length === 0 ? (
-              <p className="text-muted text-center" style={{ padding: '20px', margin: 0 }}>No brand sales recorded for this period.</p>
-            ) : (
-              (() => {
-                const totalCompanySales = brandsPerf.reduce((acc, bp) => acc + Number(bp.netSales || bp.net_sales || 0), 0);
-                return brandsPerf.map((bp, idx) => {
-                  const brandSalesVal = Number(bp.netSales || bp.net_sales || 0);
-                  const pct = totalCompanySales > 0 ? ((brandSalesVal / totalCompanySales) * 100).toFixed(1) : '0.0';
-                  const isSeris = String(bp.brandName || bp.brand_name).toLowerCase().includes('seri');
-                  const brandColor = isSeris ? 'var(--color-accent)' : 'var(--color-primary)';
-
-                  return (
-                    <div key={bp.brandId || idx} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', fontSize: '0.85rem' }}>
-                        <span className="font-bold">
-                          {bp.brandName || bp.brand_name} ({bp.brandCode || bp.brand_code})
-                        </span>
-                        <span className="mono font-bold" style={{ color: 'var(--color-heading)' }}>
-                          ₹{brandSalesVal.toFixed(2)} ({pct}%) • {bp.itemsSold || 0} items
-                        </span>
-                      </div>
-                      <div style={{ width: '100%', height: '8px', background: 'var(--color-surface-muted)', borderRadius: '4px', overflow: 'hidden' }}>
-                        <div
-                          style={{
-                            height: '100%',
-                            width: `${Math.min(100, Number(pct))}%`,
-                            background: brandColor,
-                            borderRadius: '4px',
-                            transition: 'width 0.3s ease-in-out'
-                          }}
-                        />
-                      </div>
-                    </div>
-                  );
-                });
-              })()
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Top Selling Products Table */}
-      <div className="admin-table-card" style={{ marginBottom: 0 }}>
-        <div className="reports-table-header">
-          <div>
-            <h4 className="ui-card-heading" style={{ margin: 0 }}>
-              Top Selling Products {brandId ? `— ${activeBrandName}` : ''}
-            </h4>
-            <span className="text-xs text-muted">Ranked by units sold and net revenue</span>
-          </div>
-          <span className="ui-badge ui-badge--success">{topProducts.length} items</span>
-        </div>
-        <TableScrollContainer>
-          <table className="admin-table" style={{ minWidth: '640px' }}>
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Product Name</th>
-                <th>ITEM CODE</th>
-                <th>Brand</th>
-                <th className="text-right">Units Sold</th>
-                <th className="text-right">Net Revenue</th>
-              </tr>
-            </thead>
-            <tbody>
-              {topProducts.length === 0 ? (
-                <tr><td colSpan="6" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>No product sales recorded for this period.</td></tr>
-              ) : topProducts.map((tp, idx) => {
-                const isSeris = String(tp.brandName).toLowerCase().includes('seri');
-                const bClass = isSeris ? 'brand-seris' : 'brand-8it';
-                return (
-                  <tr key={tp.productId || idx}>
-                    <td className="mono text-muted text-xs">{idx + 1}</td>
-                    <td className="font-bold">{tp.name}</td>
-                    <td className="mono text-xs">{tp.sku}</td>
-                    <td><span className={`product-brand-tag ${bClass}`}>{tp.brandName}</span></td>
-                    <td className="text-right mono font-bold">{tp.totalQuantity}</td>
-                    <td className="text-right mono font-bold" style={{ color: 'var(--color-heading)' }}>
-                      ₹{Number(tp.totalRevenue || 0).toFixed(2)}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </TableScrollContainer>
-      </div>
-
-      {/* Category-Wise Sales Breakdown Table */}
-      <div className="admin-table-card" style={{ marginBottom: 0 }}>
-        <div className="reports-table-header">
-          <div>
-            <h4 className="ui-card-heading" style={{ margin: 0 }}>
-              Category-Wise Sales Breakdown
-            </h4>
-            <span className="text-xs text-muted">Category volume, tax and net sales turnover</span>
-          </div>
-          <span className="ui-badge ui-badge--info">{categorySales.length} categories</span>
-        </div>
-        <TableScrollContainer>
-          <table className="admin-table" style={{ minWidth: '720px' }}>
-            <thead>
-              <tr>
-                <th>Category Name</th>
-                <th>Brand</th>
-                <th className="text-right">Invoices</th>
-                <th className="text-right">Items Sold</th>
-                <th className="text-right">Taxable Value</th>
-                <th className="text-right">Total Tax</th>
-                <th className="text-right">Net Sales</th>
-              </tr>
-            </thead>
-            <tbody>
-              {categorySales.length === 0 ? (
-                <tr><td colSpan="7" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>No category sales recorded for this period.</td></tr>
-              ) : categorySales.map((cs, idx) => {
-                const isSeris = String(cs.brandName).toLowerCase().includes('seri');
-                const bClass = isSeris ? 'brand-seris' : 'brand-8it';
-                return (
-                  <tr key={cs.categoryId || idx}>
-                    <td className="font-bold">{cs.categoryName}</td>
-                    <td><span className={`product-brand-tag ${bClass}`}>{cs.brandName}</span></td>
-                    <td className="text-right mono">{cs.invoiceCount}</td>
-                    <td className="text-right mono font-bold">{cs.itemsSold}</td>
-                    <td className="text-right mono">₹{Number(cs.taxableAmount || 0).toFixed(2)}</td>
-                    <td className="text-right mono">₹{Number(cs.totalTax || 0).toFixed(2)}</td>
-                    <td className="text-right mono font-bold" style={{ color: 'var(--color-heading)' }}>
-                      ₹{Number(cs.netSales || 0).toFixed(2)}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </TableScrollContainer>
-      </div>
-
-      {/* Statutory Tax Allocation Breakdown Table */}
-      <div className="admin-table-card" style={{ marginBottom: 0 }}>
-        <div className="reports-table-header">
-          <div>
-            <h4 className="ui-card-heading" style={{ margin: 0 }}>
-              Statutory Tax Allocation
-            </h4>
-            <span className="text-xs text-muted">GST rate slab distribution from invoice item snapshots</span>
-          </div>
-          <span className="ui-badge ui-badge--warning">{taxBreakdown.length} slabs</span>
-        </div>
-        <TableScrollContainer>
-          <table className="admin-table" style={{ minWidth: '760px' }}>
-            <thead>
-              <tr>
-                <th>Tax Slab</th>
-                <th className="text-right">Items Sold</th>
-                <th className="text-right">Taxable Value</th>
-                <th className="text-right">CGST</th>
-                <th className="text-right">SGST</th>
-                <th className="text-right">Cess</th>
-                <th className="text-right">Total GST</th>
-                <th className="text-right">Total Value</th>
-              </tr>
-            </thead>
-            <tbody>
-              {taxBreakdown.length === 0 ? (
-                <tr><td colSpan="8" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>No tax breakdown recorded for this period.</td></tr>
-              ) : taxBreakdown.map((tb, idx) => (
-                <tr key={idx}>
-                  <td className="font-bold">{tb.slabName}</td>
-                  <td className="text-right mono">{tb.itemsSold}</td>
-                  <td className="text-right mono">₹{Number(tb.taxableAmount || 0).toFixed(2)}</td>
-                  <td className="text-right mono">₹{Number(tb.cgst || 0).toFixed(2)}</td>
-                  <td className="text-right mono">₹{Number(tb.sgst || 0).toFixed(2)}</td>
-                  <td className="text-right mono">₹{Number(tb.cess || 0).toFixed(2)}</td>
-                  <td className="text-right mono font-bold">
-                    ₹{Number(tb.totalTax || 0).toFixed(2)}
-                  </td>
-                  <td className="text-right mono font-bold" style={{ color: 'var(--color-heading)' }}>
-                    ₹{Number(tb.netSales || 0).toFixed(2)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </TableScrollContainer>
-      </div>
-
-      {/* Statutory GST Disclaimer */}
-      <div
-        style={{
-          borderTop: '1px solid var(--color-border)',
-          paddingTop: '14px',
-          textAlign: 'center',
-          color: 'var(--color-text-muted)',
-          fontSize: '0.75rem',
-          lineHeight: '1.5'
-        }}
-      >
-        <p style={{ margin: 0 }}>
-          Operational reports are based on immutable invoice item snapshots. Official GSTR-1, GSTR-3B and statutory filings should be verified with filed returns and books of accounts.
-        </p>
-      </div>
-
-      {/* PDF Report Generation Modal (Single Outlet / Consolidated Daily & Monthly) */}
-      {pdfModalOpen && (
-        <ReportPdfModal
-          isOpen={pdfModalOpen}
-          onClose={() => setPdfModalOpen(false)}
-          brands={brands}
-          initialBrandId={brandId}
-          company={company}
+      {/* Unified Minimal Pure White Report Sheet */}
+      <div className="rpt-sheet">
+        <ReportDocumentHeader
+          companyMeta={companyMeta}
+          reportTitle={reportTitle}
+          periodDisplay={periodDisplay}
+          outletMeta={outletMeta}
         />
-      )}
+
+        {loading && !data ? (
+          <div className="rpt-empty-cell">Loading business summary...</div>
+        ) : null}
+
+        {/* 1. GENERAL BUSINESS SUMMARY TAB */}
+        {data?.kind === 'summary' && data.dashboard ? (() => {
+          const d = data.dashboard;
+          const sum = d.summary || {};
+          const totalBills = Number(sum.totalInvoices || 0);
+          return (
+            <>
+              <BusinessOverviewGrid
+                title="Business Overview"
+                cards={[
+                  { key: 'sales', label: 'Total Sales', value: formatINR(sum.netSales || '0.00'), featured: true },
+                  { key: 'bills', label: 'Total Bills', value: formatInt(totalBills) },
+                  { key: 'items', label: 'Items Sold', value: formatInt(sum.itemsSold || 0) },
+                  { key: 'aov', label: 'Average Bill Value', value: formatINR(sum.averageInvoiceValue || '0.00') }
+                ]}
+              />
+
+              {totalBills === 0 ? (
+                <ReportNotice message="No recorded sales transactions were found for the selected outlet and reporting period." />
+              ) : null}
+
+              {outletMeta.isConsolidated ? (
+                <OutletSalesSection brands={d.brandPerformance || []} />
+              ) : null}
+
+              <div className="rpt-two-col">
+                <OrderSummarySection orderTypeBreakdown={d.orderTypeBreakdown} />
+                <PaymentSummarySection payments={d.payments} refunds={d.refunds} />
+              </div>
+
+              <div className="rpt-two-col">
+                <GstSummarySection summary={sum} />
+                <TopSellingProductsSection products={d.topProducts || []} limit={5} />
+              </div>
+            </>
+          );
+        })() : null}
+
+        {/* 2. PERIOD BREAKDOWN TAB (Daily / Weekly / Monthly / Yearly) */}
+        {activeTab === 'trends' && data && data.kind !== 'summary' && data.kind !== 'payments' && data.kind !== 'gst' && data.kind !== 'products' ? (() => {
+          const rows = data.rows || [];
+          const sum = data.summary || {};
+          const bills = Number(sum.totalInvoices || rows.reduce((a, r) => a + Number(r.invoiceCount || 0), 0));
+          const items = Number(sum.itemsSold || rows.reduce((a, r) => a + Number(r.itemsSold || 0), 0));
+          const net = sum.netSales || '0.00';
+          const avg = sum.averageInvoiceValue || '0.00';
+          const colLabel =
+            data.kind === 'daily_breakdown' ? 'Date' :
+            data.kind === 'weekly_breakdown' ? 'Week Starting' : 'Month';
+
+          return (
+            <>
+              <BusinessOverviewGrid
+                title="Business Overview"
+                cards={[
+                  { key: 'sales', label: 'Total Sales', value: formatINR(net), featured: true },
+                  { key: 'bills', label: 'Total Bills', value: formatInt(bills) },
+                  { key: 'items', label: 'Items Sold', value: formatInt(items) },
+                  { key: 'aov', label: 'Average Bill Value', value: formatINR(avg) }
+                ]}
+              />
+              <ReportLedgerCard title="Period Breakdown" rightHint={`${rows.length} period(s)`}>
+                {rows.length === 0 ? (
+                  <div className="rpt-empty-cell">No recorded sales transactions found in this period.</div>
+                ) : (
+                  <table className="rpt-table">
+                    <thead>
+                      <tr>
+                        <th>{colLabel}</th>
+                        <th className="rpt-num">Bills</th>
+                        <th className="rpt-num">Items Sold</th>
+                        <th className="rpt-num">Taxable Amount</th>
+                        <th className="rpt-num">Total GST</th>
+                        <th className="rpt-num">Total Sales</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((r, idx) => (
+                        <tr key={r.date || r.weekStart || r.month || idx}>
+                          <td className="rpt-cell-strong">
+                            {formatDisplayDate(r.date || r.weekStart || r.month || r.label)}
+                          </td>
+                          <td className="rpt-num">{formatInt(r.invoiceCount || 0)}</td>
+                          <td className="rpt-num">{formatInt(r.itemsSold || 0)}</td>
+                          <td className="rpt-num">{formatINR(r.taxableAmount || '0.00')}</td>
+                          <td className="rpt-num">{formatINR(r.totalTax || '0.00')}</td>
+                          <td className="rpt-num rpt-cell-strong">{formatINR(r.netSales || '0.00')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr>
+                        <td>Total</td>
+                        <td className="rpt-num">{formatInt(bills)}</td>
+                        <td className="rpt-num">{formatInt(items)}</td>
+                        <td className="rpt-num">{formatINR(sum.taxableAmount || '0.00')}</td>
+                        <td className="rpt-num">{formatINR(sum.totalTax || '0.00')}</td>
+                        <td className="rpt-num">{formatINR(net)}</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                )}
+              </ReportLedgerCard>
+            </>
+          );
+        })() : null}
+
+        {/* 3. PAYMENT SUMMARY TAB */}
+        {data?.kind === 'payments' ? (() => {
+          const sum = data.summary || {};
+          const methods = data.methods || [];
+          const outletPayments = data.brands || [];
+          return (
+            <>
+              <BusinessOverviewGrid
+                title="Payment Overview"
+                cards={[
+                  { key: 'collected', label: 'Total Collected', value: formatINR(sum.totalCollected || '0.00'), featured: true },
+                  { key: 'tx', label: 'Transactions', value: formatInt(sum.totalTransactions || 0) },
+                  { key: 'outstanding', label: 'Outstanding Amount', value: formatINR(sum.outstandingAmount || '0.00') },
+                  { key: 'refunds', label: 'Refunds', value: formatINR(sum.refundsAmount || '0.00') }
+                ]}
+              />
+
+              {sum.paymentDataStatus === 'MISSING_RECORDS' ? (
+                <ReportNotice
+                  tone="warning"
+                  message="Payment collection records are unavailable for billed invoices in this reporting period."
+                />
+              ) : null}
+
+              <ReportLedgerCard title="Payment Summary">
+                {methods.length === 0 ? (
+                  <div className="rpt-empty-cell">No payment transactions recorded in this period.</div>
+                ) : (
+                  <table className="rpt-table">
+                    <thead>
+                      <tr>
+                        <th>Payment Method</th>
+                        <th className="rpt-num">Transactions</th>
+                        <th className="rpt-num">Share</th>
+                        <th className="rpt-num">Amount Collected</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {methods.map((m) => (
+                        <tr key={m.paymentMethod}>
+                          <td className="rpt-cell-strong">{safeText(m.label || m.paymentMethod, 'Other')}</td>
+                          <td className="rpt-num">{formatInt(m.transactionCount || 0)}</td>
+                          <td className="rpt-num">{Number(m.percentageShare || 0).toFixed(1)}%</td>
+                          <td className="rpt-num rpt-cell-strong">{formatINR(m.totalCollected || '0.00')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr>
+                        <td>Total Collected</td>
+                        <td className="rpt-num">{formatInt(sum.totalTransactions || 0)}</td>
+                        <td className="rpt-num">100.0%</td>
+                        <td className="rpt-num">{formatINR(sum.totalCollected || '0.00')}</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                )}
+              </ReportLedgerCard>
+
+              {outletMeta.isConsolidated && outletPayments.length > 0 ? (
+                <ReportLedgerCard title="Outlet Sales">
+                  <table className="rpt-table">
+                    <thead>
+                      <tr>
+                        <th>Outlet Name</th>
+                        <th className="rpt-num">Transactions</th>
+                        <th className="rpt-num">Amount Collected</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {outletPayments.map((b, idx) => (
+                        <tr key={b.brandId || idx}>
+                          <td className="rpt-cell-strong">{safeText(b.brandName, 'Outlet')}</td>
+                          <td className="rpt-num">{formatInt(b.transactionCount || 0)}</td>
+                          <td className="rpt-num rpt-cell-strong">{formatINR(b.totalCollected || '0.00')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </ReportLedgerCard>
+              ) : null}
+            </>
+          );
+        })() : null}
+
+        {/* 4. GST SUMMARY TAB */}
+        {data?.kind === 'gst' ? (() => {
+          const sum = data.summary || {};
+          const slabs = data.rateSlabs || [];
+          const pos = data.placeOfSupplyBreakdown || [];
+          const cn = data.creditNotes || {};
+          return (
+            <>
+              <BusinessOverviewGrid
+                title="GST Overview"
+                cards={[
+                  { key: 'gross', label: 'Total Sales Including GST', value: formatINR(sum.outwardGrossValue || '0.00'), featured: true },
+                  { key: 'taxable', label: 'Taxable Amount', value: formatINR(sum.outwardTaxableAmount || '0.00') },
+                  { key: 'gst', label: 'Total GST', value: formatINR(sum.outwardTotalTax || '0.00') },
+                  { key: 'net', label: 'Net GST Liability', value: formatINR(sum.netTotalTaxLiability || sum.outwardTotalTax || '0.00') }
+                ]}
+              />
+
+              <GstSummarySection
+                summary={{
+                  taxableAmount: sum.outwardTaxableAmount,
+                  cgst: sum.outwardCgst,
+                  sgst: sum.outwardSgst,
+                  igst: sum.outwardIgst,
+                  cess: sum.outwardCess,
+                  totalTax: sum.outwardTotalTax,
+                  netSales: sum.outwardGrossValue
+                }}
+              />
+
+              <ReportLedgerCard title="GST Rate Slab Breakdown">
+                {slabs.length === 0 ? (
+                  <div className="rpt-empty-cell">No taxable GST rate slabs recorded in this period.</div>
+                ) : (
+                  <table className="rpt-table">
+                    <thead>
+                      <tr>
+                        <th>GST Rate</th>
+                        <th className="rpt-num">Items</th>
+                        <th className="rpt-num">Taxable Amount</th>
+                        <th className="rpt-num">CGST</th>
+                        <th className="rpt-num">SGST</th>
+                        <th className="rpt-num">IGST</th>
+                        <th className="rpt-num">Total Value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {slabs.map((s) => (
+                        <tr key={s.taxRate}>
+                          <td className="rpt-cell-strong">{Number(s.taxRate || 0).toFixed(2)}%</td>
+                          <td className="rpt-num">{formatInt(s.itemCount || 0)}</td>
+                          <td className="rpt-num">{formatINR(s.taxableAmount || '0.00')}</td>
+                          <td className="rpt-num">{formatINR(s.cgstAmount || '0.00')}</td>
+                          <td className="rpt-num">{formatINR(s.sgstAmount || '0.00')}</td>
+                          <td className="rpt-num">{formatINR(s.igstAmount || '0.00')}</td>
+                          <td className="rpt-num rpt-cell-strong">{formatINR(s.grossAmount || '0.00')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </ReportLedgerCard>
+
+              {Number(cn.count || 0) > 0 || Number(cn.totalTaxReversed || 0) > 0 ? (
+                <ReportLedgerCard title="Credit Notes (Section 34 Adjustments)">
+                  <table className="rpt-table">
+                    <thead>
+                      <tr>
+                        <th>Issued Notes</th>
+                        <th className="rpt-num">Taxable Adjusted</th>
+                        <th className="rpt-num">GST Reversed</th>
+                        <th className="rpt-num">Total Credit Value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td className="rpt-cell-strong">{formatInt(cn.count || 0)} note(s)</td>
+                        <td className="rpt-num">{formatINR(cn.taxableAdjusted || '0.00')}</td>
+                        <td className="rpt-num rpt-cell-danger">{formatINR(cn.totalTaxReversed || '0.00')}</td>
+                        <td className="rpt-num rpt-cell-strong">{formatINR(cn.totalCreditValue || '0.00')}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </ReportLedgerCard>
+              ) : null}
+
+              {pos.length > 0 ? (
+                <ReportLedgerCard title="Place of Supply">
+                  <table className="rpt-table">
+                    <thead>
+                      <tr>
+                        <th>State</th>
+                        <th className="rpt-num">Bills</th>
+                        <th className="rpt-num">Taxable Amount</th>
+                        <th className="rpt-num">Total GST</th>
+                        <th className="rpt-num">Invoice Value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pos.map((row, idx) => (
+                        <tr key={row.stateCode || idx}>
+                          <td className="rpt-cell-strong">{safeText(row.stateName || row.stateCode, 'Local')}</td>
+                          <td className="rpt-num">{formatInt(row.invoiceCount || 0)}</td>
+                          <td className="rpt-num">{formatINR(row.taxableAmount || '0.00')}</td>
+                          <td className="rpt-num">{formatINR(row.totalTax || '0.00')}</td>
+                          <td className="rpt-num rpt-cell-strong">{formatINR(row.grossAmount || '0.00')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </ReportLedgerCard>
+              ) : null}
+            </>
+          );
+        })() : null}
+
+        {/* 5. PRODUCT SALES SUMMARY TAB (Full Breakdown with ITEM CODE) */}
+        {data?.kind === 'products' ? (() => {
+          const items = data.products || [];
+          const sum = data.summary || {};
+          const pag = data.pagination || { page: 1, totalPages: 1, totalCount: items.length };
+          const totalQty = Number(sum.totalQuantity || items.reduce((a, r) => a + Number(r.quantitySold ?? r.totalQuantity ?? 0), 0));
+          const totalRev = sum.totalRevenue || '0.00';
+
+          return (
+            <>
+              <BusinessOverviewGrid
+                title="Product Sales Overview"
+                cards={[
+                  { key: 'rev', label: 'Total Product Sales', value: formatINR(totalRev), featured: true },
+                  { key: 'qty', label: 'Total Quantity Sold', value: formatInt(totalQty) },
+                  { key: 'cnt', label: 'Products Sold', value: formatInt(sum.totalProducts ?? pag.totalCount ?? items.length) },
+                  {
+                    key: 'avg',
+                    label: 'Average Revenue / Unit',
+                    value: formatINR(totalQty > 0 ? (Number(totalRev || 0) / totalQty).toFixed(2) : '0.00')
+                  }
+                ]}
+              />
+
+              <ReportLedgerCard title="Product Sales Breakdown" rightHint={`${pag.totalCount ?? items.length} items`}>
+                {items.length === 0 ? (
+                  <div className="rpt-empty-cell">No product sales recorded in this period.</div>
+                ) : (
+                  <>
+                    <table className="rpt-table">
+                      <thead>
+                        <tr>
+                          <th>PRODUCT NAME</th>
+                          <th>ITEM CODE</th>
+                          <th className="rpt-num">QTY SOLD</th>
+                          <th className="rpt-num">TAXABLE</th>
+                          <th className="rpt-num">GST</th>
+                          <th className="rpt-num">SALES AMOUNT</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {items.map((item, idx) => (
+                          <tr key={item.productId || idx}>
+                            <td className="rpt-cell-strong">{safeText(item.productName ?? item.name, 'Unnamed Item')}</td>
+                            <td className="rpt-cell-muted">{safeText(item.sku ?? item.itemCode, '—')}</td>
+                            <td className="rpt-num">{formatInt(item.quantitySold ?? item.totalQuantity ?? 0)}</td>
+                            <td className="rpt-num">{formatINR(item.taxableAmount || '0.00')}</td>
+                            <td className="rpt-num">{formatINR(item.totalTax || '0.00')}</td>
+                            <td className="rpt-num rpt-cell-strong">{formatINR(item.salesAmount ?? item.totalRevenue ?? '0.00')}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {pag.totalPages > 1 ? (
+                      <div className="rpt-pagination">
+                        <span>Page {pag.page} of {pag.totalPages}</span>
+                        <div className="rpt-filter-group">
+                          <button
+                            type="button"
+                            className="rpt-btn-secondary"
+                            disabled={pag.page <= 1}
+                            onClick={() => setProductPage((p) => Math.max(1, p - 1))}
+                          >
+                            Previous
+                          </button>
+                          <button
+                            type="button"
+                            className="rpt-btn-secondary"
+                            disabled={pag.page >= pag.totalPages}
+                            onClick={() => setProductPage((p) => Math.min(pag.totalPages, p + 1))}
+                          >
+                            Next
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </>
+                )}
+              </ReportLedgerCard>
+            </>
+          );
+        })() : null}
+
+        <div className="rpt-footer-note">
+          <span>{companyMeta.businessName} — {outletMeta.outletLabel}</span>
+          <span>All figures rounded half-up (₹ INR, Asia/Kolkata)</span>
+        </div>
+      </div>
+
+      <ReportPdfModal
+        isOpen={pdfModalOpen}
+        onClose={() => setPdfModalOpen(false)}
+        brands={brands}
+        initialBrandId={brandId}
+        company={company}
+        initialReportType={activeReportType}
+        initialPreset={datePreset}
+        initialStartDate={customStart}
+        initialEndDate={customEnd}
+      />
     </div>
   );
 }

@@ -12,7 +12,7 @@
   let currentPreset = 'today';
   let customStartDate = '';
   let customEndDate = '';
-  let authToken = localStorage.getItem('cafe_pos_token') || '';
+  let authToken = localStorage.getItem('cafe_access_token') || localStorage.getItem('cafe_pos_token') || '';
 
   // Elements
   const brandSelect = document.getElementById('brandSelect');
@@ -277,9 +277,12 @@
     try {
       const params = new URLSearchParams();
       if (currentBrandId) params.append('brandId', currentBrandId);
+      if (currentPreset) params.append('preset', currentPreset);
+      if (currentPreset === 'custom' && customStartDate && customEndDate) {
+        params.append('startDate', customStartDate);
+        params.append('endDate', customEndDate);
+      }
 
-      // Note: Dashboard endpoint delivers today's view with comparison chips,
-      // while preserving date parameters if passed
       const url = `/api/v1/reports/dashboard?${params.toString()}`;
       const json = await apiFetch(url);
       const data = json.data;
@@ -291,8 +294,14 @@
       kpiInvoiceCount.textContent = data.summary.invoiceCount.toLocaleString('en-IN');
       kpiAverageInvoice.textContent = `Avg Ticket: ${formatINR(data.summary.averageInvoiceValue)}`;
 
-      kpiPaymentsTotal.textContent = formatINR(data.payments.totalSuccessfulAmount);
-      kpiPaymentsBreakdown.textContent = `Cash: ${formatINR(data.payments.byMethod.CASH)} | UPI: ${formatINR(data.payments.byMethod.UPI)} | Card: ${formatINR(data.payments.byMethod.CARD)}`;
+      kpiPaymentsTotal.textContent =
+        data.payments.paymentDataStatus === 'MISSING_RECORDS'
+          ? 'Unavailable'
+          : formatINR(data.payments.totalSuccessfulAmount);
+      kpiPaymentsBreakdown.textContent =
+        data.payments.paymentDataStatus === 'MISSING_RECORDS'
+          ? (data.payments.statusMessage || 'Payment records unavailable for billed invoices')
+          : `Cash: ${formatINR(data.payments.byMethod.CASH)} | UPI: ${formatINR(data.payments.byMethod.UPI)} | Card: ${formatINR(data.payments.byMethod.CARD)}`;
 
       kpiRefundsTotal.textContent = formatINR(data.refunds.amount);
       kpiPendingInvoices.textContent = `${data.pendingInvoices.count} Pending (${formatINR(data.pendingInvoices.amount)})`;

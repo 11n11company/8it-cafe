@@ -1572,46 +1572,60 @@ describe('Frontend POS & Administration Interface Tests', () => {
   });
 
   // ==========================================================================
-  // SUITE 31: ADMIN REPORT PDF GENERATOR (SINGLE OUTLET DAILY & MONTHLY)
+  // SUITE 31: UNIFIED BUSINESS SUMMARY REPORTS & PDF EXPORT DESIGN SYSTEM
   // ==========================================================================
-  describe('Suite 31: Admin Report PDF Generator (Single Outlet Daily & Monthly)', () => {
-    it('31.1 ReportsScreen renders Generate PDF Report trigger and mounts ReportPdfModal', () => {
+  describe('Suite 31: Unified Business Summary Reports & PDF Export Design System', () => {
+    it('31.1 ReportsScreen renders Generate PDF Report trigger, Download PDF action, and mounts ReportPdfModal', () => {
       const repCode = fs.readFileSync(path.join(__dirname, '../src/components/reports/ReportsScreen.jsx'), 'utf8');
       assert.ok(repCode.includes('Generate PDF Report'), 'ReportsScreen must render Generate PDF Report button');
+      assert.ok(repCode.includes('Download PDF'), 'ReportsScreen must render Download PDF action');
       assert.ok(repCode.includes('<ReportPdfModal'), 'ReportsScreen must mount ReportPdfModal component');
       assert.ok(repCode.includes('setPdfModalOpen(true)'), 'Clicking action opens modal');
     });
 
-    it('31.2 ReportPdfModal supports single outlet selection and consolidated mode', () => {
+    it('31.2 ReportPdfModal supports single outlet selection, consolidated mode, and all report types', () => {
       const modalCode = fs.readFileSync(path.join(__dirname, '../src/components/reports/ReportPdfModal.jsx'), 'utf8');
       assert.ok(modalCode.includes('selectedBrandId'), 'Tracks selected outlet/brand state');
       assert.ok(modalCode.includes('Consolidated (All Outlets)'), 'Offers consolidated option alongside single outlets');
       assert.ok(modalCode.includes('brands.map'), 'Dynamically renders configured outlet options');
+      assert.ok(modalCode.includes('value="payments"'), 'Supports Payment Summary export');
+      assert.ok(modalCode.includes('value="gst"'), 'Supports GST Summary export');
+      assert.ok(modalCode.includes('value="products"'), 'Supports Product Sales Summary export');
     });
 
-    it('31.3 ReportPdfModal supports both Daily and Monthly report frequencies with respective date/month pickers', () => {
+    it('31.3 ReportPdfModal supports Daily, Weekly, Monthly, Yearly, and Custom periods with date inputs', () => {
       const modalCode = fs.readFileSync(path.join(__dirname, '../src/components/reports/ReportPdfModal.jsx'), 'utf8');
-      assert.ok(modalCode.includes("frequency === 'daily'"), 'Supports Daily frequency branch');
-      assert.ok(modalCode.includes("frequency === 'monthly'"), 'Supports Monthly frequency branch');
-      assert.ok(modalCode.includes('type="date"'), 'Provides date input for daily report');
-      assert.ok(modalCode.includes('type="month"'), 'Provides month input for monthly report');
+      assert.ok(modalCode.includes("periodMode === 'daily'"), 'Supports Daily period mode');
+      assert.ok(modalCode.includes("periodMode === 'weekly'"), 'Supports Weekly period mode');
+      assert.ok(modalCode.includes("periodMode === 'monthly'"), 'Supports Monthly period mode');
+      assert.ok(modalCode.includes("periodMode === 'yearly'"), 'Supports Yearly / FY period mode');
+      assert.ok(modalCode.includes("periodMode === 'custom'"), 'Supports Custom date range period mode');
+      assert.ok(modalCode.includes('type="date"'), 'Provides date input for daily/custom reports');
+      assert.ok(modalCode.includes('type="month"'), 'Provides month input for monthly reports');
     });
 
-    it('31.4 ReportPdfModal generates high-resolution A4 document with statutory sections', () => {
-      const modalCode = fs.readFileSync(path.join(__dirname, '../src/components/reports/ReportPdfModal.jsx'), 'utf8');
-      assert.ok(modalCode.includes('size: A4 portrait'), 'Configures A4 portrait print layout');
-      assert.ok(modalCode.includes('DAILY BUSINESS PERFORMANCE REPORT'), 'Includes Daily report title');
-      assert.ok(modalCode.includes('MONTHLY BUSINESS SUMMARY REPORT'), 'Includes Monthly report title');
-      assert.ok(modalCode.includes('Statutory GST Tax Allocation'), 'Includes statutory GST slab table');
-      assert.ok(modalCode.includes('Order Fulfillment Channels'), 'Includes fulfillment channels breakdown');
-      assert.ok(modalCode.includes('Payment Tender Reconciliation'), 'Includes tender reconciliation');
+    it('31.4 Shared PDF Generator uses embedded Inter TTF font, A4 portrait layout, and simple unified headings', () => {
+      const pdfCode = fs.readFileSync(path.join(__dirname, '../src/utils/reportPdfGenerator.js'), 'utf8');
+      const fmtCode = fs.readFileSync(path.join(__dirname, '../src/utils/reportFormatters.js'), 'utf8');
+      assert.ok(pdfCode.includes('INTER_REGULAR_BASE64'), 'Embeds Inter Regular font for crisp ₹ glyph rendering');
+      assert.ok(pdfCode.includes("format: 'a4'"), 'Configures A4 portrait PDF format');
+      assert.ok(pdfCode.includes('Business Overview'), 'Includes simple Business Overview heading');
+      assert.ok(pdfCode.includes('Outlet Sales'), 'Includes Outlet Sales section for consolidated reports');
+      assert.ok(pdfCode.includes('Order Summary'), 'Includes Order Summary section');
+      assert.ok(pdfCode.includes('Payment Summary'), 'Includes Payment Summary section');
+      assert.ok(pdfCode.includes('GST Summary'), 'Includes GST Summary section');
+      assert.ok(pdfCode.includes('Top Selling Products'), 'Includes Top Selling Products section');
+      assert.ok(fmtCode.includes('Daily Sales Summary'), 'Resolves Daily Sales Summary title dynamically');
+      assert.ok(fmtCode.includes('Weekly Sales Summary'), 'Resolves Weekly Sales Summary title dynamically');
+      assert.ok(fmtCode.includes('Monthly Sales Summary'), 'Resolves Monthly Sales Summary title dynamically');
+      assert.ok(fmtCode.includes('Yearly Sales Summary'), 'Resolves Yearly Sales Summary title dynamically');
+      assert.ok(fmtCode.includes('Custom Period Sales Summary'), 'Resolves Custom Period Sales Summary title dynamically');
     });
 
-    it('31.5 ReportPdfModal provides direct 1-click jsPDF binary download button', () => {
+    it('31.5 ReportPdfModal provides direct 1-click jsPDF download via shared downloadReportPdf engine', () => {
       const modalCode = fs.readFileSync(path.join(__dirname, '../src/components/reports/ReportPdfModal.jsx'), 'utf8');
-      assert.ok(modalCode.includes('handleDirectPdfDownload'), 'Implements direct binary PDF download handler');
-      assert.ok(modalCode.includes('new jsPDF'), 'Instantiates jsPDF engine');
-      assert.ok(modalCode.includes('doc.save(documentTitle)'), 'Saves direct PDF file to device');
+      assert.ok(modalCode.includes('handleDirectDownload'), 'Implements direct binary PDF download handler');
+      assert.ok(modalCode.includes('downloadReportPdf'), 'Calls unified jsPDF export engine');
       assert.ok(modalCode.includes('Download PDF File'), 'Renders prominent Download PDF File button');
     });
   });

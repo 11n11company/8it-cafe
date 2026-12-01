@@ -89,7 +89,7 @@ function createReportsRouter() {
           endDate,
           brandId
         });
-        return res.status(200).json({ success: true, data: result.weeks, period: result.period, meta: { timestamp, requestId, ...result.meta } });
+        return res.status(200).json({ success: true, data: result.weeks, summary: result.summary, period: result.period, meta: { timestamp, requestId, ...result.meta } });
       } catch (err) {
         handleRouteError(err, req, res, next);
       }
@@ -111,7 +111,7 @@ function createReportsRouter() {
           endDate,
           brandId
         });
-        return res.status(200).json({ success: true, data: result.months, period: result.period, meta: { timestamp, requestId, ...result.meta } });
+        return res.status(200).json({ success: true, data: result.months, summary: result.summary, period: result.period, meta: { timestamp, requestId, ...result.meta } });
       } catch (err) {
         handleRouteError(err, req, res, next);
       }
@@ -126,12 +126,15 @@ function createReportsRouter() {
       const timestamp = new Date().toISOString();
       const requestId = req.id || null;
       try {
-        const { financialYear, brandId } = req.query;
+        const { financialYear, year, preset, startDate, endDate, brandId } = req.query;
         const result = await reportsService.getFinancialYearSalesReport(req.tenant.companyId, {
-          financialYear,
+          financialYear: financialYear || year,
+          preset,
+          startDate,
+          endDate,
           brandId
         });
-        return res.status(200).json({ success: true, data: result.months, period: result.period, meta: { timestamp, requestId, ...result.meta } });
+        return res.status(200).json({ success: true, data: result.months, summary: result.summary, period: result.period, meta: { timestamp, requestId, ...result.meta } });
       } catch (err) {
         handleRouteError(err, req, res, next);
       }
@@ -177,7 +180,7 @@ function createReportsRouter() {
           startDate,
           endDate
         });
-        return res.status(200).json({ success: true, data: result.brands, totalCompanySales: result.totalCompanySales, period: result.period, meta: { timestamp, requestId, ...result.meta } });
+        return res.status(200).json({ success: true, data: result.brands, totalCompanySales: result.totalCompanySales, summary: result.summary, period: result.period, meta: { timestamp, requestId, ...result.meta } });
       } catch (err) {
         handleRouteError(err, req, res, next);
       }
@@ -201,7 +204,7 @@ function createReportsRouter() {
           page,
           limit
         });
-        return res.status(200).json({ success: true, data: result.products, pagination: result.pagination, period: result.period, meta: { timestamp, requestId, ...result.meta } });
+        return res.status(200).json({ success: true, data: result.products, summary: result.summary, pagination: result.pagination, period: result.period, meta: { timestamp, requestId, ...result.meta } });
       } catch (err) {
         handleRouteError(err, req, res, next);
       }
