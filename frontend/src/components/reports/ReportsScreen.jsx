@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Download, FileText, RefreshCw, ExternalLink } from 'lucide-react';
+import { Download, FileText, RefreshCw } from 'lucide-react';
 import { Alert } from '../common/Alert';
 import { api } from '../../services/api';
 import { ReportPdfModal } from './ReportPdfModal';
@@ -357,15 +357,6 @@ export function ReportsScreen({ brandId: initialBrandId = '', onBrandChange = nu
               </select>
             )}
           </div>
-
-          <a
-            href="/dashboard"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="rpt-btn-secondary"
-          >
-            <ExternalLink size={14} /> Dashboard Hub
-          </a>
         </div>
       </div>
 
