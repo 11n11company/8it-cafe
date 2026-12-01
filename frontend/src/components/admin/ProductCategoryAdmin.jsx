@@ -3,6 +3,7 @@ import { Button } from '../common/Button';
 import { Modal } from '../common/Modal';
 import { Badge } from '../common/Badge';
 import { Alert } from '../common/Alert';
+import { TableScrollContainer } from '../common/PagePrimitives';
 import { api } from '../../services/api';
 import { ProductImageUpload } from './ProductImageUpload';
 
@@ -410,80 +411,82 @@ export function ProductCategoryAdmin({ initialTab = 'products' } = {}) {
 
           {/* Products Desktop Table */}
           <div className="admin-table-card desktop-table-view">
-            <table className="admin-table">
-              <thead>
-                <tr>
-                  <th>Product</th>
-                  <th>ITEM CODE</th>
-                  <th>Brand</th>
-                  <th>Category</th>
-                  <th className="text-right">Selling Price</th>
-                  <th>HSN / Tax</th>
-                  <th>Kitchen Item</th>
-                  <th>Status</th>
-                  <th style={{ textAlign: 'right' }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {loading ? (
-                  <tr><td colSpan="9" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>Loading products...</td></tr>
-                ) : products.length === 0 ? (
-                  <tr><td colSpan="9" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>No products found.</td></tr>
-                ) : (
-                  products.map((p) => (
-                    <tr key={p.id}>
-                      <td className="font-bold">{p.name}</td>
-                      <td className="mono text-xs font-bold">{p.item_code || p.sku}</td>
-                      <td><span className="product-brand-tag">{p.brand_name}</span></td>
-                      <td className="text-sm">{p.category_name || '—'}</td>
-                      <td className="text-right mono font-bold" style={{ color: 'var(--color-success)' }}>
-                        ₹{Number(p.selling_price).toFixed(2)}
-                      </td>
-                      <td className="text-xs text-secondary mono">
-                        {p.hsn_code} ({p.tax_rate_percentage || '5'}% GST)
-                      </td>
-                      <td>
-                        {p.is_kitchen_item ? (
-                          <span className="ui-badge ui-badge--warning">Kitchen</span>
-                        ) : (
-                          <span className="ui-badge ui-badge--ghost">Retail</span>
-                        )}
-                      </td>
-                      <td>
-                        <Badge status={(p.isActive !== undefined ? p.isActive : p.is_active) ? 'ACTIVE' : 'INACTIVE'} />
-                      </td>
-                      <td style={{ textAlign: 'right' }}>
-                        <div style={{ display: 'inline-flex', gap: '6px' }}>
-                          <Button variant="outline" size="sm" onClick={() => handleOpenEditProduct(p)}>
-                            Edit
-                          </Button>
-                          <Button
-                            variant={(p.isActive !== undefined ? p.isActive : p.is_active) ? 'danger' : 'success'}
-                            size="sm"
-                            onClick={() => handleToggleProductStatus(p)}
-                          >
-                            {(p.isActive !== undefined ? p.isActive : p.is_active) ? 'Deactivate' : 'Activate'}
-                          </Button>
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            onClick={() => handleDeleteProduct(p)}
-                            style={{
-                              background: '#FEE2E2',
-                              color: '#DC2626',
-                              border: '1px solid #FECACA'
-                            }}
-                            title={`Delete product ${p.name}`}
-                          >
-                            Delete
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+            <TableScrollContainer>
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th>ITEM CODE</th>
+                    <th>Brand</th>
+                    <th>Category</th>
+                    <th className="text-right">Selling Price</th>
+                    <th>HSN / Tax</th>
+                    <th>Kitchen Item</th>
+                    <th>Status</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {loading ? (
+                    <tr><td colSpan="9" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>Loading products...</td></tr>
+                  ) : products.length === 0 ? (
+                    <tr><td colSpan="9" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>No products found.</td></tr>
+                  ) : (
+                    products.map((p) => (
+                      <tr key={p.id}>
+                        <td className="font-bold">{p.name}</td>
+                        <td className="mono text-xs font-bold">{p.item_code || p.sku}</td>
+                        <td><span className="product-brand-tag">{p.brand_name}</span></td>
+                        <td className="text-sm">{p.category_name || '—'}</td>
+                        <td className="text-right mono font-bold" style={{ color: 'var(--color-success)' }}>
+                          ₹{Number(p.selling_price).toFixed(2)}
+                        </td>
+                        <td className="text-xs text-secondary mono">
+                          {p.hsn_code} ({p.tax_rate_percentage || '5'}% GST)
+                        </td>
+                        <td>
+                          {p.is_kitchen_item ? (
+                            <span className="ui-badge ui-badge--warning">Kitchen</span>
+                          ) : (
+                            <span className="ui-badge ui-badge--ghost">Retail</span>
+                          )}
+                        </td>
+                        <td>
+                          <Badge status={(p.isActive !== undefined ? p.isActive : p.is_active) ? 'ACTIVE' : 'INACTIVE'} />
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <div style={{ display: 'inline-flex', gap: '6px' }}>
+                            <Button variant="outline" size="sm" onClick={() => handleOpenEditProduct(p)}>
+                              Edit
+                            </Button>
+                            <Button
+                              variant={(p.isActive !== undefined ? p.isActive : p.is_active) ? 'danger' : 'success'}
+                              size="sm"
+                              onClick={() => handleToggleProductStatus(p)}
+                            >
+                              {(p.isActive !== undefined ? p.isActive : p.is_active) ? 'Deactivate' : 'Activate'}
+                            </Button>
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              onClick={() => handleDeleteProduct(p)}
+                              style={{
+                                background: '#FEE2E2',
+                                color: '#DC2626',
+                                border: '1px solid #FECACA'
+                              }}
+                              title={`Delete product ${p.name}`}
+                            >
+                              Delete
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </TableScrollContainer>
           </div>
 
           {/* Products Mobile Card View */}
@@ -575,66 +578,68 @@ export function ProductCategoryAdmin({ initialTab = 'products' } = {}) {
 
           {/* Categories Desktop Table */}
           <div className="admin-table-card desktop-table-view">
-            <table className="admin-table">
-              <thead>
-                <tr>
-                  <th>Category Name</th>
-                  <th>Brand</th>
-                  <th>Description</th>
-                  <th>Display Order</th>
-                  <th>Status</th>
-                  <th style={{ textAlign: 'right' }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {categories.map((c) => (
-                  <tr key={c.id}>
-                    <td className="font-bold">{c.name}</td>
-                    <td>
-                      {(() => {
-                        const bName = c.brand_name || c.brandName || brands.find(b => b.id === (c.brand_id || c.brandId))?.name || '—';
-                        const bClass = String(bName).toLowerCase().includes('seri') ? 'brand-seris' : 'brand-8it';
-                        return (
-                          <span className={`product-brand-tag ${bClass}`}>
-                            {bName}
-                          </span>
-                        );
-                      })()}
-                    </td>
-                    <td className="text-secondary text-sm">{c.description || '—'}</td>
-                    <td>{c.displayOrder !== undefined ? c.displayOrder : c.display_order}</td>
-                    <td><Badge status={(c.isActive !== undefined ? c.isActive : c.is_active) ? 'ACTIVE' : 'INACTIVE'} /></td>
-                    <td style={{ textAlign: 'right' }}>
-                      <div style={{ display: 'inline-flex', gap: '6px' }}>
-                        <Button variant="outline" size="sm" onClick={() => handleOpenEditCategory(c)}>
-                          Edit
-                        </Button>
-                        <Button
-                          variant={(c.isActive !== undefined ? c.isActive : c.is_active) ? 'danger' : 'success'}
-                          size="sm"
-                          onClick={() => handleToggleCategoryStatus(c)}
-                        >
-                          {(c.isActive !== undefined ? c.isActive : c.is_active) ? 'Deactivate' : 'Activate'}
-                        </Button>
-                        <Button
-                          variant="danger"
-                          size="sm"
-                          onClick={() => handleDeleteCategory(c)}
-                          style={{
-                            background: '#FEE2E2',
-                            color: '#DC2626',
-                            border: '1px solid #FECACA'
-                          }}
-                          title={`Delete category ${c.name}`}
-                        >
-                          Delete
-                        </Button>
-                      </div>
-                    </td>
+            <TableScrollContainer>
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Category Name</th>
+                    <th>Brand</th>
+                    <th>Description</th>
+                    <th>Display Order</th>
+                    <th>Status</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {categories.map((c) => (
+                    <tr key={c.id}>
+                      <td className="font-bold">{c.name}</td>
+                      <td>
+                        {(() => {
+                          const bName = c.brand_name || c.brandName || brands.find(b => b.id === (c.brand_id || c.brandId))?.name || '—';
+                          const bClass = String(bName).toLowerCase().includes('seri') ? 'brand-seris' : 'brand-8it';
+                          return (
+                            <span className={`product-brand-tag ${bClass}`}>
+                              {bName}
+                            </span>
+                          );
+                        })()}
+                      </td>
+                      <td className="text-secondary text-sm">{c.description || '—'}</td>
+                      <td>{c.displayOrder !== undefined ? c.displayOrder : c.display_order}</td>
+                      <td><Badge status={(c.isActive !== undefined ? c.isActive : c.is_active) ? 'ACTIVE' : 'INACTIVE'} /></td>
+                      <td style={{ textAlign: 'right' }}>
+                        <div style={{ display: 'inline-flex', gap: '6px' }}>
+                          <Button variant="outline" size="sm" onClick={() => handleOpenEditCategory(c)}>
+                            Edit
+                          </Button>
+                          <Button
+                            variant={(c.isActive !== undefined ? c.isActive : c.is_active) ? 'danger' : 'success'}
+                            size="sm"
+                            onClick={() => handleToggleCategoryStatus(c)}
+                          >
+                            {(c.isActive !== undefined ? c.isActive : c.is_active) ? 'Deactivate' : 'Activate'}
+                          </Button>
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            onClick={() => handleDeleteCategory(c)}
+                            style={{
+                              background: '#FEE2E2',
+                              color: '#DC2626',
+                              border: '1px solid #FECACA'
+                            }}
+                            title={`Delete category ${c.name}`}
+                          >
+                            Delete
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableScrollContainer>
           </div>
 
           {/* Categories Mobile Card View */}
@@ -954,7 +959,7 @@ export function ProductCategoryAdmin({ initialTab = 'products' } = {}) {
                 style={{ width: '18px', height: '18px', cursor: 'pointer' }}
               />
               <label htmlFor="kitchenCheck" style={{ fontSize: '0.88rem', color: 'var(--text-primary)', cursor: 'pointer' }}>
-                🍳 Kitchen Item (Generates KOT for preparation)
+                Kitchen Item (Generates KOT for preparation)
               </label>
             </div>
           </div>

@@ -535,7 +535,7 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
             </div>
           ) : catalogError ? (
             <div style={{ textAlign: 'center', padding: '40px', color: 'var(--danger)' }}>
-              ⚠️ {catalogError}
+              {catalogError}
             </div>
           ) : displayedProducts.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--text-muted)' }}>
@@ -631,7 +631,7 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span>{printNotification.type === 'error' ? '⚠️' : '✓'}</span>
+              <span>{printNotification.type === 'error' ? '!' : '✓'}</span>
               <span>{printNotification.message}</span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

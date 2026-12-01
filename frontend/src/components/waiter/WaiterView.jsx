@@ -172,7 +172,6 @@ export function WaiterView() {
           </button>
 
           <div className="user-pill">
-            <span className="user-icon">👤</span>
             <span className="user-name">{user?.fullName || user?.username || 'Waiter'}</span>
             <span className="role-badge">WAITER</span>
           </div>
@@ -219,7 +218,6 @@ export function WaiterView() {
           >
             <div className="modal-header">
               <div className="modal-title-wrap">
-                <span className="modal-title-icon">🍽️</span>
                 <h3>Seat Guests — Table {tableToSeat.tableNumber}</h3>
               </div>
               <button
@@ -235,7 +233,7 @@ export function WaiterView() {
               <div className="modal-body">
                 {seatingError && (
                   <div className="modal-alert error">
-                    ⚠️ {seatingError}
+                    {seatingError}
                   </div>
                 )}
 

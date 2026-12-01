@@ -54,7 +54,6 @@ export default function PwaNotificationBanner() {
         }}
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-          <span style={{ fontSize: '1.1rem' }}>⚡</span>
           <span>A new version of 8it Cafe is ready.</span>
         </span>
         <button

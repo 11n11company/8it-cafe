@@ -532,7 +532,7 @@ export function CashierTableView({ company, onOpenPos = null }) {
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span>{printNotification.type === 'error' ? '⚠️' : '✓'}</span>
+              <span>{printNotification.type === 'error' ? '!' : '✓'}</span>
               <span>{printNotification.message}</span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

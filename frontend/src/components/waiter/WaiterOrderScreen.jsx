@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { api, generateUUID } from '../../services/api';
-import { ArrowLeft, CircleCheck, Minus, Plus, StickyNote, Trash2 } from 'lucide-react';
+import { ArrowLeft, CircleCheck, Minus, Plus, StickyNote, Trash2, UtensilsCrossed } from 'lucide-react';
 import { ProductThumb } from '../common/ProductThumb';
 
 export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
@@ -587,7 +587,7 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
               className={`kitchen-filter-toggle ${kitchenOnly ? 'active' : ''}`}
               onClick={() => setKitchenOnly(!kitchenOnly)}
             >
-              <span>🍳</span>
+              <UtensilsCrossed className="ui-icon" aria-hidden="true" />
               <span>Kitchen Items Only</span>
             </button>
           </div>

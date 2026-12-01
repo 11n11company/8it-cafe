@@ -3,6 +3,7 @@ import { Button } from '../common/Button';
 import { Modal } from '../common/Modal';
 import { Badge } from '../common/Badge';
 import { Alert } from '../common/Alert';
+import { TableScrollContainer } from '../common/PagePrimitives';
 import { api } from '../../services/api';
 
 export function InventoryAdmin({ initialSubTab = 'overview' } = {}) {
@@ -219,7 +220,7 @@ export function InventoryAdmin({ initialSubTab = 'overview' } = {}) {
       {error && <Alert type="error" message={error} />}
 
       {/* Sub Tabs */}
-      <div className="ui-tabs" role="tablist" style={{ marginBottom: 0 }}>
+      <div className="ui-tabs" role="tablist" style={{ marginBottom: 0, overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
         {[
           { id: 'overview', label: 'Stock Overview' },
           { id: 'items', label: 'Raw Materials' },
@@ -235,6 +236,7 @@ export function InventoryAdmin({ initialSubTab = 'overview' } = {}) {
             aria-selected={subTab === tab.id}
             className={`ui-tab ${subTab === tab.id ? 'active' : ''}`}
             onClick={() => setSubTab(tab.id)}
+            style={{ whiteSpace: 'nowrap' }}
           >
             {tab.label}
           </button>
@@ -306,44 +308,46 @@ export function InventoryAdmin({ initialSubTab = 'overview' } = {}) {
           </div>
 
           <div className="admin-table-card">
-            <table className="admin-table">
-              <thead>
-                <tr>
-                  <th>Item Name</th>
-                  <th>SKU</th>
-                  <th>Location</th>
-                  <th className="text-right">On Hand</th>
-                  <th className="text-right">Reserved</th>
-                  <th className="text-right">Available</th>
-                  <th className="text-right">Avg Cost</th>
-                  <th className="text-right">Valuation</th>
-                </tr>
-              </thead>
-              <tbody>
-                {loading ? (
-                  <tr><td colSpan="8" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>Loading stock balances...</td></tr>
-                ) : (overview?.balances || []).length === 0 ? (
-                  <tr><td colSpan="8" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>No stock balances recorded.</td></tr>
-                ) : (
-                  overview.balances.map((b, idx) => (
-                    <tr key={idx}>
-                      <td className="font-bold">{b.item_name}</td>
-                      <td className="mono text-xs">{b.sku}</td>
-                      <td>{b.location_name || 'Main Kitchen'}</td>
-                      <td className="text-right mono font-bold">{b.quantity_on_hand}</td>
-                      <td className="text-right mono text-muted">{b.reserved_quantity || 0}</td>
-                      <td className="text-right mono font-bold" style={{ color: Number(b.quantity_on_hand) <= 0 ? 'var(--color-danger)' : 'var(--color-success)' }}>
-                        {Number(b.quantity_on_hand) - Number(b.reserved_quantity || 0)}
-                      </td>
-                      <td className="text-right mono">₹{Number(b.average_cost).toFixed(2)}</td>
-                      <td className="text-right mono font-bold" style={{ color: 'var(--color-success)' }}>
-                        ₹{(Number(b.quantity_on_hand) * Number(b.average_cost)).toFixed(2)}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+            <TableScrollContainer>
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Item Name</th>
+                    <th>SKU</th>
+                    <th>Location</th>
+                    <th className="text-right">On Hand</th>
+                    <th className="text-right">Reserved</th>
+                    <th className="text-right">Available</th>
+                    <th className="text-right">Avg Cost</th>
+                    <th className="text-right">Valuation</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {loading ? (
+                    <tr><td colSpan="8" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>Loading stock balances...</td></tr>
+                  ) : (overview?.balances || []).length === 0 ? (
+                    <tr><td colSpan="8" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>No stock balances recorded.</td></tr>
+                  ) : (
+                    overview.balances.map((b, idx) => (
+                      <tr key={idx}>
+                        <td className="font-bold">{b.item_name}</td>
+                        <td className="mono text-xs">{b.sku}</td>
+                        <td>{b.location_name || 'Main Kitchen'}</td>
+                        <td className="text-right mono font-bold">{b.quantity_on_hand}</td>
+                        <td className="text-right mono text-muted">{b.reserved_quantity || 0}</td>
+                        <td className="text-right mono font-bold" style={{ color: Number(b.quantity_on_hand) <= 0 ? 'var(--color-danger)' : 'var(--color-success)' }}>
+                          {Number(b.quantity_on_hand) - Number(b.reserved_quantity || 0)}
+                        </td>
+                        <td className="text-right mono">₹{Number(b.average_cost).toFixed(2)}</td>
+                        <td className="text-right mono font-bold" style={{ color: 'var(--color-success)' }}>
+                          ₹{(Number(b.quantity_on_hand) * Number(b.average_cost)).toFixed(2)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </TableScrollContainer>
           </div>
         </div>
       )}
@@ -374,32 +378,34 @@ export function InventoryAdmin({ initialSubTab = 'overview' } = {}) {
           </div>
 
           <div className="admin-table-card">
-            <table className="admin-table">
-              <thead>
-                <tr>
-                  <th>Item Name</th>
-                  <th>SKU</th>
-                  <th>Type</th>
-                  <th>UOM</th>
-                  <th className="text-right">Cost Price</th>
-                  <th className="text-right">Min Level</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((it) => (
-                  <tr key={it.id}>
-                    <td className="font-bold">{it.name}</td>
-                    <td className="mono text-xs">{it.sku}</td>
-                    <td><span className="product-brand-tag">{it.item_type}</span></td>
-                    <td>{it.uom_code || it.uom_name || 'units'}</td>
-                    <td className="text-right mono">₹{Number(it.cost_price || 0).toFixed(2)}</td>
-                    <td className="text-right mono">{it.minimum_stock_level}</td>
-                    <td><Badge status={it.is_active ? 'ACTIVE' : 'INACTIVE'} /></td>
+            <TableScrollContainer>
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Item Name</th>
+                    <th>SKU</th>
+                    <th>Type</th>
+                    <th>UOM</th>
+                    <th className="text-right">Cost Price</th>
+                    <th className="text-right">Min Level</th>
+                    <th>Status</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {items.map((it) => (
+                    <tr key={it.id}>
+                      <td className="font-bold">{it.name}</td>
+                      <td className="mono text-xs">{it.sku}</td>
+                      <td><span className="product-brand-tag">{it.item_type}</span></td>
+                      <td>{it.uom_code || it.uom_name || 'units'}</td>
+                      <td className="text-right mono">₹{Number(it.cost_price || 0).toFixed(2)}</td>
+                      <td className="text-right mono">{it.minimum_stock_level}</td>
+                      <td><Badge status={it.is_active ? 'ACTIVE' : 'INACTIVE'} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableScrollContainer>
           </div>
         </div>
       )}
@@ -461,28 +467,30 @@ export function InventoryAdmin({ initialSubTab = 'overview' } = {}) {
           </div>
 
           <div className="admin-table-card">
-            <table className="admin-table">
-              <thead>
-                <tr>
-                  <th>Finished Product</th>
-                  <th>Yield Qty</th>
-                  <th>Ingredients Count</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recipes.length === 0 ? (
-                  <tr><td colSpan="4" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>No recipes configured.</td></tr>
-                ) : recipes.map((r, idx) => (
-                  <tr key={idx}>
-                    <td className="font-bold">{r.product_name || r.name}</td>
-                    <td className="mono">{r.yield_quantity}</td>
-                    <td>{r.items?.length || r.ingredient_count || 1} ingredients</td>
-                    <td><Badge status="ACTIVE" /></td>
+            <TableScrollContainer>
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Finished Product</th>
+                    <th>Yield Qty</th>
+                    <th>Ingredients Count</th>
+                    <th>Status</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {recipes.length === 0 ? (
+                    <tr><td colSpan="4" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>No recipes configured.</td></tr>
+                  ) : recipes.map((r, idx) => (
+                    <tr key={idx}>
+                      <td className="font-bold">{r.product_name || r.name}</td>
+                      <td className="mono">{r.yield_quantity}</td>
+                      <td>{r.items?.length || r.ingredient_count || 1} ingredients</td>
+                      <td><Badge status="ACTIVE" /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableScrollContainer>
           </div>
         </div>
       )}
@@ -510,26 +518,28 @@ export function InventoryAdmin({ initialSubTab = 'overview' } = {}) {
           </div>
 
           <div className="admin-table-card">
-            <table className="admin-table">
-              <thead>
-                <tr>
-                  <th>POS Product</th>
-                  <th>Inventory Item</th>
-                  <th>Conversion Ratio</th>
-                </tr>
-              </thead>
-              <tbody>
-                {mappings.length === 0 ? (
-                  <tr><td colSpan="3" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>No retail product mappings.</td></tr>
-                ) : mappings.map((m, idx) => (
-                  <tr key={idx}>
-                    <td className="font-bold">{m.product_name}</td>
-                    <td>{m.inventory_item_name}</td>
-                    <td className="mono">{m.conversion_ratio} : 1</td>
+            <TableScrollContainer>
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>POS Product</th>
+                    <th>Inventory Item</th>
+                    <th>Conversion Ratio</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {mappings.length === 0 ? (
+                    <tr><td colSpan="3" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>No retail product mappings.</td></tr>
+                  ) : mappings.map((m, idx) => (
+                    <tr key={idx}>
+                      <td className="font-bold">{m.product_name}</td>
+                      <td>{m.inventory_item_name}</td>
+                      <td className="mono">{m.conversion_ratio} : 1</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableScrollContainer>
           </div>
         </div>
       )}

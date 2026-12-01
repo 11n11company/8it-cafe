@@ -235,7 +235,7 @@ export function EditInvoiceModal({ isOpen, onClose, invoice, onInvoiceSaved }) {
               lineHeight: 1.45
             }}
           >
-            <strong>📝 Pending Draft Invoice</strong>
+            <strong>Pending Draft Invoice</strong>
             <p style={{ marginTop: '4px', marginBottom: 0 }}>
               This invoice has not been settled. You may adjust item quantities, customer details, or order references.
               Grand totals and GST will be recalculated automatically using authoritative server tax rules.
@@ -253,7 +253,7 @@ export function EditInvoiceModal({ isOpen, onClose, invoice, onInvoiceSaved }) {
               fontSize: '0.85rem'
             }}
           >
-            ⚠️ This invoice is currently <strong>Deleted</strong>. Restore it before making edits.
+            This invoice is currently <strong>Deleted</strong>. Restore it before making edits.
           </div>
         )}
 
@@ -267,7 +267,7 @@ export function EditInvoiceModal({ isOpen, onClose, invoice, onInvoiceSaved }) {
               fontSize: '0.85rem'
             }}
           >
-            🔒 This invoice is <strong>{fullInvoice?.payment_status}</strong> and cannot be modified.
+            This invoice is <strong>{fullInvoice?.payment_status}</strong> and cannot be modified.
           </div>
         )}
 
@@ -275,7 +275,7 @@ export function EditInvoiceModal({ isOpen, onClose, invoice, onInvoiceSaved }) {
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(4, 1fr)',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
             gap: '12px',
             background: 'var(--color-surface-muted, #f9fafb)',
             padding: '12px 14px',
@@ -314,7 +314,7 @@ export function EditInvoiceModal({ isOpen, onClose, invoice, onInvoiceSaved }) {
         </div>
 
         {/* Basic Editable Fields Grid */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px' }}>
           <div>
             <label className="text-xs font-bold" style={{ display: 'block', marginBottom: '6px' }}>
               Customer Name
@@ -420,11 +420,13 @@ export function EditInvoiceModal({ isOpen, onClose, invoice, onInvoiceSaved }) {
             style={{
               maxHeight: '220px',
               overflowY: 'auto',
+              overflowX: 'auto',
+              WebkitOverflowScrolling: 'touch',
               border: '1px solid var(--color-border, #e5e7eb)',
               borderRadius: '8px'
             }}
           >
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem', textAlign: 'left' }}>
+            <table style={{ width: 'max-content', minWidth: '100%', borderCollapse: 'collapse', fontSize: '0.82rem', textAlign: 'left' }}>
               <thead>
                 <tr style={{ background: 'var(--color-surface-muted, #f9fafb)', borderBottom: '1px solid var(--color-border)' }}>
                   <th style={{ padding: '8px 12px' }}>ITEM</th>
@@ -499,7 +501,7 @@ export function EditInvoiceModal({ isOpen, onClose, invoice, onInvoiceSaved }) {
             }}
           >
             <div style={{ fontWeight: 700, color: '#B45309', marginBottom: '6px' }}>
-              ⚠️ Confirm Financial Changes
+              Confirm Financial Changes
             </div>
             <p style={{ margin: 0, color: '#92400E', lineHeight: 1.4 }}>
               You are updating the items on this draft invoice. The subtotal, GST amounts, and grand total will be recalculated

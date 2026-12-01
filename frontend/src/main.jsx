@@ -26,7 +26,7 @@ class ErrorBoundary extends React.Component {
       return (
         <div style={{ padding: '32px', fontFamily: 'system-ui, sans-serif', background: 'var(--color-bg)', minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'var(--color-heading)' }}>
           <div style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border-strong)', borderRadius: '12px', padding: '24px', maxWidth: '520px', width: '100%', boxShadow: '0 8px 24px rgba(23,77,56,0.1)' }}>
-            <h3 style={{ margin: '0 0 12px 0', color: 'var(--color-danger)', fontSize: '1.2rem' }}>⚠️ POS Application Error</h3>
+            <h3 style={{ margin: '0 0 12px 0', color: 'var(--color-danger)', fontSize: '1.2rem' }}>POS Application Error</h3>
             <p style={{ margin: '0 0 16px 0', color: 'var(--color-text)', fontSize: '0.9rem' }}>
               {this.state.error?.message || 'An unexpected error occurred while loading the terminal interface.'}
             </p>

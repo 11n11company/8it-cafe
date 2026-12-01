@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { ArrowLeft, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Printer, UtensilsCrossed, CreditCard, Smartphone } from 'lucide-react';
 import { Button } from '../common/Button';
 import { Badge } from '../common/Badge';
 import { Alert } from '../common/Alert';
 import { Modal } from '../common/Modal';
+import { TableScrollContainer } from '../common/PagePrimitives';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../services/api';
 
@@ -276,25 +277,20 @@ export function InvoiceHistoryModal({
         </div>
 
         {/* Search Bar */}
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-          <form onSubmit={handleSearchSubmit} style={{ display: 'flex', gap: '8px', flex: 1 }}>
+        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <form onSubmit={handleSearchSubmit} style={{ display: 'flex', gap: '8px', flex: 1, flexWrap: 'wrap', minWidth: 0 }}>
             <input
               type="text"
               className="form-control"
               placeholder="Search by invoice number (e.g. INV-2026-)..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              style={{ flex: 1, minHeight: '44px' }}
+              style={{ flex: '1 1 200px', minHeight: '44px' }}
             />
             <Button type="submit" variant="secondary" size="md" style={{ minHeight: '44px' }}>
               Search
             </Button>
           </form>
-
-          <Button variant="outline" size="md" onClick={fetchInvoices} style={{ minHeight: '44px' }}>
-            <RefreshCw className="ui-icon" aria-hidden="true" />
-            Refresh
-          </Button>
         </div>
 
         {/* Selected Invoice Details Drawer */}
@@ -310,7 +306,7 @@ export function InvoiceHistoryModal({
               gap: '12px'
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
               <div>
                 <h4 style={{ fontSize: '1.1rem', margin: 0, color: 'var(--text-primary)', fontFamily: 'var(--font-mono)' }}>
                   Invoice: {selectedInvoice.invoice_number}
@@ -335,7 +331,7 @@ export function InvoiceHistoryModal({
                       }}
                       title="Change payment mode from Cash to UPI or Card"
                     >
-                      ✏️ Change Mode
+                      Change Mode
                     </button>
                   )} | Date:{' '}
                   {new Date(selectedInvoice.created_at).toLocaleString('en-IN')}
@@ -353,7 +349,7 @@ export function InvoiceHistoryModal({
                   size="sm"
                   onClick={() => setSelectedInvoice(null)}
                 >
-                  ✕ Close Details
+                  Close Details
                 </Button>
               </div>
             </div>
@@ -366,7 +362,7 @@ export function InvoiceHistoryModal({
                   <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: 'var(--text-primary)' }}>
                     <span>
                       {it.quantity}x {it.product_name_snapshot || it.name} ({it.brand_name_snapshot || ''})
-                      {it.is_kitchen_item_snapshot ? ' • 🍳 Kitchen' : ''}
+                      {it.is_kitchen_item_snapshot ? ' • Kitchen' : ''}
                     </span>
                     <span className="mono">₹{Number(it.line_total || 0).toFixed(2)}</span>
                   </div>
@@ -399,7 +395,7 @@ export function InvoiceHistoryModal({
                     cursor: 'pointer'
                   }}
                 >
-                  📝 Resume Draft in Cart
+                  Resume Draft in Cart
                 </button>
               )}
 
@@ -411,7 +407,7 @@ export function InvoiceHistoryModal({
                     onClick={() => onSelectInvoiceForReceipt(selectedInvoice)}
                     style={{ minHeight: '44px', gap: '6px' }}
                   >
-                    <span>🖨️</span>
+                    <Printer className="ui-icon" aria-hidden="true" />
                     <span>Reprint Receipt</span>
                   </Button>
 
@@ -433,7 +429,7 @@ export function InvoiceHistoryModal({
                       gap: '6px'
                     }}
                   >
-                    <span>🍳</span>
+                    <UtensilsCrossed className="ui-icon" aria-hidden="true" />
                     <span>Print KOT</span>
                   </button>
 
@@ -457,7 +453,7 @@ export function InvoiceHistoryModal({
                       }}
                       title="Change payment mode from Cash to UPI or Card"
                     >
-                      <span>💳</span>
+                      <CreditCard className="ui-icon" aria-hidden="true" />
                       <span>Change Payment Mode</span>
                     </button>
                   )}
@@ -498,122 +494,124 @@ export function InvoiceHistoryModal({
 
         {/* Invoices List Table */}
         <div className="admin-table-card invoice-history-table">
-          <table className="admin-table">
-            <thead>
-              <tr>
-                <th>Invoice #</th>
-                <th>Cashier</th>
-                <th>Method</th>
-                <th>Date / Time</th>
-                <th>Status</th>
-                <th className="text-right">Total</th>
-                <th style={{ width: '130px', textAlign: 'center' }}>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
+          <TableScrollContainer>
+            <table className="admin-table">
+              <thead>
                 <tr>
-                  <td colSpan="7" style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
-                    Loading invoices...
-                  </td>
+                  <th>Invoice #</th>
+                  <th>Cashier</th>
+                  <th>Method</th>
+                  <th>Date / Time</th>
+                  <th>Status</th>
+                  <th className="text-right">Total</th>
+                  <th style={{ width: '130px', textAlign: 'center' }}>Action</th>
                 </tr>
-              ) : invoices.length === 0 ? (
-                <tr>
-                  <td colSpan="7" style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
-                    No invoices found.
-                  </td>
-                </tr>
-              ) : (
-                invoices.filter((inv) => !inv.is_deleted).map((inv) => (
-                  <tr key={inv.id} style={{ cursor: 'pointer' }} onClick={() => handleSelectInvoice(inv)}>
-                    <td className="mono font-bold" style={{ color: 'var(--primary)' }}>{inv.invoice_number}</td>
-                    <td>{inv.cashier_name_snapshot || inv.created_by_name || 'Staff'}</td>
-                    <td>
-                      <span className="text-sm font-semibold" style={{ color: inv.payment_status === 'PAID' ? 'var(--primary)' : 'var(--text-muted)' }}>
-                        {inv.payment_method || (inv.payment_status === 'PENDING' ? 'DRAFT' : 'N/A')}
-                      </span>
+              </thead>
+              <tbody>
+                {loading ? (
+                  <tr>
+                    <td colSpan="7" style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
+                      Loading invoices...
                     </td>
-                    <td className="text-sm text-secondary">
-                      {new Date(inv.created_at).toLocaleDateString('en-IN', {
-                        day: '2-digit',
-                        month: 'short'
-                      })}{' '}
-                      {new Date(inv.created_at).toLocaleTimeString('en-IN', {
-                        hour: '2-digit',
-                        minute: '2-digit'
-                      })}
+                  </tr>
+                ) : invoices.length === 0 ? (
+                  <tr>
+                    <td colSpan="7" style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
+                      No invoices found.
                     </td>
-                    <td>
-                      <Badge status={inv.is_deleted ? 'DELETED' : inv.payment_status} />
-                    </td>
-                    <td className="text-right mono font-bold">
-                      ₹{Number(inv.grand_total || 0).toFixed(2)}
-                    </td>
-                    <td style={{ textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
-                      {inv.payment_status === 'PENDING' && onResumeDraft ? (
-                        <button
-                          type="button"
-                          onClick={() => handleResume(inv)}
-                          style={{
-                            padding: '6px 10px',
-                            backgroundColor: 'var(--accent-amber)',
-                            color: 'var(--color-on-primary)',
-                            border: 'none',
-                            borderRadius: 'var(--radius-sm)',
-                            fontWeight: 700,
-                            fontSize: '0.75rem',
-                            cursor: 'pointer'
-                          }}
-                          title="Load this draft into active cart"
-                        >
-                          Resume Draft
-                        </button>
-                      ) : (
-                        <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center', justifyContent: 'center' }}>
+                  </tr>
+                ) : (
+                  invoices.filter((inv) => !inv.is_deleted).map((inv) => (
+                    <tr key={inv.id} style={{ cursor: 'pointer' }} onClick={() => handleSelectInvoice(inv)}>
+                      <td className="mono font-bold" style={{ color: 'var(--primary)' }}>{inv.invoice_number}</td>
+                      <td>{inv.cashier_name_snapshot || inv.created_by_name || 'Staff'}</td>
+                      <td>
+                        <span className="text-sm font-semibold" style={{ color: inv.payment_status === 'PAID' ? 'var(--primary)' : 'var(--text-muted)' }}>
+                          {inv.payment_method || (inv.payment_status === 'PENDING' ? 'DRAFT' : 'N/A')}
+                        </span>
+                      </td>
+                      <td className="text-sm text-secondary">
+                        {new Date(inv.created_at).toLocaleDateString('en-IN', {
+                          day: '2-digit',
+                          month: 'short'
+                        })}{' '}
+                        {new Date(inv.created_at).toLocaleTimeString('en-IN', {
+                          hour: '2-digit',
+                          minute: '2-digit'
+                        })}
+                      </td>
+                      <td>
+                        <Badge status={inv.is_deleted ? 'DELETED' : inv.payment_status} />
+                      </td>
+                      <td className="text-right mono font-bold">
+                        ₹{Number(inv.grand_total || 0).toFixed(2)}
+                      </td>
+                      <td style={{ textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
+                        {inv.payment_status === 'PENDING' && onResumeDraft ? (
                           <button
                             type="button"
-                            onClick={() => onSelectInvoiceForReceipt(inv)}
+                            onClick={() => handleResume(inv)}
                             style={{
                               padding: '6px 10px',
-                              backgroundColor: 'var(--bg-surface-elevated)',
-                              color: 'var(--text-primary)',
-                              border: '1px solid var(--border-default)',
+                              backgroundColor: 'var(--accent-amber)',
+                              color: 'var(--color-on-primary)',
+                              border: 'none',
                               borderRadius: 'var(--radius-sm)',
-                              fontWeight: 600,
+                              fontWeight: 700,
                               fontSize: '0.75rem',
                               cursor: 'pointer'
                             }}
-                            title="View thermal receipt"
+                            title="Load this draft into active cart"
                           >
-                            View Bill
+                            Resume Draft
                           </button>
-                          {isCashOnlyInvoice(inv) && (
+                        ) : (
+                          <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center', justifyContent: 'center' }}>
                             <button
                               type="button"
-                              onClick={() => handleOpenChangePaymentModal(inv)}
+                              onClick={() => onSelectInvoiceForReceipt(inv)}
                               style={{
                                 padding: '6px 10px',
-                                backgroundColor: '#ECFDF5',
-                                color: '#065F46',
-                                border: '1px solid #A7F3D0',
-                                borderRadius: 'var(--radius-sm, 6px)',
+                                backgroundColor: 'var(--bg-surface-elevated)',
+                                color: 'var(--text-primary)',
+                                border: '1px solid var(--border-default)',
+                                borderRadius: 'var(--radius-sm)',
                                 fontWeight: 600,
                                 fontSize: '0.75rem',
                                 cursor: 'pointer'
                               }}
-                              title="Change payment mode from Cash to UPI or Card"
+                              title="View thermal receipt"
                             >
-                              Change Mode
+                              View Bill
                             </button>
-                          )}
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                            {isCashOnlyInvoice(inv) && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenChangePaymentModal(inv)}
+                                style={{
+                                  padding: '6px 10px',
+                                  backgroundColor: '#ECFDF5',
+                                  color: '#065F46',
+                                  border: '1px solid #A7F3D0',
+                                  borderRadius: 'var(--radius-sm, 6px)',
+                                  fontWeight: 600,
+                                  fontSize: '0.75rem',
+                                  cursor: 'pointer'
+                                }}
+                                title="Change payment mode from Cash to UPI or Card"
+                              >
+                                Change Mode
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </TableScrollContainer>
         </div>
 
         {/* Change Payment Mode Modal (Only for Cash Invoices) */}
@@ -660,7 +658,7 @@ export function InvoiceHistoryModal({
                 <label className="form-label" style={{ fontWeight: 700, marginBottom: '8px', display: 'block' }}>
                   Select New Payment Mode *
                 </label>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px' }}>
                   <button
                     type="button"
                     onClick={() => setNewPaymentMethod('UPI')}
@@ -673,8 +671,9 @@ export function InvoiceHistoryModal({
                       textAlign: 'left'
                     }}
                   >
-                    <div style={{ fontWeight: 700, fontSize: '0.95rem', color: newPaymentMethod === 'UPI' ? 'var(--color-primary, #174D38)' : 'var(--text-primary)' }}>
-                      📱 UPI
+                    <div style={{ fontWeight: 700, fontSize: '0.95rem', color: newPaymentMethod === 'UPI' ? 'var(--color-primary, #174D38)' : 'var(--text-primary)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                      <Smartphone size={16} />
+                      <span>UPI</span>
                     </div>
                     <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
                       Google Pay, PhonePe, Paytm QR
@@ -693,8 +692,9 @@ export function InvoiceHistoryModal({
                       textAlign: 'left'
                     }}
                   >
-                    <div style={{ fontWeight: 700, fontSize: '0.95rem', color: newPaymentMethod === 'CARD' ? 'var(--color-primary, #174D38)' : 'var(--text-primary)' }}>
-                      💳 CARD
+                    <div style={{ fontWeight: 700, fontSize: '0.95rem', color: newPaymentMethod === 'CARD' ? 'var(--color-primary, #174D38)' : 'var(--text-primary)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                      <CreditCard size={16} />
+                      <span>CARD</span>
                     </div>
                     <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
                       External POS Card Machine

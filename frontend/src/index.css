@@ -4,27 +4,28 @@
    ========================================================================== */
 
 :root {
-  /* ---- Typography (8it Cafe design system) ---- */
+  /* ---- Typography (8it Cafe unified modern sans-serif design system) ---- */
   --font-body: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-ui: 'Manrope', 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --font-hero: 'Playfair Display', Georgia, 'Times New Roman', serif;
+  --font-hero: var(--font-ui);
   --font-sans: var(--font-body);
   --font-mono: var(--font-body); /* financial figures use Inter with tabular numerals */
 
-  --fs-xs: 0.75rem;    /* 12px */
-  --fs-sm: 0.8125rem;  /* 13px */
-  --fs-base: 0.875rem; /* 14px */
-  --fs-md: 0.9375rem;  /* 15px */
-  --fs-lg: 1.125rem;   /* 18px - section titles */
-  --fs-xl: 1.375rem;   /* 22px - page titles */
-  --fs-2xl: 1.75rem;   /* 28px - KPI values / total payable */
+  --fs-xs: 0.75rem;      /* 12px */
+  --fs-sm: 0.8125rem;    /* 13px - supporting text */
+  --fs-base: 0.875rem;   /* 14px - body text */
+  --fs-md: 0.9375rem;    /* 15px */
+  --fs-card: 1.0625rem;  /* 17px - card headings */
+  --fs-lg: 1.25rem;      /* 20px - section headings */
+  --fs-xl: 1.6875rem;    /* 27px - page titles */
+  --fs-2xl: 2rem;        /* 32px - KPI values */
 
   /* ---- Colour palette (single source of truth) ---- */
   --color-bg:#F3F5F4;
   --color-surface: #FFFFFF;
   --color-surface-muted:#F6F8F7;
   --color-surface-hover:#EEF2F0;
-  --color-border:#E6EAE8;
+  --color-border:#E5EAE7;
   --color-border-strong:#D5DCD8;
 
   --color-heading:#0F1A14;
@@ -36,12 +37,10 @@
   --color-primary-icon: #1E7A50;
   --color-icon: #3B4540;
 
-  /* Hero banner (admin dashboard only) */
-  --hero-gradient:
-    radial-gradient(120% 140% at 70% 10%, rgba(46, 140, 96, 0.45) 0%, rgba(46, 140, 96, 0) 55%),
-    linear-gradient(115deg, #04271C 0%, #08382A 40%, #0E4B35 70%, #062E21 100%);
-  --hero-glass: rgba(255, 255, 255, 0.10);
-  --hero-glass-border: rgba(255, 255, 255, 0.14);
+  /* Hero banner (clean solid brand dark green with subtle depth) */
+  --hero-gradient: linear-gradient(135deg, #0B3F2D 0%, #12503A 100%);
+  --hero-glass: rgba(255, 255, 255, 0.12);
+  --hero-glass-border: rgba(255, 255, 255, 0.18);
 
   /* Chart palette */
   --chart-bar-top: #1F7A50;
@@ -5744,11 +5743,8 @@ body.saas-drawer-open {
     display: none !important;
   }
 
-  .saas-fullscreen-btn {
-    display: none !important;
-  }
-
-  .saas-top-right .saas-pill-btn {
+  .saas-top-right .saas-pill-btn,
+  .saas-top-right .saas-fullscreen-btn {
     width: 38px !important;
     height: 38px !important;
     min-height: 38px !important;
@@ -5794,7 +5790,9 @@ body.saas-drawer-open {
   }
 
   .saas-hero__name {
-    font-size: clamp(1.35rem, 5vw, 1.85rem) !important;
+    font-size: clamp(1.25rem, 4.8vw, 1.55rem) !important;
+    font-style: normal !important;
+    font-weight: 700 !important;
     word-break: break-word !important;
     margin: 2px 0 4px !important;
   }
@@ -5806,15 +5804,16 @@ body.saas-drawer-open {
   }
 
   /* Dashboard KPI Card Grid */
+  .saas-kpi-grid,
   .saas-dashboard-grid {
-    grid-template-columns: repeat(2, 1fr) !important;
-    gap: 10px !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 12px !important;
   }
 
   /* Reports KPI Cards */
   .stat-card-row {
-    grid-template-columns: repeat(2, 1fr) !important;
-    gap: 10px !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 12px !important;
   }
 
   /* Admin Toolbars & Filters */
@@ -5835,7 +5834,8 @@ body.saas-drawer-open {
     width: 100% !important;
   }
 
-  .admin-toolbar button {
+  .admin-toolbar > .ui-btn,
+  .admin-toolbar > button {
     width: 100% !important;
   }
 
@@ -5860,6 +5860,9 @@ body.saas-drawer-open {
 
   .printer-url-input-row input {
     width: 100% !important;
+    flex: none !important;
+    height: 44px !important;
+    min-height: 44px !important;
   }
 
   .printer-url-input-row button {
@@ -5867,8 +5870,9 @@ body.saas-drawer-open {
   }
 }
 
-/* 5. Extra small phones (<380px, e.g. iPhone SE) */
+/* 5. Extra small phones (<=380px, e.g. 320px / 360px / iPhone SE) */
 @media (max-width: 380px) {
+  .saas-kpi-grid,
   .saas-dashboard-grid,
   .stat-card-row {
     grid-template-columns: 1fr !important;

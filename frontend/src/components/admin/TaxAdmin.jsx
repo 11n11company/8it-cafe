@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
+import { Landmark } from 'lucide-react';
 import { Button } from '../common/Button';
 import { Modal } from '../common/Modal';
 import { Badge } from '../common/Badge';
 import { Alert } from '../common/Alert';
+import { TableScrollContainer } from '../common/PagePrimitives';
 import { api } from '../../services/api';
 
 export function TaxAdmin() {
@@ -132,7 +134,7 @@ export function TaxAdmin() {
           alignItems: 'flex-start'
         }}
       >
-        <span style={{ fontSize: '1.4rem', lineHeight: 1 }}>🏛️</span>
+        <Landmark size={20} style={{ color: 'var(--color-warning)', flexShrink: 0, marginTop: '2px' }} />
         <div>
           <strong style={{ color: 'var(--color-warning)', fontSize: '0.92rem' }}>
             Statutory Compliance Advisory: GST Master Slabs
@@ -156,49 +158,51 @@ export function TaxAdmin() {
 
       {/* Tax Rates Table */}
       <div className="admin-table-card">
-        <table className="admin-table">
-          <thead>
-            <tr>
-              <th>Slab Name</th>
-              <th className="text-right">Total Rate %</th>
-              <th className="text-right">CGST %</th>
-              <th className="text-right">SGST %</th>
-              <th className="text-right">IGST %</th>
-              <th className="text-right">Cess %</th>
-              <th>Status</th>
-              <th style={{ textAlign: 'right' }}>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
-              <tr><td colSpan="8" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>Loading tax slabs...</td></tr>
-            ) : taxRates.map((tr) => (
-              <tr key={tr.id}>
-                <td className="font-bold">
-                  {tr.name}
-                  {tr.description && <div className="text-xs text-muted">{tr.description}</div>}
-                </td>
-                <td className="text-right mono font-bold" style={{ color: 'var(--primary)', fontSize: '1rem' }}>
-                  {Number(tr.rate_percentage).toFixed(2)}%
-                </td>
-                <td className="text-right mono">{Number(tr.cgst_rate).toFixed(2)}%</td>
-                <td className="text-right mono">{Number(tr.sgst_rate).toFixed(2)}%</td>
-                <td className="text-right mono">{Number(tr.igst_rate).toFixed(2)}%</td>
-                <td className="text-right mono">{Number(tr.cess_rate || 0).toFixed(2)}%</td>
-                <td><Badge status={(tr.isActive !== undefined ? tr.isActive : tr.is_active) ? 'ACTIVE' : 'INACTIVE'} /></td>
-                <td style={{ textAlign: 'right' }}>
-                  <Button
-                    variant={(tr.isActive !== undefined ? tr.isActive : tr.is_active) ? 'danger' : 'success'}
-                    size="sm"
-                    onClick={() => handleToggleStatus(tr)}
-                  >
-                    {(tr.isActive !== undefined ? tr.isActive : tr.is_active) ? 'Deactivate' : 'Activate'}
-                  </Button>
-                </td>
+        <TableScrollContainer>
+          <table className="admin-table">
+            <thead>
+              <tr>
+                <th>Slab Name</th>
+                <th className="text-right">Total Rate %</th>
+                <th className="text-right">CGST %</th>
+                <th className="text-right">SGST %</th>
+                <th className="text-right">IGST %</th>
+                <th className="text-right">Cess %</th>
+                <th>Status</th>
+                <th style={{ textAlign: 'right' }}>Actions</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr><td colSpan="8" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>Loading tax slabs...</td></tr>
+              ) : taxRates.map((tr) => (
+                <tr key={tr.id}>
+                  <td className="font-bold">
+                    {tr.name}
+                    {tr.description && <div className="text-xs text-muted">{tr.description}</div>}
+                  </td>
+                  <td className="text-right mono font-bold" style={{ color: 'var(--primary)', fontSize: '1rem' }}>
+                    {Number(tr.rate_percentage).toFixed(2)}%
+                  </td>
+                  <td className="text-right mono">{Number(tr.cgst_rate).toFixed(2)}%</td>
+                  <td className="text-right mono">{Number(tr.sgst_rate).toFixed(2)}%</td>
+                  <td className="text-right mono">{Number(tr.igst_rate).toFixed(2)}%</td>
+                  <td className="text-right mono">{Number(tr.cess_rate || 0).toFixed(2)}%</td>
+                  <td><Badge status={(tr.isActive !== undefined ? tr.isActive : tr.is_active) ? 'ACTIVE' : 'INACTIVE'} /></td>
+                  <td style={{ textAlign: 'right' }}>
+                    <Button
+                      variant={(tr.isActive !== undefined ? tr.isActive : tr.is_active) ? 'danger' : 'success'}
+                      size="sm"
+                      onClick={() => handleToggleStatus(tr)}
+                    >
+                      {(tr.isActive !== undefined ? tr.isActive : tr.is_active) ? 'Deactivate' : 'Activate'}
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableScrollContainer>
       </div>
 
       {/* Create Tax Rate Modal */}
@@ -230,7 +234,7 @@ export function TaxAdmin() {
               />
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
               <div className="form-group">
                 <label className="form-label">Total GST Rate (%) *</label>
                 <input

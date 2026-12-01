@@ -3,6 +3,7 @@ import { Button } from '../common/Button';
 import { Modal } from '../common/Modal';
 import { Badge } from '../common/Badge';
 import { Alert } from '../common/Alert';
+import { TableScrollContainer } from '../common/PagePrimitives';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../services/api';
 
@@ -219,7 +220,7 @@ export function UserAdmin() {
 
       <div className="admin-toolbar">
         <div>
-          <h3 style={{ fontSize: '1.1rem', color: 'var(--color-heading)' }}>Staff & User Access Management</h3>
+          <h3 style={{ fontSize: '1.1rem', color: 'var(--color-heading)' }}>Staff Management</h3>
           <p className="text-xs text-muted">Manage POS cashiers, store managers, and administrators</p>
         </div>
         <Button variant="primary" size="sm" onClick={handleOpenCreate}>
@@ -229,70 +230,72 @@ export function UserAdmin() {
 
       {/* Users Desktop Table */}
       <div className="admin-table-card desktop-table-view">
-        <table className="admin-table">
-          <thead>
-            <tr>
-              <th>Full Name</th>
-              <th>Username</th>
-              <th>Role</th>
-              <th>Phone / Email</th>
-              <th>Status</th>
-              <th style={{ textAlign: 'right' }}>Security Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
-              <tr><td colSpan="6" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>Loading staff users...</td></tr>
-            ) : users.map((u) => {
-              const roleCode = u.roleCode || u.role_code || u.role?.code || 'CASHIER';
-              const fullName = u.fullName || u.full_name || u.username;
-              const isActive = u.isActive !== undefined ? Boolean(u.isActive) : Boolean(u.is_active);
-              return (
-                <tr key={u.id}>
-                  <td className="font-bold">
-                    {fullName}
-                    {u.id === currentUser?.id && (
-                      <span style={{ fontSize: '0.7rem', color: 'var(--primary)', marginLeft: '6px' }}>(You)</span>
-                    )}
-                  </td>
-                  <td className="mono text-xs">@{u.username}</td>
-                  <td><Badge status={roleCode} /></td>
-                  <td className="text-sm text-secondary">
-                    {u.phone || '—'} {u.email ? `• ${u.email}` : ''}
-                  </td>
-                  <td><Badge status={isActive ? 'ACTIVE' : 'INACTIVE'} /></td>
-                  <td style={{ textAlign: 'right' }}>
-                    <div style={{ display: 'inline-flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                      <Button variant="outline" size="sm" onClick={() => handleOpenEdit(u)}>
-                        Edit
-                      </Button>
-                      <Button variant="secondary" size="sm" onClick={() => handleOpenRole(u)}>
-                        Role
-                      </Button>
-                      <Button variant="outline" size="sm" onClick={() => handleOpenPassword(u)}>
-                        Passwd
-                      </Button>
-                      {isAdmin && roleCode === 'CASHIER' && (
-                        <Button variant="outline" size="sm" onClick={() => handleOpenPin(u)} title="Reset Cashier 4-Digit PIN">
-                          PIN
-                        </Button>
+        <TableScrollContainer>
+          <table className="admin-table">
+            <thead>
+              <tr>
+                <th>Full Name</th>
+                <th>Username</th>
+                <th>Role</th>
+                <th>Phone / Email</th>
+                <th>Status</th>
+                <th style={{ textAlign: 'right' }}>Security Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr><td colSpan="6" style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-muted)' }}>Loading staff users...</td></tr>
+              ) : users.map((u) => {
+                const roleCode = u.roleCode || u.role_code || u.role?.code || 'CASHIER';
+                const fullName = u.fullName || u.full_name || u.username;
+                const isActive = u.isActive !== undefined ? Boolean(u.isActive) : Boolean(u.is_active);
+                return (
+                  <tr key={u.id}>
+                    <td className="font-bold">
+                      {fullName}
+                      {u.id === currentUser?.id && (
+                        <span style={{ fontSize: '0.7rem', color: 'var(--primary)', marginLeft: '6px' }}>(You)</span>
                       )}
-                      {u.id !== currentUser?.id && (
-                        <Button
-                          variant={isActive ? 'danger' : 'success'}
-                          size="sm"
-                          onClick={() => handleToggleStatus(u)}
-                        >
-                          {isActive ? 'Disable' : 'Enable'}
+                    </td>
+                    <td className="mono text-xs">@{u.username}</td>
+                    <td><Badge status={roleCode} /></td>
+                    <td className="text-sm text-secondary">
+                      {u.phone || '—'} {u.email ? `• ${u.email}` : ''}
+                    </td>
+                    <td><Badge status={isActive ? 'ACTIVE' : 'INACTIVE'} /></td>
+                    <td style={{ textAlign: 'right' }}>
+                      <div style={{ display: 'inline-flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                        <Button variant="outline" size="sm" onClick={() => handleOpenEdit(u)}>
+                          Edit
                         </Button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                        <Button variant="secondary" size="sm" onClick={() => handleOpenRole(u)}>
+                          Role
+                        </Button>
+                        <Button variant="outline" size="sm" onClick={() => handleOpenPassword(u)}>
+                          Passwd
+                        </Button>
+                        {isAdmin && roleCode === 'CASHIER' && (
+                          <Button variant="outline" size="sm" onClick={() => handleOpenPin(u)} title="Reset Cashier 4-Digit PIN">
+                            PIN
+                          </Button>
+                        )}
+                        {u.id !== currentUser?.id && (
+                          <Button
+                            variant={isActive ? 'danger' : 'success'}
+                            size="sm"
+                            onClick={() => handleToggleStatus(u)}
+                          >
+                            {isActive ? 'Disable' : 'Enable'}
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </TableScrollContainer>
       </div>
 
       {/* Users Mobile Card View */}
@@ -326,8 +329,8 @@ export function UserAdmin() {
 
                 {(u.phone || u.email) && (
                   <div className="saas-user-mobile-contact text-xs text-muted">
-                    {u.phone && <span>📞 {u.phone}</span>}
-                    {u.email && <span>✉️ {u.email}</span>}
+                    {u.phone && <span>{u.phone}</span>}
+                    {u.email && <span>{u.email}</span>}
                   </div>
                 )}
 

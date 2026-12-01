@@ -506,12 +506,6 @@ export function PrinterAgentAdmin() {
             Provision Android print agents, configure Wi-Fi thermal printers, and monitor live status
           </p>
         </div>
-        <div style={{ display: 'flex', gap: '10px' }}>
-          <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing}>
-            <RefreshCw className={`ui-icon ${refreshing ? 'spin' : ''}`} style={{ marginRight: '6px' }} />
-            Refresh
-          </Button>
-        </div>
       </div>
 
       {/* ===================================================================
@@ -648,7 +642,7 @@ export function PrinterAgentAdmin() {
                 style={{
                   background: '#FFFFFF',
                   fontSize: '0.85rem',
-                  flex: '1 1 200px',
+                  flex: '1 1 auto',
                   minWidth: '180px',
                   fontWeight: 600,
                   borderColor: urlMessage?.type === 'error' ? '#D93025' : undefined
@@ -1067,7 +1061,7 @@ export function PrinterAgentAdmin() {
             </h4>
           </div>
           {isAdmin && (
-            <div style={{ display: 'flex', gap: '8px' }}>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <Button
                 variant="primary"
                 size="sm"
@@ -1083,7 +1077,6 @@ export function PrinterAgentAdmin() {
                   gap: '6px'
                 }}
               >
-                <Plus size={16} />
                 + Add Cashier Tablet
               </Button>
               <Button
@@ -1100,7 +1093,6 @@ export function PrinterAgentAdmin() {
                   gap: '6px'
                 }}
               >
-                <Plus size={16} />
                 + Add Waiter Tablet
               </Button>
             </div>
@@ -1729,7 +1721,7 @@ export function PrinterAgentAdmin() {
                 lineHeight: 1.45
               }}
             >
-              <strong>⚠️ Permanent Deletion:</strong>
+              <strong>Permanent Deletion:</strong>
               <ul style={{ margin: '6px 0 0 16px', padding: 0 }}>
                 <li>This print agent record will be completely removed from the system.</li>
                 <li>The physical Android tablet will be disconnected immediately and cannot claim jobs.</li>

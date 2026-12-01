@@ -464,7 +464,7 @@ export function ReportPdfModal({
 
       // Save PDF file to Downloads directly!
       doc.save(documentTitle);
-      setDownloadSuccess(`✓ PDF successfully downloaded: ${documentTitle}`);
+      setDownloadSuccess(`PDF successfully downloaded: ${documentTitle}`);
     } catch (err) {
       setError(`PDF generation failed: ${err.message}`);
     }
@@ -736,8 +736,8 @@ export function ReportPdfModal({
       <span style="margin-left: 10px; color: #94a3b8;">${outletDisplayName} • ${periodLabel}</span>
     </div>
     <div style="display: flex; gap: 8px;">
-      <button class="btn-print" onclick="window.print()">🖨️ Save as PDF / Print</button>
-      <button class="btn-close" onclick="window.close()">✕ Close</button>
+      <button class="btn-print" onclick="window.print()">Save as PDF / Print</button>
+      <button class="btn-close" onclick="window.close()">Close</button>
     </div>
   </div>
 
@@ -763,10 +763,10 @@ export function ReportPdfModal({
     <!-- Outlet Scope Banner -->
     <div class="outlet-banner">
       <div class="outlet-tag">
-        🏪 Outlet: <strong>${outletDisplayName}</strong>
+        Outlet: <strong>${outletDisplayName}</strong>
       </div>
       <div class="period-tag">
-        📅 Coverage: <strong>${periodLabel}</strong>
+        Coverage: <strong>${periodLabel}</strong>
       </div>
     </div>
 
@@ -808,12 +808,12 @@ export function ReportPdfModal({
           </thead>
           <tbody>
             <tr>
-              <td>🍽️ Dine-In (Waiter Tables)</td>
+              <td>Dine-In (Waiter Tables)</td>
               <td class="text-center font-mono">${orderTypes?.dineIn?.invoiceCount || 0}</td>
               <td class="text-right font-mono font-bold">${formatRupee(orderTypes?.dineIn?.netSales)}</td>
             </tr>
             <tr>
-              <td>🛍️ Parcel / Takeaway (Counter)</td>
+              <td>Parcel / Takeaway (Counter)</td>
               <td class="text-center font-mono">${orderTypes?.parcel?.invoiceCount || 0}</td>
               <td class="text-right font-mono font-bold">${formatRupee(orderTypes?.parcel?.netSales)}</td>
             </tr>
@@ -833,17 +833,17 @@ export function ReportPdfModal({
           </thead>
           <tbody>
             <tr>
-              <td>💵 Cash Collections</td>
+              <td>Cash Collections</td>
               <td class="text-center font-mono">${payments.byMethod?.CASH?.count || 0}</td>
               <td class="text-right font-mono font-bold">${formatRupee(payments.byMethod?.CASH?.amount)}</td>
             </tr>
             <tr>
-              <td>📱 UPI Digital Payments</td>
+              <td>UPI Digital Payments</td>
               <td class="text-center font-mono">${payments.byMethod?.UPI?.count || 0}</td>
               <td class="text-right font-mono font-bold">${formatRupee(payments.byMethod?.UPI?.amount)}</td>
             </tr>
             <tr>
-              <td>💳 Card Swipes</td>
+              <td>Card Swipes</td>
               <td class="text-center font-mono">${payments.byMethod?.CARD?.count || 0}</td>
               <td class="text-right font-mono font-bold">${formatRupee(payments.byMethod?.CARD?.amount)}</td>
             </tr>
@@ -998,7 +998,7 @@ export function ReportPdfModal({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="📄 Generate Outlet Business Report (PDF)"
+      title="Generate Business Report (PDF)"
       maxWidth="780px"
       footer={
         <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
@@ -1007,10 +1007,10 @@ export function ReportPdfModal({
             size="sm"
             onClick={() => setPreviewMode(!previewMode)}
           >
-            {previewMode ? '⚙️ Report Settings' : '👁️ Preview Document'}
+            {previewMode ? 'Report Settings' : 'Preview Document'}
           </Button>
 
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
             <Button variant="outline" size="sm" onClick={onClose}>
               Close
             </Button>
@@ -1021,7 +1021,7 @@ export function ReportPdfModal({
               disabled={loading || !reportData}
               title="Open full A4 print layout"
             >
-              🖨️ Print / Preview
+              Print / Preview
             </Button>
             <Button
               variant="primary"
@@ -1031,7 +1031,7 @@ export function ReportPdfModal({
               style={{ minWidth: '170px', fontWeight: 700 }}
               title="Download .pdf file directly to your device"
             >
-              ⬇️ Download PDF File
+              Download PDF File
             </Button>
           </div>
         </div>
@@ -1048,7 +1048,7 @@ export function ReportPdfModal({
               {/* Outlet / Brand Selector */}
               <div>
                 <label className="form-label" style={{ fontSize: '0.82rem', fontWeight: 600, display: 'block', marginBottom: '6px' }}>
-                  🏪 Select Outlet / Brand:
+                  Select Outlet / Brand:
                 </label>
                 <select
                   className="form-control"
@@ -1056,7 +1056,7 @@ export function ReportPdfModal({
                   onChange={(e) => setSelectedBrandId(e.target.value)}
                   style={{ width: '100%', height: '36px', fontSize: '0.85rem' }}
                 >
-                  <option value="">🏪 Consolidated (All Outlets)</option>
+                  <option value="">Consolidated (All Outlets)</option>
                   {brands.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.name} {b.code ? `(${b.code})` : ''}
@@ -1071,7 +1071,7 @@ export function ReportPdfModal({
               {/* Frequency Toggle: Daily vs Monthly */}
               <div>
                 <label className="form-label" style={{ fontSize: '0.82rem', fontWeight: 600, display: 'block', marginBottom: '6px' }}>
-                  ⏱️ Report Frequency:
+                  Report Frequency:
                 </label>
                 <div style={{ display: 'flex', gap: '4px', background: 'var(--bg-surface)', padding: '3px', borderRadius: '6px', border: '1px solid var(--border-default)' }}>
                   <button
@@ -1089,7 +1089,7 @@ export function ReportPdfModal({
                       fontSize: '0.82rem'
                     }}
                   >
-                    📅 Daily Report
+                    Daily Report
                   </button>
                   <button
                     type="button"
@@ -1106,7 +1106,7 @@ export function ReportPdfModal({
                       fontSize: '0.82rem'
                     }}
                   >
-                    🗓️ Monthly Report
+                    Monthly Report
                   </button>
                 </div>
               </div>
@@ -1114,7 +1114,7 @@ export function ReportPdfModal({
               {/* Date / Month Picker */}
               <div>
                 <label className="form-label" style={{ fontSize: '0.82rem', fontWeight: 600, display: 'block', marginBottom: '6px' }}>
-                  {frequency === 'daily' ? '📅 Specific Date:' : '🗓️ Specific Month:'}
+                  {frequency === 'daily' ? 'Specific Date:' : 'Specific Month:'}
                 </label>
 
                 {frequency === 'daily' ? (
@@ -1166,7 +1166,7 @@ export function ReportPdfModal({
             <div style={{ background: 'var(--bg-surface)', padding: '16px', borderRadius: '8px', border: '1px solid var(--border-default)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
                 <span style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                  📊 Snapshot for {outletDisplayName}:
+                  Snapshot for {outletDisplayName}
                 </span>
                 {loading && <span className="text-xs text-muted">Loading metrics...</span>}
               </div>
@@ -1210,7 +1210,7 @@ export function ReportPdfModal({
             </div>
 
             <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', background: 'rgba(13, 148, 136, 0.08)', padding: '10px 14px', borderRadius: '6px', borderLeft: '4px solid var(--color-primary)' }}>
-              💡 Click <strong>"⬇️ Download PDF File"</strong> to directly save the official report as a .pdf file, or <strong>"🖨️ Print / Preview"</strong> to open the full printable sheet.
+              Click <strong>"Download PDF File"</strong> to directly save the official report as a .pdf file, or <strong>"Print / Preview"</strong> to open the full printable sheet.
             </div>
           </>
         ) : (
@@ -1228,7 +1228,7 @@ export function ReportPdfModal({
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '14px', fontSize: '0.85rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px', marginBottom: '14px', fontSize: '0.85rem' }}>
               <div style={{ border: '1px solid #e2e8f0', borderRadius: '6px', padding: '10px' }}>
                 <div style={{ fontWeight: 700, marginBottom: '6px', color: '#0f172a' }}>Financial Summary:</div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px' }}>

@@ -14,16 +14,14 @@ import { EditInvoiceModal } from './EditInvoiceModal';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { Alert } from '../common/Alert';
+import { SearchBar, FilterGroup, TableScrollContainer, EmptyState } from '../common/PagePrimitives';
 import { useFullscreen } from '../../hooks/useFullscreen';
 import {
-  ArrowLeftRight,
+  ArrowRight,
   Plus,
   Trash2,
   Banknote,
   BarChart3,
-  Bike,
-  Boxes,
-  Building2,
   ChefHat,
   CircleCheck,
   CircleX,
@@ -38,40 +36,40 @@ import {
   Menu,
   Minimize,
   Package,
-  PanelLeftClose,
-  PanelLeftOpen,
+  Pencil,
   Printer,
   ReceiptText,
-  RefreshCw,
   Settings,
   ShoppingBag,
+  Smartphone,
   Tag,
   TrendingUp,
   Undo2,
   UserRoundCog,
   Users,
   UtensilsCrossed,
-  Wallet
+  Wallet,
+  X
 } from 'lucide-react';
 
 const PAGE_META = {
-  dashboard: { title: 'Dashboard', desc: 'Sales, payments and brand performance at a glance.' },
-  orders: { title: 'Orders', desc: 'Live dine-in and parcel orders across all outlets.' },
-  invoices: { title: 'Invoices', desc: 'Search, reprint and manage tax invoices.' },
-  reports: { title: 'Reports', desc: 'Sales analytics by date range, brand and product.' },
-  tables: { title: 'Tables', desc: 'Live floor status for dine-in service.' },
-  kitchen: { title: 'Kitchen Display', desc: 'KOTs sent from tables and parcel orders.' },
-  inventory: { title: 'Inventory', desc: 'Stock balances, items, recipes and mappings.' },
+  dashboard: { title: 'Dashboard', desc: 'Sales, payments and brand performance overview.' },
+  orders: { title: 'Order Management', desc: 'Live dine-in and parcel orders across outlets.' },
+  invoices: { title: 'Invoice Management', desc: 'Search, reprint and manage statutory tax invoices.' },
+  reports: { title: 'Business Reports', desc: 'Sales analytics by date range, brand and product.' },
+  tables: { title: 'Table Management', desc: 'Live floor status and dine-in table configuration.' },
+  kitchen: { title: 'Kitchen Display', desc: 'Live kitchen order tickets from tables and takeaway.' },
+  inventory: { title: 'Inventory Management', desc: 'Stock balances, items, recipes and mappings.' },
   stock_movements: { title: 'Stock Movements', desc: 'Stock adjustments and transfers ledger.' },
-  wastage: { title: 'Wastage', desc: 'Record and review wastage and spoilage.' },
-  brands: { title: 'Brands', desc: 'Operating brands under your company.' },
-  catalog: { title: 'Products', desc: 'Manage the unified product catalogue.' },
-  categories: { title: 'Categories', desc: 'Organise products into menu categories.' },
-  tax: { title: 'Tax and GST', desc: 'Configure GST slabs applied at billing.' },
+  wastage: { title: 'Wastage Log', desc: 'Record and review wastage and spoilage.' },
+  brands: { title: 'Brand Management', desc: 'Operating brands under your company.' },
+  catalog: { title: 'Product Management', desc: 'Manage the unified product catalogue.' },
+  categories: { title: 'Category Management', desc: 'Organise products into menu categories.' },
+  tax: { title: 'Tax Configuration', desc: 'Configure GST slabs applied at billing.' },
   company_settings: { title: 'Company Settings', desc: 'Legal entity, GSTIN and brand details.' },
-  users: { title: 'Staff and Users', desc: 'Manage staff accounts, roles and PINs.' },
+  users: { title: 'Staff Management', desc: 'Manage staff accounts, roles and PINs.' },
   devices: { title: 'Devices & Printers', desc: 'Android print agent provisioning, printer network settings and diagnostics.' },
-  roles: { title: 'Roles & Permissions', desc: 'What each role can access.' },
+  roles: { title: 'Roles & Permissions', desc: 'Role-based access permissions across modules.' },
   payments: { title: 'Payment History', desc: 'Settled payments by mode and cashier.' },
   refunds: { title: 'Refunds', desc: 'Refunded and voided invoices.' }
 };
@@ -91,6 +89,19 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
   // FINANCE: 'payments', 'refunds'
   const [activeTab, setActiveTab] = useState('orders');
   const [sidebarOpen, setSidebarOpen] = useState(typeof window !== 'undefined' ? window.innerWidth >= 1024 : true);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return undefined;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const handleChange = (e) => {
+      setSidebarOpen(e.matches);
+    };
+    if (mq.addEventListener) {
+      mq.addEventListener('change', handleChange);
+      return () => mq.removeEventListener('change', handleChange);
+    }
+    return undefined;
+  }, []);
 
   const handleSelectTab = (tab) => {
     setActiveTab(tab);
@@ -576,7 +587,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             onClick={() => setSidebarOpen(false)}
             aria-label="Close navigation menu"
           >
-            ✕
+            <X className="ui-icon" aria-hidden="true" />
           </button>
         </div>
         {/* Brand Outlet Header Selector */}
@@ -870,39 +881,19 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
               =============================================================== */}
           {activeTab === 'orders' && (
             <div className="saas-orders-view">
-              {/* Header Row: Title & Search */}
+              {/* Header Row: Subtitle & Search */}
               <div className="saas-page-header">
-                <div className="saas-title-group">
-                  <h2 className="saas-page-title">Orders</h2>
-                  <button
-                    type="button"
-                    className={`saas-icon-refresh ${refreshing ? 'spinning' : ''}`}
-                    onClick={handleRefresh}
-                    title="Refresh orders"
-                  >
-                    <RefreshCw className="ui-icon" aria-hidden="true" />
-                  </button>
+                <div>
+                  <h2 className="saas-page-title">Order Management</h2>
+                  <p className="text-xs text-muted">Active dine-in tables and settled takeaway orders</p>
                 </div>
 
-                <div className="saas-header-search">
-                  <span className="saas-search-icon">🔍</span>
-                  <input
-                    type="text"
-                    className="saas-search-input"
-                    placeholder="Search order #, table, parcel ref or items..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      className="saas-search-clear"
-                      onClick={() => setSearchQuery('')}
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
+                <SearchBar
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onClear={() => setSearchQuery('')}
+                  placeholder="Search order #, table, parcel ref or items..."
+                />
               </div>
 
               {/* Status Metrics Cards Row (5 Cards) */}
@@ -949,7 +940,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
               </div>
 
               {/* Status Filter Tabs / Pills */}
-              <div className="saas-filter-pills-bar">
+              <FilterGroup>
                 <button
                   type="button"
                   className={`saas-filter-pill ${orderFilter === 'ALL' ? 'active' : ''}`}
@@ -985,48 +976,55 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                 >
                   Cancelled ({cancelledCount})
                 </button>
-              </div>
+              </FilterGroup>
 
               {/* Orders Grid (Cards) */}
               <div className="saas-orders-grid">
                 {filteredOrders.length === 0 ? (
-                  <div className="saas-empty-orders">
-                    <div style={{ fontSize: '2.5rem', marginBottom: '8px' }}>📑</div>
-                    <div style={{ fontWeight: 600, fontSize: '1.1rem' }}>No orders found</div>
-                    <div className="text-muted text-sm">
-                      Try selecting a different status filter or clearing your search query.
-                    </div>
-                  </div>
+                  <EmptyState
+                    icon={<ClipboardList className="ui-icon" aria-hidden="true" />}
+                    title="No Orders Found"
+                    description="Try selecting a different status filter or clearing your search query."
+                    style={{ gridColumn: '1 / -1' }}
+                  />
                 ) : (
                   filteredOrders.map((ord) => (
                     <div key={ord.id} className="saas-order-card">
                       {/* Card Top: Avatar, Number, Mode, Actions */}
                       <div className="saas-order-header">
                         <div className="saas-order-avatar">
-                          {ord.type === 'Dine In' ? '🍽️' : '🛍️'}
+                          {ord.type === 'Dine In' ? (
+                            <UtensilsCrossed className="ui-icon" aria-hidden="true" />
+                          ) : (
+                            <ShoppingBag className="ui-icon" aria-hidden="true" />
+                          )}
                         </div>
                         <div className="saas-order-title-wrap">
                           <span className="saas-order-num">#{ord.orderNumber}</span>
                           <span className="saas-order-mode">
-                            {ord.type} {ord.tableNo ? `• Table No : ${ord.tableNo}` : ''}
+                            {ord.type} {ord.tableNo ? `• Table ${ord.tableNo}` : ''}
                           </span>
                         </div>
-                        {ord.rawInvoice && <button
-                          type="button"
-                          className="saas-order-more-btn"
-                          title="View Tax Invoice"
-                          onClick={() => {
-                            if (ord.rawInvoice) setSelectedInvoiceForReceipt(ord.rawInvoice);
-                          }}
-                        >
-                          ⋮
-                        </button>}
+                        {ord.rawInvoice && (
+                          <button
+                            type="button"
+                            className="ui-icon-btn"
+                            style={{ width: '34px', height: '34px' }}
+                            title="View Tax Invoice"
+                            aria-label="View Tax Invoice"
+                            onClick={() => {
+                              if (ord.rawInvoice) setSelectedInvoiceForReceipt(ord.rawInvoice);
+                            }}
+                          >
+                            <ReceiptText className="ui-icon" aria-hidden="true" />
+                          </button>
+                        )}
                       </div>
 
                       {/* Card Meta: Reference & Time */}
                       <div className="saas-order-meta">
                         <span className="saas-order-token">{ord.reference}</span>
-                        <span className="saas-order-time">🕒 {ord.time}</span>
+                        <span className="saas-order-time">{ord.time}</span>
                       </div>
 
                       {/* Card Items List */}
@@ -1043,7 +1041,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                         {/* Special Preparation Notes */}
                         {ord.items.some((it) => it.notes) && (
                           <div className="saas-order-notes-pill">
-                            ⓘ Notes: {ord.items.find((it) => it.notes)?.notes}
+                            Note: {ord.items.find((it) => it.notes)?.notes}
                           </div>
                         )}
                       </div>
@@ -1081,13 +1079,6 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                   <h2 className="ui-page-title">Dashboard</h2>
                   <p className="ui-page-desc">{company?.trade_name || company?.legal_name || '8it Cafe'}</p>
                 </div>
-                <button
-                  type="button"
-                  className={`saas-icon-refresh ${refreshing ? 'spinning' : ''}`}
-                  onClick={handleRefresh}
-                >
-                  <RefreshCw className="ui-icon" aria-hidden="true" />
-                </button>
               </div>
 
               {/* KPI Metrics Cards */}
@@ -1146,33 +1137,33 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                 <div className="saas-kpi-card">
                   <h4 style={{ color: 'var(--color-heading)', marginBottom: '14px' }}>Payment Mode Breakdown</h4>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 12px', background: 'var(--color-surface-muted)', borderRadius: '8px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 14px', background: 'var(--color-surface-muted)', borderRadius: '8px' }}>
                       <span style={{ fontWeight: 600 }}>Cash</span>
-                      <span className="mono font-bold" style={{ color: 'var(--color-success)' }}>₹{paymentStats?.cash || '0.00'}</span>
+                      <span className="mono font-bold" style={{ color: 'var(--color-heading)' }}>₹{paymentStats?.cash || '0.00'}</span>
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 12px', background: 'var(--color-surface-muted)', borderRadius: '8px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 14px', background: 'var(--color-surface-muted)', borderRadius: '8px' }}>
                       <span style={{ fontWeight: 600 }}>UPI</span>
-                      <span className="mono font-bold" style={{ color: 'var(--color-info)' }}>₹{paymentStats?.upi || '0.00'}</span>
+                      <span className="mono font-bold" style={{ color: 'var(--color-heading)' }}>₹{paymentStats?.upi || '0.00'}</span>
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 12px', background: 'var(--color-surface-muted)', borderRadius: '8px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 14px', background: 'var(--color-surface-muted)', borderRadius: '8px' }}>
                       <span style={{ fontWeight: 600 }}>Card</span>
-                      <span className="mono font-bold" style={{ color: 'var(--color-accent)' }}>₹{paymentStats?.card || '0.00'}</span>
+                      <span className="mono font-bold" style={{ color: 'var(--color-heading)' }}>₹{paymentStats?.card || '0.00'}</span>
                     </div>
                   </div>
                 </div>
 
                 <div className="saas-kpi-card">
-                  <h4 style={{ color: 'var(--color-heading)', marginBottom: '14px' }}>Brand Velocity</h4>
+                  <h4 style={{ color: 'var(--color-heading)', marginBottom: '14px' }}>Brand Performance</h4>
                   {brandSales.length === 0 ? (
                     <div className="text-muted text-sm" style={{ padding: '20px 0', textAlign: 'center' }}>
-                      Multi-brand telemetry recording active orders...
+                      No brand sales recorded for today yet.
                     </div>
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                       {brandSales.map((b, i) => (
-                        <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 14px', background: 'var(--color-surface-muted)', borderRadius: '8px' }}>
                           <span style={{ fontWeight: 600 }}>{b.brand_name || 'Cafe Brand'}</span>
-                          <span className="mono font-bold">₹{Number(b.total_sales || 0).toFixed(2)}</span>
+                          <span className="mono font-bold" style={{ color: 'var(--color-heading)' }}>₹{Number(b.total_sales || 0).toFixed(2)}</span>
                         </div>
                       ))}
                     </div>
@@ -1191,9 +1182,11 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                 <button
                   type="button"
                   className="saas-btn-primary"
+                  style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
                   onClick={() => handleSelectTab('reports')}
                 >
-                  Open Full Reports →
+                  <span>Open Business Reports</span>
+                  <ArrowRight className="ui-icon" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -1206,23 +1199,19 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <div className="saas-orders-view">
               <div className="saas-page-header">
                 <div>
-                  <h2 className="saas-page-title">Invoices</h2>
-                  <p className="text-xs text-muted">Statutory invoices, payment status & printable receipts</p>
+                  <h2 className="saas-page-title">Invoice Management</h2>
+                  <p className="text-xs text-muted">Statutory invoices, payment status and printable receipts</p>
                 </div>
-                <div className="saas-header-search">
-                  <span className="saas-search-icon">🔍</span>
-                  <input
-                    type="text"
-                    className="saas-search-input"
-                    placeholder="Search invoice #, cashier, table or parcel ref..."
-                    value={invoiceSearch}
-                    onChange={(e) => setInvoiceSearch(e.target.value)}
-                  />
-                </div>
+                <SearchBar
+                  value={invoiceSearch}
+                  onChange={(e) => setInvoiceSearch(e.target.value)}
+                  onClear={() => setInvoiceSearch('')}
+                  placeholder="Search invoice #, cashier, table or parcel ref..."
+                />
               </div>
 
               {/* Filter Pills */}
-              <div className="saas-filter-pills-bar">
+              <FilterGroup>
                 <button
                   type="button"
                   className={`saas-filter-pill ${invoiceFilter === 'ALL' ? 'active' : ''}`}
@@ -1258,15 +1247,18 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                 >
                   Voided / Cancelled
                 </button>
-              </div>
+              </FilterGroup>
 
               {/* Invoices Desktop Table View */}
-              <div className="table-responsive desktop-table-view" style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <table style={{ width: '100%', minWidth: '700px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
+              <TableScrollContainer
+                className="desktop-table-view"
+                style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)' }}
+              >
+                <table style={{ width: '100%', minWidth: '720px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
                   <thead>
                     <tr style={{ background: 'var(--color-surface-muted)', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
                       <th style={{ padding: '12px 16px' }}>INVOICE #</th>
-                      <th style={{ padding: '12px 16px' }}>DATE & TIME</th>
+                      <th style={{ padding: '12px 16px' }}>DATE &amp; TIME</th>
                       <th style={{ padding: '12px 16px' }}>ORDER</th>
                       <th style={{ padding: '12px 16px' }}>TOTAL (₹)</th>
                       <th style={{ padding: '12px 16px' }}>STATUS</th>
@@ -1298,7 +1290,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                             </td>
                             <td style={{ padding: '12px 16px', color: 'var(--color-text)' }}>{dateStr}</td>
                             <td style={{ padding: '12px 16px' }}>{inv.order_type === 'DINE_IN' ? (inv.table_number_snapshot || 'Dine-in') : (inv.parcel_order_number || 'Parcel')}</td>
-                            <td style={{ padding: '12px 16px', fontWeight: 800, color: 'var(--color-heading)' }} className="mono">
+                            <td style={{ padding: '12px 16px', fontWeight: 700, color: 'var(--color-heading)' }} className="mono">
                               ₹{Number(inv.grand_total || 0).toFixed(2)}
                             </td>
                             <td style={{ padding: '12px 16px' }}>
@@ -1307,7 +1299,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                                   display: 'inline-block',
                                   padding: '3px 8px',
                                   borderRadius: '6px',
-                                  fontWeight: 700,
+                                  fontWeight: 600,
                                   fontSize: '0.72rem',
                                   background: inv.is_deleted
                                     ? 'var(--color-danger-soft)'
@@ -1324,43 +1316,47 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                               {inv.cashier_name_snapshot || 'Staff'}
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right' }}>
-                              <div style={{ display: 'inline-flex', gap: '8px' }}>
+                              <div style={{ display: 'inline-flex', gap: '8px', alignItems: 'center' }}>
                                 {!inv.is_deleted && isAdmin && (
                                   <button
                                     type="button"
                                     className="saas-pill-btn"
                                     style={{
-                                      padding: '4px 10px',
-                                      fontSize: '0.75rem',
-                                      backgroundColor: 'var(--color-primary, #059669)',
+                                      height: '34px',
+                                      padding: '0 12px',
+                                      fontSize: '0.78rem',
+                                      backgroundColor: 'var(--color-primary)',
                                       color: '#ffffff',
-                                      borderColor: 'var(--color-primary, #059669)',
+                                      borderColor: 'var(--color-primary)',
                                       fontWeight: 600
                                     }}
                                     onClick={() => handleOpenEditInvoice(inv)}
                                     title="Edit invoice (Admin only)"
                                   >
-                                    ✏️ Edit
+                                    <Pencil className="ui-icon" aria-hidden="true" />
+                                    <span>Edit</span>
                                   </button>
                                 )}
                                 <button
                                   type="button"
                                   className="saas-pill-btn"
-                                  style={{ padding: '4px 10px', fontSize: '0.75rem' }}
+                                  style={{ height: '34px', padding: '0 12px', fontSize: '0.78rem' }}
                                   onClick={() => setSelectedInvoiceForReceipt(inv)}
                                 >
-                                  🖨️ Receipt
+                                  <Printer className="ui-icon" aria-hidden="true" />
+                                  <span>Receipt</span>
                                 </button>
                                 {!inv.is_deleted && isAdmin && (
                                   <button
                                     type="button"
                                     className="saas-pill-btn danger"
                                     style={{
-                                      padding: '4px 10px',
-                                      fontSize: '0.75rem',
-                                      backgroundColor: 'var(--color-danger, #dc2626)',
-                                      color: '#ffffff',
-                                      borderColor: 'var(--color-danger, #dc2626)'
+                                      height: '34px',
+                                      padding: '0 12px',
+                                      fontSize: '0.78rem',
+                                      backgroundColor: 'var(--color-danger-soft)',
+                                      color: 'var(--color-danger)',
+                                      borderColor: 'rgba(229, 72, 77, 0.25)'
                                     }}
                                     onClick={() => {
                                       setInvoiceToDelete(inv);
@@ -1369,7 +1365,8 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                                     }}
                                     title="Delete invoice (Soft-delete with financial audit preservation)"
                                   >
-                                    Delete
+                                    <Trash2 className="ui-icon" aria-hidden="true" />
+                                    <span>Delete</span>
                                   </button>
                                 )}
                                 {inv.is_deleted && (
@@ -1385,15 +1382,16 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                     )}
                   </tbody>
                 </table>
-              </div>
+              </TableScrollContainer>
 
               {/* Mobile Responsive Invoices List (Cards) */}
               <div className="saas-mobile-invoices-list">
                 {filteredInvoices.length === 0 ? (
-                  <div className="saas-empty-orders" style={{ padding: '24px' }}>
-                    <div style={{ fontSize: '2rem', marginBottom: '6px' }}>📑</div>
-                    <div style={{ fontWeight: 600 }}>No invoices matching the selected criteria.</div>
-                  </div>
+                  <EmptyState
+                    icon={<ReceiptText className="ui-icon" aria-hidden="true" />}
+                    title="No Invoices Found"
+                    description="No invoices match the selected filter or search criteria."
+                  />
                 ) : (
                   filteredInvoices.map((inv) => {
                     const dateStr = new Date(inv.created_at).toLocaleString('en-IN', {
@@ -1423,7 +1421,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                             style={{
                               padding: '3px 8px',
                               borderRadius: '6px',
-                              fontWeight: 700,
+                              fontWeight: 600,
                               fontSize: '0.72rem',
                               background: statusBg,
                               color: statusColor
@@ -1434,9 +1432,9 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                         </div>
 
                         <div className="saas-inv-mobile-body">
-                          <div className="saas-inv-mobile-meta">
-                            <span>🕒 {dateStr}</span>
-                            <span>👤 {inv.cashier_name_snapshot || 'Staff'}</span>
+                          <div className="saas-inv-mobile-meta text-xs text-muted">
+                            <span>{dateStr}</span>
+                            <span>Cashier: {inv.cashier_name_snapshot || 'Staff'}</span>
                           </div>
                           <div className="saas-inv-mobile-amount mono font-bold" style={{ fontSize: '1.25rem', color: 'var(--color-heading)' }}>
                             ₹{Number(inv.grand_total || 0).toFixed(2)}
@@ -1447,56 +1445,34 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                           {!inv.is_deleted && isAdmin && (
                             <button
                               type="button"
-                              className="btn btn-outline btn-sm"
-                              style={{
-                                flex: 1,
-                                minHeight: '38px',
-                                fontSize: '0.82rem',
-                                fontWeight: 600,
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                gap: '4px'
-                              }}
+                              className="ui-btn ui-btn--outline ui-btn--sm"
+                              style={{ flex: 1, minHeight: '40px' }}
                               onClick={() => handleOpenEditInvoice(inv)}
                               title="Edit invoice (Admin only)"
                             >
-                              ✏️ Edit
+                              <Pencil className="ui-icon" aria-hidden="true" />
+                              <span>Edit</span>
                             </button>
                           )}
                           <button
                             type="button"
-                            className="btn btn-outline btn-sm"
-                            style={{
-                              flex: 1,
-                              minHeight: '38px',
-                              fontSize: '0.82rem',
-                              fontWeight: 600,
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: '4px'
-                            }}
+                            className="ui-btn ui-btn--outline ui-btn--sm"
+                            style={{ flex: 1, minHeight: '40px' }}
                             onClick={() => setSelectedInvoiceForReceipt(inv)}
                           >
-                            🖨️ Receipt
+                            <Printer className="ui-icon" aria-hidden="true" />
+                            <span>Receipt</span>
                           </button>
                           {!inv.is_deleted && isAdmin && (
                             <button
                               type="button"
-                              className="btn btn-danger btn-sm"
+                              className="ui-btn ui-btn--sm"
                               style={{
-                                minHeight: '38px',
+                                minHeight: '40px',
                                 padding: '0 14px',
-                                fontSize: '0.82rem',
-                                fontWeight: 600,
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                gap: '4px',
-                                backgroundColor: '#FEE2E2',
-                                color: '#DC2626',
-                                borderColor: '#FECACA'
+                                backgroundColor: 'var(--color-danger-soft)',
+                                color: 'var(--color-danger)',
+                                borderColor: 'rgba(229, 72, 77, 0.25)'
                               }}
                               onClick={() => {
                                 setInvoiceToDelete(inv);
@@ -1505,7 +1481,8 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                               }}
                               title="Delete invoice"
                             >
-                              🗑️ Delete
+                              <Trash2 className="ui-icon" aria-hidden="true" />
+                              <span>Delete</span>
                             </button>
                           )}
                           {inv.is_deleted && (
@@ -1529,20 +1506,17 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <div className="saas-orders-view">
               <div className="saas-page-header">
                 <div>
-                  <h2 className="saas-page-title">Restaurant Floor &amp; Table Service Monitor</h2>
+                  <h2 className="saas-page-title">Table Management</h2>
                   <p className="text-sm text-muted">{adminTables.length} tables · waiter assignments, order values and KOT tracking</p>
                 </div>
-                <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                  <button type="button" className="saas-icon-refresh" onClick={fetchAdminTables} title="Refresh Table Status">
-                    <RefreshCw className="ui-icon" aria-hidden="true" />
-                  </button>
-                  {isAdmin && (
+                {isAdmin && (
+                  <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
                     <Button variant="primary" onClick={openAddTable}>
                       <Plus className="ui-icon" aria-hidden="true" />
                       Add Table
                     </Button>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
 
               {tableNotice && (
@@ -1565,10 +1539,11 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                   <div className="cafe-modal-dialog" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '480px' }}>
                     <div className="modal-header">
                       <div className="modal-title-wrap">
-                        <span className="modal-title-icon">🍽️</span>
                         <h3>Table {selectedAdminTable.tableNumber} Details</h3>
                       </div>
-                      <button type="button" className="modal-close-btn" onClick={closeTableDetails}>✕</button>
+                      <button type="button" className="modal-close-btn" onClick={closeTableDetails} aria-label="Close">
+                        <X className="ui-icon" aria-hidden="true" />
+                      </button>
                     </div>
                     <div className="modal-body">
                       {selectedAdminTable.activeSession ? (
@@ -1709,20 +1684,19 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <div className="saas-kds-view">
               <div className="saas-page-header">
                 <div>
-                  <h2 className="saas-page-title">Kitchen Display System (KDS)</h2>
-                  <p className="text-xs text-muted">Kitchen tickets sent in the last 24 hours</p>
+                  <h2 className="saas-page-title">Kitchen Display</h2>
+                  <p className="text-xs text-muted">Live kitchen tickets sent in the last 24 hours</p>
                 </div>
-                <button type="button" className="saas-icon-refresh" onClick={handleRefresh}>
-                  <RefreshCw className="ui-icon" aria-hidden="true" />
-                </button>
               </div>
 
               <div className="saas-orders-grid">
                 {kotsLoaded && kots.length === 0 && (
-                  <div className="ui-state" style={{ gridColumn: '1 / -1' }}>
-                    <div className="ui-state__title">No kitchen tickets in the last 24 hours</div>
-                    <div>KOTs sent from the waiter screen or Send Parcel KOT appear here automatically.</div>
-                  </div>
+                  <EmptyState
+                    icon={<ChefHat className="ui-icon" aria-hidden="true" />}
+                    title="No Kitchen Orders"
+                    description="New kitchen tickets will appear here when orders are sent."
+                    style={{ gridColumn: '1 / -1' }}
+                  />
                 )}
                 {kots.map((k) => (
                   <div key={k.id} className="saas-order-card kds-ticket">
@@ -1769,13 +1743,13 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <div className="saas-orders-view">
               <div className="saas-page-header">
                 <div>
-                  <h2 className="saas-page-title">Roles & Permissions Matrix</h2>
-                  <p className="text-xs text-muted">Authoritative RBAC permissions enforced by PostgreSQL and API middleware</p>
+                  <h2 className="saas-page-title">Roles &amp; Permissions</h2>
+                  <p className="text-xs text-muted">Role-based access permissions enforced across modules</p>
                 </div>
               </div>
 
-              <div className="table-responsive" style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <table style={{ width: '100%', minWidth: '600px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
+              <TableScrollContainer style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)' }}>
+                <table style={{ width: '100%', minWidth: '640px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
                   <thead>
                     <tr style={{ background: 'var(--color-surface-muted)', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
                       <th style={{ padding: '14px 16px' }}>CAPABILITY / MODULE</th>
@@ -1800,14 +1774,14 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                     ].map((row, idx) => (
                       <tr key={idx} style={{ borderBottom: '1px solid var(--color-border)' }}>
                         <td style={{ padding: '12px 16px', fontWeight: 600 }}>{row.cap}</td>
-                        <td style={{ padding: '12px 16px', color: 'var(--color-success)', fontWeight: 700 }}>✓ {row.admin}</td>
-                        <td style={{ padding: '12px 16px', color: 'var(--color-info)', fontWeight: 600 }}>{row.mgr}</td>
+                        <td style={{ padding: '12px 16px', color: 'var(--color-success)', fontWeight: 600 }}>{row.admin}</td>
+                        <td style={{ padding: '12px 16px', color: 'var(--color-text)', fontWeight: 500 }}>{row.mgr}</td>
                         <td style={{ padding: '12px 16px', color: 'var(--color-text-muted)' }}>{row.cashier}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableScrollContainer>
             </div>
           )}
 
@@ -1819,44 +1793,47 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
               <div className="saas-page-header">
                 <div>
                   <h2 className="saas-page-title">Payment History</h2>
-                  <p className="text-xs text-muted">Authoritative multi-tender audit records (Cash, UPI, Card)</p>
+                  <p className="text-xs text-muted">Settled payment transactions across Cash, UPI and Card</p>
                 </div>
               </div>
 
               {/* Summary Cards */}
-              <div className="saas-metrics-row">
+              <div className="saas-metrics-row" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))' }}>
                 <div className="saas-metric-card">
                   <div className="saas-metric-top">
-                    <span className="saas-metric-label">Cash (today)</span>
-                    <span className="saas-metric-icon green"><Banknote className="ui-icon" aria-hidden="true" /></span>
+                    <span className="saas-metric-label">Cash (Today)</span>
+                    <span className="kpi-icon"><Banknote className="ui-icon" aria-hidden="true" /></span>
                   </div>
-                  <div className="saas-metric-value">₹{paymentStats?.cash || '0.00'}</div>
+                  <div className="saas-metric-value mono">₹{paymentStats?.cash || '0.00'}</div>
                 </div>
 
                 <div className="saas-metric-card">
                   <div className="saas-metric-top">
-                    <span className="saas-metric-label">UPI (today)</span>
-                    <span className="saas-metric-icon blue">📱</span>
+                    <span className="saas-metric-label">UPI (Today)</span>
+                    <span className="kpi-icon"><Smartphone className="ui-icon" aria-hidden="true" /></span>
                   </div>
-                  <div className="saas-metric-value">₹{paymentStats?.upi || '0.00'}</div>
+                  <div className="saas-metric-value mono">₹{paymentStats?.upi || '0.00'}</div>
                 </div>
 
                 <div className="saas-metric-card">
                   <div className="saas-metric-top">
-                    <span className="saas-metric-label">Card (today)</span>
-                    <span className="saas-metric-icon purple">💳</span>
+                    <span className="saas-metric-label">Card (Today)</span>
+                    <span className="kpi-icon"><CreditCard className="ui-icon" aria-hidden="true" /></span>
                   </div>
-                  <div className="saas-metric-value">₹{paymentStats?.card || '0.00'}</div>
+                  <div className="saas-metric-value mono">₹{paymentStats?.card || '0.00'}</div>
                 </div>
               </div>
 
               {/* Transactions Desktop Table */}
-              <div className="table-responsive desktop-table-view" style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <table style={{ width: '100%', minWidth: '600px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
+              <TableScrollContainer
+                className="desktop-table-view"
+                style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)' }}
+              >
+                <table style={{ width: '100%', minWidth: '640px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
                   <thead>
                     <tr style={{ background: 'var(--color-surface-muted)', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
                       <th style={{ padding: '12px 16px' }}>INVOICE #</th>
-                      <th style={{ padding: '12px 16px' }}>DATE & TIME</th>
+                      <th style={{ padding: '12px 16px' }}>DATE &amp; TIME</th>
                       <th style={{ padding: '12px 16px' }}>TENDER TYPE</th>
                       <th style={{ padding: '12px 16px' }}>AMOUNT (₹)</th>
                       <th style={{ padding: '12px 16px' }}>STATUS</th>
@@ -1896,15 +1873,16 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                     )}
                   </tbody>
                 </table>
-              </div>
+              </TableScrollContainer>
 
               {/* Transactions Mobile Cards */}
               <div className="saas-mobile-payments-list">
                 {invoices.filter((i) => i.payment_status === 'PAID' || i.payment_status === 'REFUNDED').length === 0 ? (
-                  <div className="saas-empty-orders" style={{ padding: '24px' }}>
-                    <div style={{ fontSize: '2rem', marginBottom: '6px' }}>💳</div>
-                    <div style={{ fontWeight: 600 }}>No payments recorded yet.</div>
-                  </div>
+                  <EmptyState
+                    icon={<CreditCard className="ui-icon" aria-hidden="true" />}
+                    title="No Payments Recorded"
+                    description="Settled transactions will appear here automatically."
+                  />
                 ) : (
                   invoices
                     .filter((i) => i.payment_status === 'PAID' || i.payment_status === 'REFUNDED')
@@ -1917,11 +1895,11 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                           </span>
                         </div>
                         <div className="saas-inv-mobile-body">
-                          <div className="saas-inv-mobile-meta">
-                            <span>🕒 {new Date(inv.settled_at || inv.created_at).toLocaleString('en-IN', {
+                          <div className="saas-inv-mobile-meta text-xs text-muted">
+                            <span>{new Date(inv.settled_at || inv.created_at).toLocaleString('en-IN', {
                               day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: true
                             })}</span>
-                            <span>👤 {inv.cashier_name_snapshot || 'Staff'}</span>
+                            <span>Cashier: {inv.cashier_name_snapshot || 'Staff'}</span>
                           </div>
                           <div style={{ textAlign: 'right' }}>
                             <div className="mono font-bold" style={{ fontSize: '1.05rem', color: 'var(--color-heading)' }}>
@@ -1946,13 +1924,16 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             <div className="saas-orders-view">
               <div className="saas-page-header">
                 <div>
-                  <h2 className="saas-page-title">Refunds & Voided Invoices</h2>
-                  <p className="text-xs text-muted">Complete audit trail of cancelled transactions and reversal reasons</p>
+                  <h2 className="saas-page-title">Refunds</h2>
+                  <p className="text-xs text-muted">Audit trail of voided and refunded transactions</p>
                 </div>
               </div>
 
-              <div className="table-responsive desktop-table-view" style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <table style={{ width: '100%', minWidth: '600px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
+              <TableScrollContainer
+                className="desktop-table-view"
+                style={{ background: 'var(--color-surface)', borderRadius: '12px', border: '1px solid var(--color-border)' }}
+              >
+                <table style={{ width: '100%', minWidth: '640px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
                   <thead>
                     <tr style={{ background: 'var(--color-surface-muted)', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
                       <th style={{ padding: '12px 16px' }}>INVOICE #</th>
@@ -1978,7 +1959,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                           <td style={{ padding: '12px 16px', color: 'var(--color-text)' }}>
                             {new Date(v.voided_at || v.created_at).toLocaleDateString('en-IN')}
                           </td>
-                          <td style={{ padding: '12px 16px', fontWeight: 800, color: 'var(--color-danger)' }} className="mono">
+                          <td style={{ padding: '12px 16px', fontWeight: 700, color: 'var(--color-danger)' }} className="mono">
                             ₹{Number(v.grand_total || 0).toFixed(2)}
                           </td>
                           <td style={{ padding: '12px 16px' }}>
@@ -1992,15 +1973,16 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                     )}
                   </tbody>
                 </table>
-              </div>
+              </TableScrollContainer>
 
               {/* Refunds Mobile Cards */}
               <div className="saas-mobile-refunds-list">
                 {invoices.filter((i) => i.payment_status === 'VOIDED' || i.payment_status === 'REFUNDED').length === 0 ? (
-                  <div className="saas-empty-orders" style={{ padding: '24px' }}>
-                    <div style={{ fontSize: '2rem', marginBottom: '6px' }}>↩️</div>
-                    <div style={{ fontWeight: 600 }}>No voided or refunded invoices.</div>
-                  </div>
+                  <EmptyState
+                    icon={<Undo2 className="ui-icon" aria-hidden="true" />}
+                    title="No Refunded Invoices"
+                    description="Voided or refunded invoices will appear here."
+                  />
                 ) : (
                   invoices
                     .filter((i) => i.payment_status === 'VOIDED' || i.payment_status === 'REFUNDED')
@@ -2013,10 +1995,10 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                           </span>
                         </div>
                         <div className="saas-inv-mobile-body">
-                          <div className="saas-inv-mobile-meta">
-                            <span>📦 {v.order_type === 'DINE_IN' ? (v.table_number_snapshot || 'Dine-in') : (v.parcel_order_number || 'Parcel')}</span>
-                            <span>📅 {new Date(v.voided_at || v.created_at).toLocaleDateString('en-IN')}</span>
-                            {v.void_reason && <span style={{ color: 'var(--color-text-muted)', fontSize: '0.75rem' }}>Reason: {v.void_reason}</span>}
+                          <div className="saas-inv-mobile-meta text-xs text-muted">
+                            <span>Order: {v.order_type === 'DINE_IN' ? (v.table_number_snapshot || 'Dine-in') : (v.parcel_order_number || 'Parcel')}</span>
+                            <span>Date: {new Date(v.voided_at || v.created_at).toLocaleDateString('en-IN')}</span>
+                            {v.void_reason && <span>Reason: {v.void_reason}</span>}
                           </div>
                           <div className="mono font-bold" style={{ fontSize: '1.05rem', color: 'var(--color-danger)' }}>
                             ₹{Number(v.grand_total || 0).toFixed(2)}

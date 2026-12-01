@@ -3,6 +3,7 @@ import { Button } from '../common/Button';
 import { Modal } from '../common/Modal';
 import { Badge } from '../common/Badge';
 import { Alert } from '../common/Alert';
+import { TableScrollContainer } from '../common/PagePrimitives';
 import { api } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 
@@ -169,7 +170,7 @@ export function CompanyBrandAdmin() {
 
       {/* 1. Company Profile Card */}
       <div className="admin-table-card" style={{ padding: '20px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '16px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '16px', flexWrap: 'wrap', gap: '10px' }}>
           <div>
             <span className="section-label">Tenant Entity Profile</span>
             <h3 style={{ fontSize: '1.3rem', color: 'var(--color-heading)' }}>{company?.legal_name || 'Cafe Company'}</h3>
@@ -178,7 +179,7 @@ export function CompanyBrandAdmin() {
             )}
           </div>
           <Button variant="secondary" size="sm" onClick={handleOpenEditCompany}>
-            ✏️ Edit Profile
+            Edit Profile
           </Button>
         </div>
 
@@ -226,49 +227,51 @@ export function CompanyBrandAdmin() {
 
         {/* Brands Desktop Table */}
         <div className="admin-table-card desktop-table-view">
-          <table className="admin-table">
-            <thead>
-              <tr>
-                <th>Brand Name</th>
-                <th>Code</th>
-                <th>Description</th>
-                <th>Order</th>
-                <th>Status</th>
-                <th style={{ textAlign: 'right' }}>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {brands.map((b) => {
-                const isBrandActive = b.isActive !== undefined ? Boolean(b.isActive) : Boolean(b.is_active);
-                const displayOrder = b.displayOrder !== undefined ? b.displayOrder : b.display_order;
-                return (
-                  <tr key={b.id}>
-                    <td className="font-bold">{b.name}</td>
-                    <td className="mono text-xs">{b.code}</td>
-                    <td className="text-secondary text-sm">{b.description || '—'}</td>
-                    <td>{displayOrder}</td>
-                    <td>
-                      <Badge status={isBrandActive ? 'ACTIVE' : 'INACTIVE'} />
-                    </td>
-                    <td style={{ textAlign: 'right' }}>
-                      <div style={{ display: 'inline-flex', gap: '6px' }}>
-                        <Button variant="outline" size="sm" onClick={() => handleOpenEditBrand(b)}>
-                          Edit
-                        </Button>
-                        <Button
-                          variant={isBrandActive ? 'danger' : 'success'}
-                          size="sm"
-                          onClick={() => handleToggleBrandStatus(b)}
-                        >
-                          {isBrandActive ? 'Deactivate' : 'Activate'}
-                        </Button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <TableScrollContainer>
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Brand Name</th>
+                  <th>Code</th>
+                  <th>Description</th>
+                  <th>Order</th>
+                  <th>Status</th>
+                  <th style={{ textAlign: 'right' }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {brands.map((b) => {
+                  const isBrandActive = b.isActive !== undefined ? Boolean(b.isActive) : Boolean(b.is_active);
+                  const displayOrder = b.displayOrder !== undefined ? b.displayOrder : b.display_order;
+                  return (
+                    <tr key={b.id}>
+                      <td className="font-bold">{b.name}</td>
+                      <td className="mono text-xs">{b.code}</td>
+                      <td className="text-secondary text-sm">{b.description || '—'}</td>
+                      <td>{displayOrder}</td>
+                      <td>
+                        <Badge status={isBrandActive ? 'ACTIVE' : 'INACTIVE'} />
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        <div style={{ display: 'inline-flex', gap: '6px' }}>
+                          <Button variant="outline" size="sm" onClick={() => handleOpenEditBrand(b)}>
+                            Edit
+                          </Button>
+                          <Button
+                            variant={isBrandActive ? 'danger' : 'success'}
+                            size="sm"
+                            onClick={() => handleToggleBrandStatus(b)}
+                          >
+                            {isBrandActive ? 'Deactivate' : 'Activate'}
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </TableScrollContainer>
         </div>
 
         {/* Brands Mobile Card View */}
