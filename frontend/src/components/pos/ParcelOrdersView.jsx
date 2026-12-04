@@ -14,9 +14,10 @@ function formatMoney(val) {
 
 export function ParcelOrdersView({ onBack, onLoadIntoPos = null }) {
   const { hasRole, hasPermission } = useAuth();
-  const canReopen = hasRole('ADMIN', 'STORE_MANAGER') || hasPermission('orders:parcel_reopen');
-  const canCancelOrder = hasRole('ADMIN', 'STORE_MANAGER') || hasPermission('orders:cancel_parcel');
-  const canCancelItems = hasRole('ADMIN', 'STORE_MANAGER') || hasPermission('orders:cancel_items');
+  const isAdminOrManager = hasRole('ADMIN', 'STORE_MANAGER');
+  const canReopen = hasRole('ADMIN', 'STORE_MANAGER', 'CASHIER') || hasPermission('orders:parcel_reopen');
+  const canCancelOrder = hasRole('ADMIN', 'STORE_MANAGER', 'CASHIER') || hasPermission('orders:cancel_parcel');
+  const canCancelItems = hasRole('ADMIN', 'STORE_MANAGER', 'CASHIER') || hasPermission('orders:cancel_items');
 
   const [tab, setTab] = useState('active'); // 'active' | 'completed'
   const [preset, setPreset] = useState('today');
@@ -341,7 +342,7 @@ export function ParcelOrdersView({ onBack, onLoadIntoPos = null }) {
                   orders.map((ord) => {
                     const activeItems = (ord.items || []).filter((i) => i.kot_status !== 'CANCELLED' && i.quantity > 0);
                     const isEligibleForReopen = canReopen && ord.status !== 'CANCELLED' && ord.invoice_payment_status !== 'VOIDED';
-                    const isEligibleForCancel = (canCancelOrder || canCancelItems) && ord.status !== 'CANCELLED' && ord.invoice_payment_status !== 'PAID';
+                    const isEligibleForCancel = (canCancelOrder || canCancelItems) && ord.status !== 'CANCELLED' && (isAdminOrManager || ord.invoice_payment_status !== 'PAID');
 
                     return (
                       <tr key={ord.id}>

@@ -1394,41 +1394,48 @@ async function dispatchCancellationKot(client, {
     }
   }
 
-  // 2. Append-only order_cancellations record
+  // 2. Append-only order_cancellations record (with savepoint so pre-038 schemas still dispatch cancellation KOT)
   const cancellationId = crypto.randomUUID();
-  await client.query(
-    `INSERT INTO order_cancellations (
-       id, company_id, order_type, cancellation_scope, order_reference,
-       table_session_id, table_number, parcel_order_id, invoice_id,
-       original_kot_id, original_kot_number, print_job_id,
-       cancelled_by_user_id, cancelled_by_username, cancelled_by_name, cancelled_by_role,
-       reason, cancelled_items
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
-    [
-      cancellationId,
-      companyId,
-      orderType,
-      cancellationScope,
-      orderReference,
-      tableSessionId,
-      tableNumber,
-      parcelOrderId,
-      invoiceId,
-      originalKotId,
-      originalKotNumber,
-      createdJobs[0]?.printJobId || null,
-      userId,
-      userUsername || 'staff',
-      userName || 'Staff',
-      userRole || 'STAFF',
-      cleanReason,
-      JSON.stringify(cancelledItems.map((i) => ({
-        itemName: i.itemName,
-        brandName: i.brandName || null,
-        quantity: i.quantity
-      })))
-    ]
-  );
+  try {
+    await client.query('SAVEPOINT sp_order_cancel');
+    await client.query(
+      `INSERT INTO order_cancellations (
+         id, company_id, order_type, cancellation_scope, order_reference,
+         table_session_id, table_number, parcel_order_id, invoice_id,
+         original_kot_id, original_kot_number, print_job_id,
+         cancelled_by_user_id, cancelled_by_username, cancelled_by_name, cancelled_by_role,
+         reason, cancelled_items
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+      [
+        cancellationId,
+        companyId,
+        orderType,
+        cancellationScope,
+        orderReference,
+        tableSessionId,
+        tableNumber,
+        parcelOrderId,
+        invoiceId,
+        originalKotId,
+        originalKotNumber,
+        createdJobs[0]?.printJobId || null,
+        userId,
+        userUsername || 'staff',
+        userName || 'Staff',
+        userRole || 'STAFF',
+        cleanReason,
+        JSON.stringify(cancelledItems.map((i) => ({
+          itemName: i.itemName,
+          brandName: i.brandName || null,
+          quantity: i.quantity
+        })))
+      ]
+    );
+    await client.query('RELEASE SAVEPOINT sp_order_cancel');
+  } catch (err) {
+    await client.query('ROLLBACK TO SAVEPOINT sp_order_cancel').catch(() => {});
+    if (err.code !== '42P01') throw err;
+  }
 
   return {
     cancellationId,
