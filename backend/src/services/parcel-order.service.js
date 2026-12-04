@@ -348,6 +348,125 @@ async function syncParcelOrderFromInvoice(client, {
 }
 
 /**
+ * Fallback/legacy reader for parcel orders stored in invoices & kots
+ * (used when migration 038 is not yet applied or for pre-038 parcel records).
+ */
+async function listLegacyParcelOrders(companyId, { tab = 'active', search = '', range, excludeRefs = new Set() }, dbPool = pool) {
+  const params = [companyId, range.start, range.end];
+  let invSearch = '';
+  if (search && String(search).trim()) {
+    params.push(`%${String(search).trim()}%`);
+    const idx = params.length;
+    invSearch = `AND (
+      COALESCE(i.parcel_order_number, '') ILIKE $${idx}
+      OR COALESCE(i.invoice_number, '') ILIKE $${idx}
+      OR COALESCE(i.customer_name, '') ILIKE $${idx}
+    )`;
+  }
+
+  const invStatusClause = tab === 'completed'
+    ? `i.payment_status IN ('PAID', 'VOIDED')`
+    : tab === 'all'
+    ? `TRUE`
+    : `i.payment_status = 'PENDING'`;
+
+  const invRes = await dbPool.query(
+    `SELECT
+       i.id,
+       COALESCE(NULLIF(TRIM(i.parcel_order_number), ''), i.invoice_number) AS parcel_order_number,
+       i.cashier_id,
+       COALESCE(i.cashier_name_snapshot, u.full_name, 'Cashier') AS cashier_name_snapshot,
+       i.customer_name,
+       NULL::varchar AS customer_phone,
+       i.id AS invoice_id,
+       i.invoice_number,
+       i.payment_status AS invoice_payment_status,
+       i.grand_total AS invoice_grand_total,
+       i.grand_total AS total_amount,
+       i.created_at,
+       i.updated_at,
+       CASE
+         WHEN i.payment_status = 'VOIDED' THEN 'CANCELLED'
+         WHEN i.payment_status = 'PAID' THEN 'COMPLETED'
+         ELSE 'CREATED'
+       END AS status
+     FROM invoices i
+     LEFT JOIN users u ON u.id = i.cashier_id
+     WHERE i.company_id = $1
+       AND COALESCE(i.order_type, 'PARCEL') = 'PARCEL'
+       AND COALESCE(i.is_deleted, FALSE) = FALSE
+       AND i.created_at >= $2
+       AND i.created_at < $3
+       AND ${invStatusClause}
+       ${invSearch}
+     ORDER BY i.created_at DESC
+     LIMIT 150`,
+    params
+  );
+
+  const filteredInvs = (invRes.rows || []).filter((r) => !excludeRefs.has(r.parcel_order_number));
+  const invIds = filteredInvs.map((r) => r.id);
+  const parcelRefs = filteredInvs.map((r) => r.parcel_order_number).filter(Boolean);
+
+  const [itemsRes, kotsRes] = await Promise.all([
+    invIds.length > 0
+      ? dbPool.query(
+          `SELECT
+             ii.id,
+             ii.invoice_id,
+             ii.product_id,
+             ii.product_name_snapshot,
+             ii.brand_name_snapshot,
+             ii.unit_price_gross AS unit_price,
+             ii.quantity,
+             ii.quantity AS sent_quantity,
+             TRUE AS is_kitchen_item,
+             'SENT'::varchar AS kot_status
+           FROM invoice_items ii
+           WHERE ii.invoice_id = ANY($1::uuid[])
+           ORDER BY ii.id ASC`,
+          [invIds]
+        )
+      : Promise.resolve({ rows: [] }),
+    parcelRefs.length > 0
+      ? dbPool.query(
+          `SELECT id, kot_number, parcel_order_number, batch_number, status, is_additional, is_reprint, created_at
+           FROM kots
+           WHERE company_id = $1 AND parcel_order_number = ANY($2::varchar[])
+           ORDER BY batch_number ASC, created_at ASC`,
+          [companyId, parcelRefs]
+        )
+      : Promise.resolve({ rows: [] })
+  ]);
+
+  const itemsByInv = new Map();
+  for (const it of itemsRes.rows || []) {
+    if (!itemsByInv.has(it.invoice_id)) itemsByInv.set(it.invoice_id, []);
+    itemsByInv.get(it.invoice_id).push(it);
+  }
+  const kotsByRef = new Map();
+  for (const k of kotsRes.rows || []) {
+    if (!kotsByRef.has(k.parcel_order_number)) kotsByRef.set(k.parcel_order_number, []);
+    kotsByRef.get(k.parcel_order_number).push(k);
+  }
+
+  return filteredInvs.map((o) => {
+    const kots = kotsByRef.get(o.parcel_order_number) || [];
+    const kotStatus = o.status === 'CANCELLED' ? 'CANCELLED' : (kots.length > 0 ? 'KOT_SENT' : 'NONE');
+    const resolvedStatus = o.status === 'CREATED' && kots.length > 0 ? 'KOT_SENT' : o.status;
+    return {
+      ...o,
+      status: resolvedStatus,
+      kot_status: kotStatus,
+      revision_number: 1,
+      is_legacy_record: true,
+      items: itemsByInv.get(o.id) || [],
+      kots
+    };
+  });
+}
+
+/**
  * Lists parcel orders (active or completed/cancelled) with search and date filtering.
  */
 async function listParcelOrders(companyId, options = {}, dbPool = pool) {
@@ -402,13 +521,17 @@ async function listParcelOrders(companyId, options = {}, dbPool = pool) {
     );
   } catch (err) {
     if (err.code === '42P01') {
-      return { period: range, orders: [] };
+      const legacyOrders = await listLegacyParcelOrders(companyId, { tab, search, range }, dbPool);
+      return { period: range, orders: legacyOrders };
     }
     throw err;
   }
 
+  const syncedRefs = new Set((ordersRes.rows || []).map((r) => r.parcel_order_number));
+  const legacyOrders = await listLegacyParcelOrders(companyId, { tab, search, range, excludeRefs: syncedRefs }, dbPool);
+
   if (ordersRes.rows.length === 0) {
-    return { period: range, orders: [] };
+    return { period: range, orders: legacyOrders };
   }
 
   const orderIds = ordersRes.rows.map((r) => r.id);
@@ -442,13 +565,17 @@ async function listParcelOrders(companyId, options = {}, dbPool = pool) {
     kotsByRef.get(k.parcel_order_number).push(k);
   }
 
-  const orders = ordersRes.rows.map((o) => ({
+  const primaryOrders = ordersRes.rows.map((o) => ({
     ...o,
     items: itemsByOrder.get(o.id) || [],
     kots: kotsByRef.get(o.parcel_order_number) || []
   }));
 
-  return { period: range, orders };
+  const combined = [...primaryOrders, ...legacyOrders].sort(
+    (a, b) => new Date(b.created_at) - new Date(a.created_at)
+  );
+
+  return { period: range, orders: combined };
 }
 
 /**
@@ -459,16 +586,71 @@ async function getParcelOrderDetail(companyId, parcelOrderId, dbPool = pool) {
     throw new ParcelOrderError('Parcel order not found.', 'PARCEL_ORDER_NOT_FOUND', 404);
   }
 
-  const res = await dbPool.query(
-    `SELECT po.*, inv.invoice_number, inv.payment_status AS invoice_payment_status, inv.grand_total AS invoice_grand_total
-     FROM parcel_orders po
-     LEFT JOIN invoices inv ON inv.id = po.invoice_id
-     WHERE po.id = $1 AND po.company_id = $2`,
-    [parcelOrderId, companyId]
-  );
+  let res;
+  try {
+    res = await dbPool.query(
+      `SELECT po.*, inv.invoice_number, inv.payment_status AS invoice_payment_status, inv.grand_total AS invoice_grand_total
+       FROM parcel_orders po
+       LEFT JOIN invoices inv ON inv.id = po.invoice_id
+       WHERE po.id = $1 AND po.company_id = $2`,
+      [parcelOrderId, companyId]
+    );
+  } catch (err) {
+    if (err.code !== '42P01') throw err;
+    res = { rows: [] };
+  }
 
   if (res.rows.length === 0) {
-    throw new ParcelOrderError('Parcel order not found.', 'PARCEL_ORDER_NOT_FOUND', 404);
+    const invRes = await dbPool.query(
+      `SELECT
+         i.id,
+         COALESCE(NULLIF(TRIM(i.parcel_order_number), ''), i.invoice_number) AS parcel_order_number,
+         i.cashier_id,
+         COALESCE(i.cashier_name_snapshot, 'Cashier') AS cashier_name_snapshot,
+         i.customer_name,
+         i.id AS invoice_id,
+         i.invoice_number,
+         i.payment_status AS invoice_payment_status,
+         i.grand_total AS invoice_grand_total,
+         i.grand_total AS total_amount,
+         i.created_at,
+         CASE
+           WHEN i.payment_status = 'VOIDED' THEN 'CANCELLED'
+           WHEN i.payment_status = 'PAID' THEN 'COMPLETED'
+           ELSE 'CREATED'
+         END AS status
+       FROM invoices i
+       WHERE i.id = $1 AND i.company_id = $2 AND COALESCE(i.order_type, 'PARCEL') = 'PARCEL' AND COALESCE(i.is_deleted, FALSE) = FALSE`,
+      [parcelOrderId, companyId]
+    );
+    if (invRes.rows.length === 0) {
+      throw new ParcelOrderError('Parcel order not found.', 'PARCEL_ORDER_NOT_FOUND', 404);
+    }
+    const legacy = invRes.rows[0];
+    const [itemsRes, kotsRes] = await Promise.all([
+      dbPool.query(
+        `SELECT id, product_id, product_name_snapshot, brand_name_snapshot, unit_price_gross AS unit_price,
+                quantity, quantity AS sent_quantity, TRUE AS is_kitchen_item, 'SENT'::varchar AS kot_status
+         FROM invoice_items WHERE invoice_id = $1 ORDER BY id ASC`,
+        [legacy.id]
+      ),
+      dbPool.query(
+        `SELECT k.*, '[]'::json AS items FROM kots k
+         WHERE k.company_id = $1 AND k.parcel_order_number = $2
+         ORDER BY k.batch_number ASC, k.created_at ASC`,
+        [companyId, legacy.parcel_order_number]
+      )
+    ]);
+    return {
+      ...legacy,
+      kot_status: kotsRes.rows.length > 0 ? 'KOT_SENT' : 'NONE',
+      revision_number: 1,
+      is_legacy_record: true,
+      items: itemsRes.rows,
+      kots: kotsRes.rows,
+      revisions: [],
+      cancellations: []
+    };
   }
 
   const order = res.rows[0];
