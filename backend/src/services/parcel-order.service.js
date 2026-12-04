@@ -886,7 +886,7 @@ async function reopenParcelOrder(companyId, userId, parcelOrderId, { reason = 'C
 
     let orderRes;
     try {
-      await client.query('SAVEPOINT sp_parcel_cancel_lookup');
+      await client.query('SAVEPOINT sp_parcel_reopen_lookup');
       orderRes = await client.query(
         `SELECT po.*, inv.payment_status AS invoice_payment_status
          FROM parcel_orders po
@@ -895,197 +895,61 @@ async function reopenParcelOrder(companyId, userId, parcelOrderId, { reason = 'C
          FOR UPDATE OF po`,
         [parcelOrderId, companyId]
       );
-      await client.query('RELEASE SAVEPOINT sp_parcel_cancel_lookup');
+      await client.query('RELEASE SAVEPOINT sp_parcel_reopen_lookup');
     } catch (lookupErr) {
-      await client.query('ROLLBACK TO SAVEPOINT sp_parcel_cancel_lookup').catch(() => {});
+      await client.query('ROLLBACK TO SAVEPOINT sp_parcel_reopen_lookup').catch(() => {});
       if (lookupErr.code !== '42P01') throw lookupErr;
       orderRes = { rows: [] };
     }
 
     if (orderRes.rows.length === 0) {
-      // Legacy fallback: cancel parcel invoice stored directly in invoices (pre-038)
+      // Legacy fallback: allow reopening pre-038 parcel invoices or KOT-only parcel orders
       const invRes = await client.query(
-        `SELECT i.id, i.invoice_number, i.parcel_order_number, i.payment_status, i.grand_total
-         FROM invoices i
-         WHERE i.id = $1 AND i.company_id = $2 AND COALESCE(i.order_type, 'PARCEL') = 'PARCEL' AND COALESCE(i.is_deleted, FALSE) = FALSE
-         FOR UPDATE OF i`,
+        `SELECT id, invoice_number, parcel_order_number, payment_status
+         FROM invoices
+         WHERE id = $1 AND company_id = $2 AND COALESCE(order_type, 'PARCEL') = 'PARCEL' AND COALESCE(is_deleted, FALSE) = FALSE`,
         [parcelOrderId, companyId]
       );
-      if (invRes.rows.length === 0) {
-        // Legacy KOT-only parcel order cancellation (before invoice was created)
-        const kotLookupRes = await client.query(
-          `SELECT id, parcel_order_number, kot_number, status
-           FROM kots
-           WHERE id = $1 AND company_id = $2 AND order_type = 'PARCEL'
-           FOR UPDATE`,
-          [parcelOrderId, companyId]
-        );
-        if (kotLookupRes.rows.length === 0) {
-          throw new ParcelOrderError('Parcel order not found.', 'PARCEL_ORDER_NOT_FOUND', 404);
+      if (invRes.rows.length > 0) {
+        const inv = invRes.rows[0];
+        if (inv.payment_status === 'VOIDED') {
+          throw new ParcelOrderError('Cancelled or voided parcel orders cannot be reopened.', 'ORDER_CANCELLED_CANNOT_REOPEN', 409);
         }
-        const kotRow = kotLookupRes.rows[0];
-        if (kotRow.status === 'CANCELLED') {
-          throw new ParcelOrderError('Parcel order is already cancelled.', 'ORDER_ALREADY_CANCELLED', 409);
-        }
-
-        const userRes = await client.query(`SELECT full_name, username FROM users WHERE id = $1`, [userId]);
-        const userName = userRes.rows[0]?.full_name || userRes.rows[0]?.username || 'Cashier';
-        const userUsername = userRes.rows[0]?.username || 'cashier';
-
-        const kiRes = await client.query(
-          `SELECT ki.item_name_snapshot, ki.brand_name_snapshot, ki.quantity, p.category_id
-           FROM kot_items ki
-           LEFT JOIN products p ON p.company_id = $1 AND p.name = ki.item_name_snapshot
-           WHERE ki.kot_id = $2`,
-          [companyId, kotRow.id]
-        );
-        const cancelledSummary = kiRes.rows.map((r) => ({
-          itemName: r.item_name_snapshot,
-          brandName: r.brand_name_snapshot,
-          quantity: r.quantity,
-          categoryId: r.category_id
-        }));
-
-        await client.query(
-          `UPDATE kots SET status = 'CANCELLED'
-           WHERE company_id = $1 AND parcel_order_number = $2`,
-          [companyId, kotRow.parcel_order_number]
-        );
-
-        let cancelDispatch = null;
-        if (cancelledSummary.length > 0) {
-          cancelDispatch = await dispatchCancellationKot(client, {
-            companyId,
-            userId,
-            userName,
-            userUsername,
-            userRole: userRole || 'CASHIER',
-            orderType: 'PARCEL',
-            cancellationScope: 'FULL_ORDER',
-            orderReference: kotRow.parcel_order_number,
-            parcelOrderId: null,
-            parcelOrderNumber: kotRow.parcel_order_number,
-            invoiceId: null,
-            originalKotId: kotRow.id,
-            originalKotNumber: kotRow.kot_number,
-            reason: cleanReason,
-            cancelledItems: cancelledSummary
-          });
-        }
-
-        await client.query(
-          `INSERT INTO audit_logs (id, company_id, user_id, action, entity_type, entity_id, old_values, new_values)
-           VALUES ($1, $2, $3, 'PARCEL_ORDER_CANCELLED', 'KOT', $4, $5, $6)`,
-          [
-            crypto.randomUUID(),
-            companyId,
-            userId,
-            kotRow.id,
-            JSON.stringify({ status: kotRow.status, parcelOrderNumber: kotRow.parcel_order_number }),
-            JSON.stringify({ status: 'CANCELLED', reason: cleanReason, cancelledItems: cancelledSummary, printJobId: cancelDispatch?.printJobId || null })
-          ]
-        );
-
+        const parcelRef = inv.parcel_order_number || inv.invoice_number;
         await client.query('COMMIT');
         return {
-          parcelOrderId: kotRow.id,
-          parcelOrderNumber: kotRow.parcel_order_number,
-          status: 'CANCELLED',
-          isFullCancel: true,
-          updatedTotal: '0.00',
-          cancellationId: cancelDispatch?.cancellationId || null,
-          printJobId: cancelDispatch?.printJobId || null,
-          printJobs: cancelDispatch?.printJobs || [],
-          cancelledItems: cancelledSummary,
-          message: `Parcel order ${kotRow.parcel_order_number} cancelled${cancelDispatch ? ' and cancellation KOT sent to kitchen.' : '.'}`
+          parcelOrderId: inv.id,
+          parcelOrderNumber: parcelRef,
+          status: 'REOPENED',
+          revisionNumber: 2,
+          invoicePaid: inv.payment_status === 'PAID',
+          isLegacyRecord: true,
+          message: `Parcel order ${parcelRef} reopened for updates.`
         };
       }
-      const inv = invRes.rows[0];
-      if (inv.payment_status === 'VOIDED') {
-        throw new ParcelOrderError('Parcel order is already cancelled.', 'ORDER_ALREADY_CANCELLED', 409);
+
+      const kotRes = await client.query(
+        `SELECT id, parcel_order_number, status
+         FROM kots
+         WHERE id = $1 AND company_id = $2 AND order_type = 'PARCEL'`,
+        [parcelOrderId, companyId]
+      );
+      if (kotRes.rows.length === 0) {
+        throw new ParcelOrderError('Parcel order not found.', 'PARCEL_ORDER_NOT_FOUND', 404);
       }
-      if (inv.payment_status === 'PAID' && !['ADMIN', 'STORE_MANAGER'].includes(String(userRole || '').toUpperCase())) {
-        throw new ParcelOrderError('Paid parcel orders cannot be cancelled by a cashier. Issue a refund or contact a manager.', 'PAID_ORDER_CANCEL_FORBIDDEN', 403);
+      const kotRow = kotRes.rows[0];
+      if (kotRow.status === 'CANCELLED') {
+        throw new ParcelOrderError('Cancelled or voided parcel orders cannot be reopened.', 'ORDER_CANCELLED_CANNOT_REOPEN', 409);
       }
-
-      const userRes = await client.query(`SELECT full_name, username FROM users WHERE id = $1`, [userId]);
-      const userName = userRes.rows[0]?.full_name || userRes.rows[0]?.username || 'Cashier';
-      const userUsername = userRes.rows[0]?.username || 'cashier';
-
-      const invItemsRes = await client.query(
-        `SELECT ii.id, ii.item_name_snapshot, ii.brand_name_snapshot, ii.quantity, p.category_id
-         FROM invoice_items ii
-         LEFT JOIN products p ON p.id = ii.product_id
-         WHERE ii.invoice_id = $1`,
-        [inv.id]
-      );
-      const cancelledSummary = invItemsRes.rows.map((r) => ({
-        itemName: r.item_name_snapshot,
-        brandName: r.brand_name_snapshot,
-        quantity: r.quantity,
-        categoryId: r.category_id
-      }));
-
-      const parcelRef = inv.parcel_order_number || inv.invoice_number;
-      const latestKotRes = await client.query(
-        `SELECT id, kot_number FROM kots
-         WHERE company_id = $1 AND parcel_order_number = $2
-         ORDER BY batch_number DESC, created_at DESC LIMIT 1`,
-        [companyId, parcelRef]
-      );
-      const origKot = latestKotRes.rows[0] || null;
-
-      await client.query(
-        `UPDATE invoices SET payment_status = 'VOIDED' WHERE id = $1`,
-        [inv.id]
-      );
-
-      let cancelDispatch = null;
-      if (cancelledSummary.length > 0) {
-        cancelDispatch = await dispatchCancellationKot(client, {
-          companyId,
-          userId,
-          userName,
-          userUsername,
-          userRole: userRole || 'CASHIER',
-          orderType: 'PARCEL',
-          cancellationScope: 'FULL_ORDER',
-          orderReference: parcelRef,
-          parcelOrderId: null,
-          parcelOrderNumber: parcelRef,
-          invoiceId: inv.id,
-          originalKotId: origKot?.id || null,
-          originalKotNumber: origKot?.kot_number || null,
-          reason: cleanReason,
-          cancelledItems: cancelledSummary
-        });
-      }
-
-      await client.query(
-        `INSERT INTO audit_logs (id, company_id, user_id, action, entity_type, entity_id, old_values, new_values)
-         VALUES ($1, $2, $3, 'PARCEL_ORDER_CANCELLED', 'INVOICE', $4, $5, $6)`,
-        [
-          crypto.randomUUID(),
-          companyId,
-          userId,
-          inv.id,
-          JSON.stringify({ status: inv.payment_status, totalAmount: inv.grand_total }),
-          JSON.stringify({ status: 'VOIDED', reason: cleanReason, cancelledItems: cancelledSummary, printJobId: cancelDispatch?.printJobId || null })
-        ]
-      );
-
       await client.query('COMMIT');
       return {
-        parcelOrderId: inv.id,
-        parcelOrderNumber: parcelRef,
-        status: 'CANCELLED',
-        isFullCancel: true,
-        updatedTotal: '0.00',
-        cancellationId: cancelDispatch?.cancellationId || null,
-        printJobId: cancelDispatch?.printJobId || null,
-        printJobs: cancelDispatch?.printJobs || [],
-        cancelledItems: cancelledSummary,
-        message: `Parcel order ${parcelRef} cancelled${cancelDispatch ? ' and cancellation KOT sent to kitchen.' : '.'}`
+        parcelOrderId: kotRow.id,
+        parcelOrderNumber: kotRow.parcel_order_number,
+        status: 'REOPENED',
+        revisionNumber: 2,
+        invoicePaid: false,
+        isLegacyRecord: true,
+        message: `Parcel order ${kotRow.parcel_order_number} reopened for updates.`
       };
     }
 
@@ -1211,17 +1075,177 @@ async function updateReopenedParcelOrder(companyId, userId, parcelOrderId, {
       }
     }
 
-    const orderRes = await client.query(
-      `SELECT po.*, inv.payment_status AS invoice_payment_status, inv.grand_total AS invoice_grand_total
-       FROM parcel_orders po
-       LEFT JOIN invoices inv ON inv.id = po.invoice_id
-       WHERE po.id = $1 AND po.company_id = $2
-       FOR UPDATE OF po`,
-      [parcelOrderId, companyId]
-    );
+    let orderRes;
+    try {
+      await client.query('SAVEPOINT sp_parcel_update_lookup');
+      orderRes = await client.query(
+        `SELECT po.*, inv.payment_status AS invoice_payment_status, inv.grand_total AS invoice_grand_total
+         FROM parcel_orders po
+         LEFT JOIN invoices inv ON inv.id = po.invoice_id
+         WHERE po.id = $1 AND po.company_id = $2
+         FOR UPDATE OF po`,
+        [parcelOrderId, companyId]
+      );
+      await client.query('RELEASE SAVEPOINT sp_parcel_update_lookup');
+    } catch (lookupErr) {
+      await client.query('ROLLBACK TO SAVEPOINT sp_parcel_update_lookup').catch(() => {});
+      if (lookupErr.code !== '42P01') throw lookupErr;
+      orderRes = { rows: [] };
+    }
 
     if (orderRes.rows.length === 0) {
-      throw new ParcelOrderError('Parcel order not found.', 'PARCEL_ORDER_NOT_FOUND', 404);
+      // Legacy fallback: dispatch incremental KOT for pre-038 parcel invoices or KOT-only orders
+      let parcelRef = null;
+      let invoiceId = null;
+      let invoicePaid = false;
+
+      const invRes = await client.query(
+        `SELECT id, invoice_number, parcel_order_number, payment_status
+         FROM invoices
+         WHERE id = $1 AND company_id = $2 AND COALESCE(order_type, 'PARCEL') = 'PARCEL' AND COALESCE(is_deleted, FALSE) = FALSE`,
+        [parcelOrderId, companyId]
+      );
+      if (invRes.rows.length > 0) {
+        const inv = invRes.rows[0];
+        if (inv.payment_status === 'VOIDED') {
+          throw new ParcelOrderError('Cancelled parcel orders cannot be modified.', 'ORDER_CANCELLED', 409);
+        }
+        parcelRef = inv.parcel_order_number || inv.invoice_number;
+        invoiceId = inv.id;
+        invoicePaid = inv.payment_status === 'PAID';
+      } else {
+        const kotRes = await client.query(
+          `SELECT id, parcel_order_number, invoice_id, status
+           FROM kots
+           WHERE id = $1 AND company_id = $2 AND order_type = 'PARCEL'`,
+          [parcelOrderId, companyId]
+        );
+        if (kotRes.rows.length === 0) {
+          throw new ParcelOrderError('Parcel order not found.', 'PARCEL_ORDER_NOT_FOUND', 404);
+        }
+        const kotRow = kotRes.rows[0];
+        if (kotRow.status === 'CANCELLED') {
+          throw new ParcelOrderError('Cancelled parcel orders cannot be modified.', 'ORDER_CANCELLED', 409);
+        }
+        parcelRef = kotRow.parcel_order_number;
+        invoiceId = kotRow.invoice_id || null;
+      }
+
+      const userRes = await client.query(`SELECT full_name, username FROM users WHERE id = $1`, [userId]);
+      const cashierName = userRes.rows[0]?.full_name || userRes.rows[0]?.username || 'Cashier';
+
+      const productIds = items.map((i) => i.productId || i.product_id).filter(Boolean);
+      const prodRes = await client.query(
+        `SELECT p.id, p.name, p.base_price, p.is_kitchen_item, p.brand_id, p.category_id, b.name AS brand_name
+         FROM products p
+         JOIN brands b ON b.id = p.brand_id
+         WHERE p.id = ANY($1::uuid[]) AND p.company_id = $2 AND p.is_active = TRUE`,
+        [productIds, companyId]
+      );
+      const prodMap = new Map(prodRes.rows.map((p) => [p.id, p]));
+
+      const sentRes = await client.query(
+        `SELECT ki.item_name_snapshot, COALESCE(SUM(ki.quantity), 0)::int AS sent_qty
+         FROM kot_items ki
+         JOIN kots k ON k.id = ki.kot_id
+         WHERE k.company_id = $1 AND k.parcel_order_number = $2 AND COALESCE(k.status, 'ACTIVE') != 'CANCELLED'
+         GROUP BY ki.item_name_snapshot`,
+        [companyId, parcelRef]
+      );
+      const sentByName = new Map(sentRes.rows.map((r) => [r.item_name_snapshot, r.sent_qty]));
+
+      const incrementalKotItems = [];
+      let updatedTotalNum = 0;
+      let supplementalChargeAmount = 0;
+
+      for (const raw of items) {
+        const pid = raw.productId || raw.product_id;
+        const prod = prodMap.get(pid);
+        if (!prod) continue;
+        const requestedQty = parseInt(raw.quantity, 10) || 0;
+        const alreadySent = sentByName.get(prod.name) || 0;
+        updatedTotalNum += requestedQty * Number(prod.base_price);
+        const delta = Math.max(0, requestedQty - alreadySent);
+        if (delta > 0) {
+          supplementalChargeAmount += delta * Number(prod.base_price);
+          if (sendKot) {
+            incrementalKotItems.push({
+              productId: prod.id,
+              brandId: prod.brand_id,
+              brandName: prod.brand_name,
+              categoryId: prod.category_id,
+              itemName: prod.name,
+              quantity: delta,
+              notes: raw.notes || null
+            });
+          }
+        }
+      }
+
+      let newKotId = null;
+      let newKotNumber = null;
+      let kotDispatchResult = null;
+      if (sendKot && incrementalKotItems.length > 0) {
+        const batchRes = await client.query(
+          `SELECT COALESCE(MAX(batch_number), 0) + 1 AS next_batch
+           FROM kots WHERE company_id = $1 AND parcel_order_number = $2`,
+          [companyId, parcelRef]
+        );
+        const nextBatch = parseInt(batchRes.rows[0].next_batch, 10) || 2;
+        const isAdditional = nextBatch > 1;
+        const seqRes = await client.query(`SELECT fn_get_next_kot_sequence($1, 'PARCEL') AS seq`, [companyId]);
+        newKotNumber = `KOT-PCL-${String(seqRes.rows[0].seq).padStart(5, '0')}`;
+        newKotId = crypto.randomUUID();
+
+        await client.query(
+          `INSERT INTO kots (
+             id, company_id, invoice_id, order_type, parcel_order_number,
+             kot_number, cashier_id, is_reprint, reprint_count, batch_number, is_additional, status
+           ) VALUES ($1, $2, $3, 'PARCEL', $4, $5, $6, FALSE, 0, $7, $8, 'ACTIVE')`,
+          [newKotId, companyId, invoiceId, parcelRef, newKotNumber, userId, nextBatch, isAdditional]
+        );
+
+        for (const kItem of incrementalKotItems) {
+          await client.query(
+            `INSERT INTO kot_items (
+               id, kot_id, invoice_item_id, brand_id, brand_name_snapshot,
+               item_name_snapshot, quantity, preparation_notes
+             ) VALUES ($1, $2, NULL, $3, $4, $5, $6, $7)`,
+            [crypto.randomUUID(), newKotId, kItem.brandId, kItem.brandName, kItem.itemName, kItem.quantity, kItem.notes]
+          );
+        }
+
+        kotDispatchResult = await dispatchKotToKitchenPrinters(client, {
+          companyId,
+          kotId: newKotId,
+          kotNumber: newKotNumber,
+          orderType: 'PARCEL',
+          parcelOrderNumber: parcelRef,
+          tableNumber: null,
+          cashierName,
+          batchNumber: nextBatch,
+          items: incrementalKotItems,
+          watermark: isAdditional ? `** ADDITIONAL ORDER (BATCH #${nextBatch}) **` : null
+        });
+      }
+
+      await client.query('COMMIT');
+      return {
+        parcelOrderId,
+        parcelOrderNumber: parcelRef,
+        status: 'KOT_SENT',
+        revisionNumber: 2,
+        totalAmount: updatedTotalNum.toFixed(2),
+        supplementalChargeAmount: supplementalChargeAmount.toFixed(2),
+        invoicePaid,
+        kotId: newKotId,
+        kotNumber: newKotNumber,
+        kotDispatchedCount: incrementalKotItems.length,
+        printJobs: kotDispatchResult?.printJobs || [],
+        message: newKotNumber
+          ? `Additional KOT #${newKotNumber} sent for ${incrementalKotItems.length} item(s).`
+          : 'Parcel order updated successfully.'
+      };
     }
 
     const order = orderRes.rows[0];
