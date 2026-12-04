@@ -1427,7 +1427,7 @@ async function getCashierWiseSalesReport(companyId, options = {}, dbPool = pool)
     ref_agg AS (
       SELECT
         i.cashier_id,
-        COALESCE(SUM(rv.refund_amount), 0.00)::numeric(14,2) AS refund_amount,
+        COALESCE(SUM(rv.amount), 0.00)::numeric(14,2) AS refund_amount,
         COUNT(rv.id)::int AS refund_count
       FROM refund_vouchers rv
       JOIN invoices i ON i.id = rv.invoice_id
@@ -1599,7 +1599,7 @@ async function getCashierDetailReport(companyId, cashierId, options = {}, dbPool
          WHERE p.invoice_id = i.id AND p.status = 'SUCCESS'
        ), '') AS payment_modes,
        COALESCE((
-         SELECT SUM(rv.refund_amount)
+         SELECT SUM(rv.amount)
          FROM refund_vouchers rv
          WHERE rv.invoice_id = i.id AND rv.status = 'COMPLETED'
        ), 0.00)::numeric(14,2) AS refund_amount,
@@ -1607,7 +1607,7 @@ async function getCashierDetailReport(companyId, cashierId, options = {}, dbPool
          SELECT json_agg(json_build_object(
            'id', rv.id,
            'refundNumber', rv.refund_number,
-           'amount', rv.refund_amount,
+           'amount', rv.amount,
            'reason', rv.reason,
            'createdAt', rv.created_at
          ))
