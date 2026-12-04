@@ -6,11 +6,12 @@
 
 const express = require('express');
 const reportsService = require('../services/reports.service');
-const { authenticate } = require('../middleware/authenticate');
+const { createAuthMiddleware } = require('../middleware/authenticate');
 const { requirePermission } = require('../middleware/authorize');
 
-function createReportsRouter() {
+function createReportsRouter(dependencies = {}) {
   const router = express.Router();
+  const authenticate = createAuthMiddleware({ dbPool: dependencies.dbPool });
 
   // Helper to handle operational errors consistently
   function handleRouteError(err, req, res, next) {
@@ -236,18 +237,54 @@ function createReportsRouter() {
   router.get(
     '/cashier-wise',
     authenticate,
-    requirePermission('report:view'),
+    requirePermission('reports:cashier_wise'),
     async (req, res, next) => {
       const timestamp = new Date().toISOString();
       const requestId = req.id || null;
       try {
-        const { preset, startDate, endDate } = req.query;
+        const { preset, datePreset, startDate, endDate, search, sortBy, sortDir } = req.query;
         const result = await reportsService.getCashierWiseSalesReport(req.tenant.companyId, {
           preset,
+          datePreset,
+          startDate,
+          endDate,
+          search,
+          sortBy,
+          sortDir
+        }, dependencies.dbPool);
+        return res.status(200).json({
+          success: true,
+          data: result.cashiers,
+          summary: result.summary,
+          period: result.period,
+          meta: { timestamp, requestId, ...result.meta }
+        });
+      } catch (err) {
+        handleRouteError(err, req, res, next);
+      }
+    }
+  );
+
+  router.get(
+    '/cashier-wise/:cashierId',
+    authenticate,
+    requirePermission('reports:cashier_wise'),
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+      try {
+        const { preset, datePreset, startDate, endDate } = req.query;
+        const result = await reportsService.getCashierDetailReport(req.tenant.companyId, req.params.cashierId, {
+          preset,
+          datePreset,
           startDate,
           endDate
+        }, dependencies.dbPool);
+        return res.status(200).json({
+          success: true,
+          data: result,
+          meta: { timestamp, requestId, ...result.meta }
         });
-        return res.status(200).json({ success: true, data: result.cashiers, period: result.period, meta: { timestamp, requestId, ...result.meta } });
       } catch (err) {
         handleRouteError(err, req, res, next);
       }

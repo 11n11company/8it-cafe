@@ -6,7 +6,7 @@
 const express = require('express');
 const kotService = require('../services/kot.service');
 const { createAuthMiddleware } = require('../middleware/authenticate');
-const { requirePermission, authorizeRoles, enforceTenantIsolation } = require('../middleware/authorize');
+const { requirePermission, authorizeRoles, enforceTenantIsolation, normalizeRole } = require('../middleware/authorize');
 
 function createKotRouter(dependencies = {}) {
   const router = express.Router();
@@ -27,6 +27,34 @@ function createKotRouter(dependencies = {}) {
       try {
         const kots = await kotService.listRecentKots(req.tenant.companyId, req.query || {});
         return res.status(200).json({ success: true, data: kots, meta: { timestamp, requestId } });
+      } catch (err) {
+        return next(err);
+      }
+    }
+  );
+
+  /**
+   * GET /api/v1/kot/cancellations
+   * Lists order & item cancellation history scoped by user role.
+   */
+  router.get(
+    '/cancellations',
+    authenticate,
+    requirePermission('orders:view_cancellation_history'),
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+      try {
+        const rawRole = (req.user?.role && typeof req.user.role === 'object')
+          ? (req.user.role.code || req.user.role.name)
+          : req.user?.role;
+        const userRole = normalizeRole(rawRole || '');
+        const rows = await kotService.listOrderCancellations(req.tenant.companyId, {
+          userId: req.user.id,
+          userRole,
+          limit: req.query?.limit
+        });
+        return res.status(200).json({ success: true, data: rows, meta: { timestamp, requestId } });
       } catch (err) {
         return next(err);
       }

@@ -2,9 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { Badge } from '../common/Badge';
 import { useFullscreen } from '../../hooks/useFullscreen';
-import { BarChart3, ExternalLink, LogOut, Maximize, Minimize, ReceiptText, Settings, ShoppingCart, Users, UtensilsCrossed } from 'lucide-react';
+import { BarChart3, ExternalLink, LogOut, Maximize, Minimize, Package, ReceiptText, Settings, ShoppingCart, Users, UtensilsCrossed } from 'lucide-react';
 
-export function Header({ currentView, setView, onOpenSwitchCashier, onOpenInvoices }) {
+export function Header({ currentView, setView, onOpenSwitchCashier, onOpenInvoices, onOpenParcelOrders }) {
   const { user, company, role, hasPermission, hasRole, logout } = useAuth();
   const [currentTime, setCurrentTime] = useState('');
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -93,6 +93,17 @@ export function Header({ currentView, setView, onOpenSwitchCashier, onOpenInvoic
             <ReceiptText className="ui-icon" aria-hidden="true" />
             <span>Invoices</span>
           </button>
+
+          {onOpenParcelOrders && (hasRole('ADMIN', 'STORE_MANAGER', 'CASHIER') || hasPermission('orders:parcel_view')) && (
+            <button
+              type="button"
+              className={`nav-tab-btn ${currentView === 'parcel_orders' ? 'active' : ''}`}
+              onClick={() => onOpenParcelOrders()}
+            >
+              <Package className="ui-icon" aria-hidden="true" />
+              <span>Parcel Orders</span>
+            </button>
+          )}
 
           {canAccessAdmin && (
             <button

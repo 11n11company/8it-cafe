@@ -292,7 +292,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
   useEffect(() => {
     api.brands.list({ includeInactive: true })
       .then((res) => setBrands(res?.data || []))
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   // ---------------------------------------------------------------------------
@@ -361,40 +361,40 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
       const invoiceOrders = invoiceList
         .filter((inv) => !inv.is_deleted)
         .map((inv) => {
-        const isDineIn = inv.order_type === 'DINE_IN';
-        const status =
-          inv.payment_status === 'PAID'
-            ? 'COMPLETED'
-            : inv.payment_status === 'PENDING'
-            ? 'PENDING'
-            : 'CANCELLED';
-        const statusLabel =
-          { PAID: 'Paid', PENDING: 'Saved Draft', VOIDED: 'Voided', REFUNDED: 'Refunded' }[inv.payment_status] ||
-          inv.payment_status;
-        return {
-          id: inv.id,
-          orderNumber: (inv.invoice_number || '').replace(/^INV-/, ''),
-          invoiceNumber: inv.invoice_number,
-          source: 'INVOICE',
-          type: isDineIn ? 'Dine In' : 'Take Away',
-          tableNo: isDineIn ? String(inv.table_number_snapshot || '').replace(/^Table\s*/i, '') || null : null,
-          reference: isDineIn ? inv.invoice_number : (inv.parcel_order_number || inv.invoice_number),
-          time: formatTime(inv.created_at),
-          createdAt: inv.created_at,
-          status,
-          statusLabel,
-          paymentStatus: inv.payment_status,
-          paymentMethod: inv.payment_method,
-          grandTotal: Number(inv.grand_total || 0).toFixed(2),
-          cashier: inv.cashier_name_snapshot || '—',
-          rawInvoice: inv,
-          items: (inv.items || []).map((it) => ({
-            name: it.item_name_snapshot,
-            quantity: it.quantity,
-            notes: null
-          }))
-        };
-      });
+          const isDineIn = inv.order_type === 'DINE_IN';
+          const status =
+            inv.payment_status === 'PAID'
+              ? 'COMPLETED'
+              : inv.payment_status === 'PENDING'
+                ? 'PENDING'
+                : 'CANCELLED';
+          const statusLabel =
+            { PAID: 'Paid', PENDING: 'Saved Draft', VOIDED: 'Voided', REFUNDED: 'Refunded' }[inv.payment_status] ||
+            inv.payment_status;
+          return {
+            id: inv.id,
+            orderNumber: (inv.invoice_number || '').replace(/^INV-/, ''),
+            invoiceNumber: inv.invoice_number,
+            source: 'INVOICE',
+            type: isDineIn ? 'Dine In' : 'Take Away',
+            tableNo: isDineIn ? String(inv.table_number_snapshot || '').replace(/^Table\s*/i, '') || null : null,
+            reference: isDineIn ? inv.invoice_number : (inv.parcel_order_number || inv.invoice_number),
+            time: formatTime(inv.created_at),
+            createdAt: inv.created_at,
+            status,
+            statusLabel,
+            paymentStatus: inv.payment_status,
+            paymentMethod: inv.payment_method,
+            grandTotal: Number(inv.grand_total || 0).toFixed(2),
+            cashier: inv.cashier_name_snapshot || '—',
+            rawInvoice: inv,
+            items: (inv.items || []).map((it) => ({
+              name: it.item_name_snapshot,
+              quantity: it.quantity,
+              notes: null
+            }))
+          };
+        });
 
       setOrders([...liveTableOrders, ...invoiceOrders]);
       setOrdersError(null);
@@ -821,62 +821,62 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             </div>
           </section>
         ) : (
-        <header className="saas-top-header">
-          <div className="saas-top-left">
-            <button
-              type="button"
-              className="saas-header-menu-btn"
-              onClick={() => setSidebarOpen((prev) => !prev)}
-              title={sidebarOpen ? "Close Sidebar" : "Open Sidebar"}
-              aria-label="Toggle Sidebar Navigation"
-            >
-              <Menu className="ui-icon" aria-hidden="true" />
-            </button>
-            <div>
-              <h1 className="saas-header-title">{(PAGE_META[activeTab] || PAGE_META.dashboard).title}</h1>
-              <p className="saas-header-desc">{(PAGE_META[activeTab] || PAGE_META.dashboard).desc}</p>
-            </div>
-          </div>
-
-          <div className="saas-top-right">
-            <button
-              type="button"
-              className="saas-pill-btn saas-fullscreen-btn"
-              onClick={toggleFullscreen}
-              title={isFullscreen ? "Exit Fullscreen" : "Fullscreen Mode (Tablet)"}
-              aria-label="Toggle Fullscreen Mode"
-            >
-              {isFullscreen ? <Minimize className="ui-icon" aria-hidden="true" /> : <Maximize className="ui-icon" aria-hidden="true" />}
-              <span className="saas-fullscreen-text">{isFullscreen ? 'Exit Full' : 'Full Screen'}</span>
-            </button>
-
-            <div className="saas-clock">{currentTime}</div>
-
-            {onOpenSwitchCashier && (
+          <header className="saas-top-header">
+            <div className="saas-top-left">
               <button
                 type="button"
-                className="saas-pill-btn saas-switch-btn"
-                onClick={onOpenSwitchCashier}
-                title="Switch User (4-Digit PIN)"
-                aria-label="Switch User"
+                className="saas-header-menu-btn"
+                onClick={() => setSidebarOpen((prev) => !prev)}
+                title={sidebarOpen ? "Close Sidebar" : "Open Sidebar"}
+                aria-label="Toggle Sidebar Navigation"
               >
-                <UserRoundCog className="ui-icon" aria-hidden="true" />
-                <span className="saas-btn-text">Switch User</span>
+                <Menu className="ui-icon" aria-hidden="true" />
               </button>
-            )}
+              <div>
+                <h1 className="saas-header-title">{(PAGE_META[activeTab] || PAGE_META.dashboard).title}</h1>
+                <p className="saas-header-desc">{(PAGE_META[activeTab] || PAGE_META.dashboard).desc}</p>
+              </div>
+            </div>
 
-            <button
-              type="button"
-              className="saas-pill-btn danger saas-logout-btn"
-              onClick={logout}
-              title="Logout session"
-              aria-label="Sign Out"
-            >
-              <LogOut className="ui-icon" aria-hidden="true" />
-              <span className="saas-btn-text">Sign Out</span>
-            </button>
-          </div>
-        </header>
+            <div className="saas-top-right">
+              <button
+                type="button"
+                className="saas-pill-btn saas-fullscreen-btn"
+                onClick={toggleFullscreen}
+                title={isFullscreen ? "Exit Fullscreen" : "Fullscreen Mode (Tablet)"}
+                aria-label="Toggle Fullscreen Mode"
+              >
+                {isFullscreen ? <Minimize className="ui-icon" aria-hidden="true" /> : <Maximize className="ui-icon" aria-hidden="true" />}
+                <span className="saas-fullscreen-text">{isFullscreen ? 'Exit Full' : 'Full Screen'}</span>
+              </button>
+
+              <div className="saas-clock">{currentTime}</div>
+
+              {onOpenSwitchCashier && (
+                <button
+                  type="button"
+                  className="saas-pill-btn saas-switch-btn"
+                  onClick={onOpenSwitchCashier}
+                  title="Switch User (4-Digit PIN)"
+                  aria-label="Switch User"
+                >
+                  <UserRoundCog className="ui-icon" aria-hidden="true" />
+                  <span className="saas-btn-text">Switch User</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="saas-pill-btn danger saas-logout-btn"
+                onClick={logout}
+                title="Logout session"
+                aria-label="Sign Out"
+              >
+                <LogOut className="ui-icon" aria-hidden="true" />
+                <span className="saas-btn-text">Sign Out</span>
+              </button>
+            </div>
+          </header>
         )}
 
         {/* Workspace Body Area */}
@@ -1058,12 +1058,11 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                           <span className="saas-total-amount">₹{ord.grandTotal}</span>
                         </div>
 
-                        <span className={`ui-badge ${
-                          ord.status === 'COMPLETED' ? 'ui-badge--success'
-                            : ord.status === 'CANCELLED' ? 'ui-badge--danger'
+                        <span className={`ui-badge ${ord.status === 'COMPLETED' ? 'ui-badge--success'
+                          : ord.status === 'CANCELLED' ? 'ui-badge--danger'
                             : ord.status === 'PENDING' ? 'ui-badge--warning'
-                            : 'ui-badge--info'
-                        }`}>
+                              : 'ui-badge--info'
+                          }`}>
                           {ord.statusLabel}
                         </span>
                       </div>

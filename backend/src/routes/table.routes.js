@@ -20,7 +20,8 @@ const {
   requestBillForTable,
   reopenTableOrder,
   checkoutTableSession,
-  listKotsForSession
+  listKotsForSession,
+  cancelDineInOrder
 } = require('../services/table.service');
 const { createAuthMiddleware } = require('../middleware/authenticate');
 const { requirePermission, authorizeRoles, normalizeRole } = require('../middleware/authorize');
@@ -289,6 +290,53 @@ function createTableRouter(dependencies = {}) {
         return res.status(200).json({
           success: true,
           data: checkoutResult,
+          meta: { timestamp, requestId }
+        });
+      } catch (err) {
+        return handleError(err, req, res, next);
+      }
+    }
+  );
+
+  /**
+   * POST /api/v1/tables/sessions/:sessionId/cancel
+   * Cancel a dine-in table order (full order or selected items) and send Cancellation KOT to kitchen.
+   */
+  router.post(
+    '/sessions/:sessionId/cancel',
+    authenticate,
+    requirePermission('orders:cancel_dine_in'),
+    (req, res, next) => {
+      const hasItems = Array.isArray(req.body?.items) && req.body.items.length > 0;
+      if (hasItems) {
+        return requirePermission('orders:cancel_items')(req, res, next);
+      }
+      return next();
+    },
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+      const idempotencyKey = req.headers['x-idempotency-key'] || null;
+
+      try {
+        const companyId = req.tenant.companyId;
+        const sessionId = req.params.sessionId;
+        const userId = req.user.id;
+        const userRole = req.user.role?.code || req.user.role?.name || req.user.role;
+        const { reason, items } = req.body || {};
+
+        const result = await cancelDineInOrder(
+          companyId,
+          userId,
+          userRole,
+          sessionId,
+          { reason, items, idempotencyKey },
+          dbPool
+        );
+
+        return res.status(200).json({
+          success: true,
+          data: result,
           meta: { timestamp, requestId }
         });
       } catch (err) {

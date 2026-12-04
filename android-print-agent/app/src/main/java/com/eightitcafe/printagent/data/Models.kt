@@ -102,7 +102,12 @@ data class PrintJobPayload(
     val printerName: String? = null,
     val batchNumber: Int? = null,
     val isAdditional: Boolean = false,
-    val customerName: String? = null
+    val customerName: String? = null,
+    val orderReference: String? = null,
+    val originalKotNumber: String? = null,
+    val cancelledByName: String? = null,
+    val cancelledByRole: String? = null,
+    val cancellationScope: String? = null
 ) {
     companion object {
         fun fromJson(json: JSONObject): PrintJobPayload {
@@ -168,6 +173,11 @@ data class PrintJobPayload(
                 reprintReason = if (json.isNull("reprintReason")) null else json.optString("reprintReason", null),
                 cancellationReason = if (json.isNull("cancellationReason")) null else json.optString("cancellationReason", null),
                 printerName = if (json.isNull("printerName")) null else json.optString("printerName", null),
+                orderReference = if (json.isNull("orderReference")) null else json.optString("orderReference", null),
+                originalKotNumber = if (json.isNull("originalKotNumber")) null else json.optString("originalKotNumber", null),
+                cancelledByName = if (json.isNull("cancelledByName")) null else json.optString("cancelledByName", null),
+                cancelledByRole = if (json.isNull("cancelledByRole")) null else json.optString("cancelledByRole", null),
+                cancellationScope = if (json.isNull("cancellationScope")) null else json.optString("cancellationScope", null),
                 batchNumber = if (json.isNull("batchNumber")) null else json.optInt("batchNumber"),
                 isAdditional = json.optBoolean("isAdditional", false),
                 customerName = parsedCustomerName

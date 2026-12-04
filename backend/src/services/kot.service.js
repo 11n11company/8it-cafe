@@ -863,7 +863,31 @@ async function createParcelKot(companyId, cashierId, payload = {}, idempotencyKe
         : 'KOT queued — waiting for kitchen printer'
     };
 
-    // 11. Record idempotency if key supplied
+    // 11. Sync parcel_orders ledger (with savepoint so legacy schemas without 038 never fail)
+    try {
+      await client.query('SAVEPOINT sp_parcel_sync');
+      const { syncParcelOrderFromKot } = require('./parcel-order.service');
+      await syncParcelOrderFromKot(client, {
+        companyId,
+        cashierId,
+        cashierName,
+        parcelOrderNumber,
+        invoiceId: payload.invoiceId || null,
+        customerName: payload.customerName || null,
+        customerPhone: payload.customerPhone || null,
+        kotId,
+        isAdditional: nextBatchNumber > 1,
+        items: rawItems
+      });
+      await client.query('RELEASE SAVEPOINT sp_parcel_sync');
+    } catch (syncErr) {
+      await client.query('ROLLBACK TO SAVEPOINT sp_parcel_sync').catch(() => {});
+      if (syncErr.code !== '42P01') {
+        throw syncErr;
+      }
+    }
+
+    // 12. Record idempotency if key supplied
     if (idempotencyKey) {
       const payloadHash = crypto.createHash('sha256').update(JSON.stringify({ parcelOrderNumber, items: itemsToDispatch })).digest('hex');
       await client.query(
@@ -1261,6 +1285,182 @@ async function verifyParcelKotDispatched(companyId, payload = {}, existingClient
   }
 }
 
+/**
+ * Dispatches a kitchen cancellation ticket (KOT_CANCELLATION) for cancelled order or items,
+ * routing to active KITCHEN_KOT printer(s) and recording an append-only order_cancellations entry.
+ */
+async function dispatchCancellationKot(client, {
+  companyId,
+  userId,
+  userName,
+  userUsername,
+  userRole,
+  orderType,
+  cancellationScope,
+  orderReference,
+  tableSessionId = null,
+  tableNumber = null,
+  parcelOrderId = null,
+  parcelOrderNumber = null,
+  invoiceId = null,
+  originalKotId = null,
+  originalKotNumber = null,
+  reason,
+  cancelledItems = [] // [{ brandName, itemName, quantity, categoryId, notes }]
+}) {
+  const cleanReason = String(reason || '').trim();
+  if (!cleanReason) {
+    throw new KotError('Cancellation reason is required.', 'CANCELLATION_REASON_REQUIRED', 400);
+  }
+
+  // 1. Fetch active kitchen printers (same routing as dispatchKotToKitchenPrinters)
+  const printersRes = await client.query(
+    `SELECT id, printer_code, printer_name, characters_per_line, paper_width_mm
+     FROM printers
+     WHERE company_id = $1 AND is_active = TRUE AND printer_role = 'KITCHEN_KOT'
+     ORDER BY created_at ASC`,
+    [companyId]
+  );
+
+  const defaultPrinter = printersRes.rows[0] || null;
+  const printerMap = new Map(printersRes.rows.map((p) => [p.id, p]));
+
+  const catMappingsRes = await client.query(
+    `SELECT category_id, printer_id FROM printer_categories WHERE company_id = $1`,
+    [companyId]
+  );
+  const categoryToPrinterMap = new Map(catMappingsRes.rows.map((r) => [r.category_id, r.printer_id]));
+
+  const createdJobs = [];
+  if (defaultPrinter && cancelledItems.length > 0) {
+    const itemsByPrinter = new Map();
+    for (const item of cancelledItems) {
+      let targetPrinterId = null;
+      if (item.categoryId && categoryToPrinterMap.has(item.categoryId)) {
+        const mappedId = categoryToPrinterMap.get(item.categoryId);
+        if (printerMap.has(mappedId)) targetPrinterId = mappedId;
+      }
+      if (!targetPrinterId) targetPrinterId = defaultPrinter.id;
+      if (!itemsByPrinter.has(targetPrinterId)) itemsByPrinter.set(targetPrinterId, []);
+      itemsByPrinter.get(targetPrinterId).push(item);
+    }
+
+    for (const [targetPrinterId, pItems] of itemsByPrinter.entries()) {
+      const targetPrinter = printerMap.get(targetPrinterId) || defaultPrinter;
+      const printJobId = crypto.randomUUID();
+      const cancelPayload = {
+        jobType: 'KOT_CANCELLATION',
+        title: 'CANCELLATION KOT',
+        header: "8it Cafe & Seri's Hub",
+        watermark: 'IMPORTANT: CANCELLATION',
+        orderType,
+        orderReference,
+        kotId: originalKotId || null,
+        kotNumber: originalKotNumber || orderReference,
+        originalKotNumber: originalKotNumber || null,
+        tableNumber: orderType === 'DINE_IN' ? tableNumber : null,
+        parcelOrderNumber: orderType === 'PARCEL' ? (parcelOrderNumber || orderReference) : null,
+        invoiceId: invoiceId || null,
+        cashierName: userName || 'Staff',
+        cancelledByName: userName || 'Staff',
+        cancelledByRole: userRole || 'STAFF',
+        cancellationScope,
+        cancellationReason: cleanReason,
+        cancelledAt: new Date().toISOString(),
+        printerName: targetPrinter.printer_name,
+        paperWidthMm: targetPrinter.paper_width_mm,
+        charactersPerLine: targetPrinter.characters_per_line,
+        items: pItems.map((i) => ({
+          brandName: i.brandName || '8it Cafe',
+          itemName: i.itemName,
+          quantity: i.quantity,
+          notes: i.notes || null
+        }))
+      };
+
+      await client.query(
+        `INSERT INTO print_jobs (
+           id, company_id, kot_id, printer_id, payload, job_type, status, attempts_count
+         ) VALUES ($1, $2, $3, $4, $5, 'KOT_CANCELLATION', 'PENDING', 0)`,
+        [printJobId, companyId, originalKotId || null, targetPrinterId, JSON.stringify(cancelPayload)]
+      );
+
+      createdJobs.push({
+        printJobId,
+        printerId: targetPrinterId,
+        printerName: targetPrinter.printer_name,
+        itemCount: pItems.length
+      });
+    }
+  }
+
+  // 2. Append-only order_cancellations record
+  const cancellationId = crypto.randomUUID();
+  await client.query(
+    `INSERT INTO order_cancellations (
+       id, company_id, order_type, cancellation_scope, order_reference,
+       table_session_id, table_number, parcel_order_id, invoice_id,
+       original_kot_id, original_kot_number, print_job_id,
+       cancelled_by_user_id, cancelled_by_username, cancelled_by_name, cancelled_by_role,
+       reason, cancelled_items
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+    [
+      cancellationId,
+      companyId,
+      orderType,
+      cancellationScope,
+      orderReference,
+      tableSessionId,
+      tableNumber,
+      parcelOrderId,
+      invoiceId,
+      originalKotId,
+      originalKotNumber,
+      createdJobs[0]?.printJobId || null,
+      userId,
+      userUsername || 'staff',
+      userName || 'Staff',
+      userRole || 'STAFF',
+      cleanReason,
+      JSON.stringify(cancelledItems.map((i) => ({
+        itemName: i.itemName,
+        brandName: i.brandName || null,
+        quantity: i.quantity
+      })))
+    ]
+  );
+
+  return {
+    cancellationId,
+    printJobId: createdJobs[0]?.printJobId || null,
+    printJobs: createdJobs,
+    jobStatus: createdJobs.length > 0 ? 'PENDING' : 'NO_ACTIVE_PRINTER'
+  };
+}
+
+/**
+ * Lists order/item cancellation history scoped by role (waiters see only their own).
+ */
+async function listOrderCancellations(companyId, { userId, userRole, limit = 50 } = {}) {
+  const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 50, 1), 200);
+  const isWaiter = String(userRole || '').toUpperCase() === 'WAITER';
+
+  const res = await pool.query(
+    `SELECT oc.*, pj.status AS print_status
+     FROM order_cancellations oc
+     LEFT JOIN print_jobs pj ON pj.id = oc.print_job_id
+     WHERE oc.company_id = $1
+       AND ($2::boolean = FALSE OR oc.cancelled_by_user_id = $3 OR EXISTS (
+         SELECT 1 FROM table_sessions ts WHERE ts.id = oc.table_session_id AND ts.waiter_id = $3
+       ))
+     ORDER BY oc.created_at DESC
+     LIMIT $4`,
+    [companyId, isWaiter, userId || null, safeLimit]
+  );
+
+  return res.rows;
+}
+
 module.exports = {
   createKotForInvoice,
   createParcelKot,
@@ -1270,5 +1470,7 @@ module.exports = {
   getKotForInvoice,
   listRecentKots,
   dispatchKotToKitchenPrinters,
+  dispatchCancellationKot,
+  listOrderCancellations,
   KotError
 };

@@ -1,11 +1,15 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { api, generateUUID } from '../../services/api';
-import { ArrowLeft, CircleCheck, Minus, Plus, StickyNote, Trash2, UtensilsCrossed } from 'lucide-react';
+import { ArrowLeft, CircleCheck, Minus, Plus, StickyNote, Trash2, UtensilsCrossed, XCircle } from 'lucide-react';
 import { ProductThumb } from '../common/ProductThumb';
+import { Modal } from '../common/Modal';
+import { Button } from '../common/Button';
 
 export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
-  const { user } = useAuth();
+  const { user, hasRole, hasPermission } = useAuth();
+  const canCancelOrder = hasRole('ADMIN', 'STORE_MANAGER') || hasPermission('orders:cancel_dine_in');
+  const canCancelItems = hasRole('ADMIN', 'STORE_MANAGER') || hasPermission('orders:cancel_items');
 
   const [currentTable, setCurrentTable] = useState(table);
   const [session, setSession] = useState(table.activeSession);
@@ -52,6 +56,61 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
 
   // Mobile navigation active tab ('menu' | 'order') for viewports < 900px
   const [mobileTab, setMobileTab] = useState('menu');
+
+  // Order / Item Cancellation Modal State
+  const [cancelModalOpen, setCancelModalOpen] = useState(false);
+  const [cancelScope, setCancelScope] = useState('full'); // 'full' | 'partial'
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelItemQtys, setCancelItemQtys] = useState({});
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState(null);
+
+  const openCancelModal = () => {
+    setCancelScope(canCancelOrder ? 'full' : 'partial');
+    setCancelReason('');
+    setCancelError(null);
+    const initQtys = {};
+    activeItems.forEach((it) => { initQtys[it.id] = 0; });
+    setCancelItemQtys(initQtys);
+    setCancelModalOpen(true);
+  };
+
+  const handleSubmitCancel = async () => {
+    if (!session?.id) return;
+    if (!cancelReason.trim()) {
+      setCancelError('Please enter a cancellation reason.');
+      return;
+    }
+    const payload = { reason: cancelReason.trim() };
+    if (cancelScope === 'partial') {
+      const selectedItems = Object.entries(cancelItemQtys)
+        .filter(([, q]) => Number(q) > 0)
+        .map(([orderItemId, quantity]) => ({ orderItemId, quantity: Number(quantity) }));
+      if (selectedItems.length === 0) {
+        setCancelError('Select at least one item quantity to cancel.');
+        return;
+      }
+      payload.items = selectedItems;
+    }
+
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      const res = await api.tables.cancel(session.id, payload, generateUUID());
+      setCancelModalOpen(false);
+      if (onTableUpdated) onTableUpdated();
+      if (res?.data?.isFullCancel) {
+        onBack();
+      } else {
+        setSuccessMsg(res?.data?.message || 'Selected items cancelled and cancellation KOT sent.');
+        await refreshTableDetails();
+      }
+    } catch (err) {
+      setCancelError(err.message || 'Failed to cancel order.');
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   // 1. Fetch fresh table & session state
   const refreshTableDetails = useCallback(async () => {
@@ -964,9 +1023,135 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
               <ArrowLeft className="ui-icon" aria-hidden="true" />
               Back to Tables
             </button>
+            {session?.id && activeItems.length > 0 && (canCancelOrder || canCancelItems) && (
+              <button
+                type="button"
+                className="wop-secondary"
+                onClick={openCancelModal}
+                disabled={actionLoading || cancelling}
+                style={{
+                  borderColor: 'var(--danger-border, #fecaca)',
+                  color: 'var(--danger, #dc2626)',
+                  background: 'var(--danger-soft, #fef2f2)'
+                }}
+              >
+                <XCircle className="ui-icon" aria-hidden="true" />
+                <span>Cancel Order</span>
+              </button>
+            )}
           </div>
         </aside>
       </div>
+
+      {/* Cancel Dine-In Order / Item Confirmation Modal */}
+      {cancelModalOpen && (
+        <Modal
+          isOpen={cancelModalOpen}
+          onClose={() => !cancelling && setCancelModalOpen(false)}
+          title={`Cancel Order — Table ${displayTableNum}`}
+          size="md"
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div style={{ padding: '10px 12px', background: 'var(--bg-subtle, #f8fafc)', borderRadius: '8px', fontSize: '0.88rem' }}>
+              <div><strong>Table:</strong> Table {displayTableNum} ({currentTable.name})</div>
+              <div><strong>Order Ref:</strong> {kotsList[0]?.kot_number || session?.id?.slice(0, 8)}</div>
+              <div><strong>Active Items:</strong> {activeItems.reduce((s, it) => s + Number(it.quantity || 0), 0)} units</div>
+            </div>
+
+            {canCancelOrder && canCancelItems && (
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <Button
+                  variant={cancelScope === 'full' ? 'danger' : 'secondary'}
+                  size="sm"
+                  onClick={() => setCancelScope('full')}
+                >
+                  Cancel Entire Order
+                </Button>
+                <Button
+                  variant={cancelScope === 'partial' ? 'danger' : 'secondary'}
+                  size="sm"
+                  onClick={() => setCancelScope('partial')}
+                >
+                  Cancel Specific Items
+                </Button>
+              </div>
+            )}
+
+            {cancelScope === 'partial' && (
+              <div style={{ maxHeight: '220px', overflowY: 'auto', border: '1px solid var(--border, #e2e8f0)', borderRadius: '8px', padding: '8px' }}>
+                {activeItems.map((it) => {
+                  const selectedQty = cancelItemQtys[it.id] || 0;
+                  return (
+                    <div
+                      key={it.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '6px 4px',
+                        borderBottom: '1px solid var(--border-subtle, #f1f5f9)'
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 500 }}>{it.productName}</div>
+                        <div style={{ fontSize: '0.78rem', color: 'var(--text-muted, #64748b)' }}>
+                          Ordered: {it.quantity} {it.sentQuantity > 0 ? `(Sent to kitchen: ${it.sentQuantity})` : '(Unsent)'}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          onClick={() => setCancelItemQtys((p) => ({ ...p, [it.id]: Math.max(0, (p[it.id] || 0) - 1) }))}
+                        >
+                          <Minus className="ui-icon" size={14} />
+                        </Button>
+                        <span style={{ minWidth: '20px', textAlign: 'center', fontWeight: 600 }}>{selectedQty}</span>
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          onClick={() => setCancelItemQtys((p) => ({ ...p, [it.id]: Math.min(it.quantity, (p[it.id] || 0) + 1) }))}
+                        >
+                          <Plus className="ui-icon" size={14} />
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div>
+              <label style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '0.88rem' }}>
+                Cancellation Reason *
+              </label>
+              <input
+                type="text"
+                className="form-input"
+                placeholder="e.g. Customer changed mind / Wrong item ordered"
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid var(--border, #cbd5e1)' }}
+              />
+            </div>
+
+            {cancelError && (
+              <div style={{ color: 'var(--danger, #dc2626)', fontSize: '0.86rem', fontWeight: 500 }}>
+                {cancelError}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+              <Button variant="secondary" onClick={() => setCancelModalOpen(false)} disabled={cancelling}>
+                Keep Order
+              </Button>
+              <Button variant="danger" onClick={handleSubmitCancel} disabled={cancelling}>
+                {cancelling ? 'Cancelling…' : 'Confirm Cancellation & Send KOT'}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

@@ -438,6 +438,25 @@ async function createInvoice(companyId, userId, payload, idempotencyKey = null) 
            WHERE company_id = $2 AND parcel_order_number = $3 AND invoice_id IS NULL`,
           [invoice.id, companyId, parcelOrderNumber]
         );
+        try {
+          await client.query('SAVEPOINT sp_parcel_inv_paid');
+          const { syncParcelOrderFromInvoice } = require('./parcel-order.service');
+          await syncParcelOrderFromInvoice(client, {
+            companyId,
+            cashierId: userId,
+            cashierName: invoice.cashier_name_snapshot,
+            parcelOrderNumber,
+            invoiceId: invoice.id,
+            paymentStatus: 'PAID',
+            customerName,
+            grandTotal: invoice.grand_total,
+            items: calculation.items
+          });
+          await client.query('RELEASE SAVEPOINT sp_parcel_inv_paid');
+        } catch (syncErr) {
+          await client.query('ROLLBACK TO SAVEPOINT sp_parcel_inv_paid').catch(() => {});
+          if (syncErr.code !== '42P01') throw syncErr;
+        }
       }
 
       await client.query('COMMIT');
@@ -459,6 +478,28 @@ async function createInvoice(companyId, userId, payload, idempotencyKey = null) 
         items: calculation.items,
         payments: checkoutResult.body.payments
       };
+    }
+
+    if (parcelOrderNumber) {
+      try {
+        await client.query('SAVEPOINT sp_parcel_inv_draft');
+        const { syncParcelOrderFromInvoice } = require('./parcel-order.service');
+        await syncParcelOrderFromInvoice(client, {
+          companyId,
+          cashierId: userId,
+          cashierName: invoice.cashier_name_snapshot,
+          parcelOrderNumber,
+          invoiceId: invoice.id,
+          paymentStatus: 'PENDING',
+          customerName,
+          grandTotal: invoice.grand_total,
+          items: calculation.items
+        });
+        await client.query('RELEASE SAVEPOINT sp_parcel_inv_draft');
+      } catch (syncErr) {
+        await client.query('ROLLBACK TO SAVEPOINT sp_parcel_inv_draft').catch(() => {});
+        if (syncErr.code !== '42P01') throw syncErr;
+      }
     }
 
     await client.query('COMMIT');
@@ -793,6 +834,24 @@ async function checkoutInvoiceTx(client, { companyId, userId, invoiceId, idempot
        WHERE company_id = $2 AND parcel_order_number = $3 AND invoice_id IS NULL`,
       [invoiceId, companyId, invoice.parcel_order_number]
     );
+    try {
+      await client.query('SAVEPOINT sp_parcel_inv_checkout');
+      const { syncParcelOrderFromInvoice } = require('./parcel-order.service');
+      await syncParcelOrderFromInvoice(client, {
+        companyId,
+        cashierId: userId,
+        cashierName: invoice.cashier_name_snapshot,
+        parcelOrderNumber: invoice.parcel_order_number,
+        invoiceId,
+        paymentStatus: 'PAID',
+        customerName: invoice.customer_name || cleanCustomerName,
+        grandTotal: invoice.grand_total
+      });
+      await client.query('RELEASE SAVEPOINT sp_parcel_inv_checkout');
+    } catch (syncErr) {
+      await client.query('ROLLBACK TO SAVEPOINT sp_parcel_inv_checkout').catch(() => {});
+      if (syncErr.code !== '42P01') throw syncErr;
+    }
   }
 
   // Atomically consume inventory for settled invoice items (packaged mapping or recipe BOM)

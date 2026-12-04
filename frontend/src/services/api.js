@@ -641,7 +641,41 @@ export const api = {
         method: 'POST',
         body: { reason }
       }),
-    getForInvoice: (invoiceId) => request(`/kot/invoices/${invoiceId}`)
+    getForInvoice: (invoiceId) => request(`/kot/invoices/${invoiceId}`),
+    listCancellations: (params = {}) => request(`/kot/cancellations?${qs(params)}`)
+  },
+
+  // Parcel Order History & Reopening
+  parcelOrders: {
+    list: (params = {}) => request(`/parcel-orders?${qs(params)}`),
+    get: (id) => request(`/parcel-orders/${id}`),
+    reopen: (id, reason = '', idempotencyKey = null) => {
+      const headers = {};
+      if (idempotencyKey) headers['X-Idempotency-Key'] = idempotencyKey;
+      return request(`/parcel-orders/${id}/reopen`, {
+        method: 'POST',
+        headers,
+        body: { reason }
+      });
+    },
+    update: (id, payload, idempotencyKey = null) => {
+      const headers = {};
+      if (idempotencyKey) headers['X-Idempotency-Key'] = idempotencyKey;
+      return request(`/parcel-orders/${id}/update`, {
+        method: 'POST',
+        headers,
+        body: payload
+      });
+    },
+    cancel: (id, payload, idempotencyKey = null) => {
+      const headers = {};
+      if (idempotencyKey) headers['X-Idempotency-Key'] = idempotencyKey;
+      return request(`/parcel-orders/${id}/cancel`, {
+        method: 'POST',
+        headers,
+        body: payload
+      });
+    }
   },
 
   // Restaurant Tables & Floor Management
@@ -673,6 +707,15 @@ export const api = {
         method: 'POST',
         headers,
         body: checkoutData
+      });
+    },
+    cancel: (sessionId, payload = {}, idempotencyKey = null) => {
+      const headers = {};
+      if (idempotencyKey) headers['X-Idempotency-Key'] = idempotencyKey;
+      return request(`/tables/sessions/${sessionId}/cancel`, {
+        method: 'POST',
+        headers,
+        body: payload
       });
     },
     listKots: (sessionId) => request(`/tables/sessions/${sessionId}/kots`)
@@ -936,6 +979,7 @@ export const api = {
       return request(`/reports/sales/hourly?${q.toString()}`);
     },
     getCashierWise: (params = {}) => request(`/reports/cashier-wise?${qs(params)}`),
+    getCashierWiseDetail: (cashierId, params = {}) => request(`/reports/cashier-wise/${encodeURIComponent(cashierId)}?${qs(params)}`),
     getPaymentMethods: (params = {}) => request(`/reports/payments?${qs(params)}`),
     getPayments: (params = {}) => request(`/reports/payments?${qs(params)}`),
     getCashierReconciliation: (params = {}) => request(`/reports/cashier-reconciliation?${qs(params)}`),

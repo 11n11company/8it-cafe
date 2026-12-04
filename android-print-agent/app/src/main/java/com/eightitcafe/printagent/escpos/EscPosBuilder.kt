@@ -452,13 +452,21 @@ class EscPosBuilder(
         doubleDivider()
 
         bold(true).doubleSize(true)
-        line("*** KOT CANCELLATION ***")
+        line("CANCELLATION KOT")
         doubleSize(false)
+        line("IMPORTANT: CANCELLATION")
+        bold(false)
         line(payload.header.ifEmpty { "8it Cafe & Seri's Hub" })
         doubleDivider()
 
         alignLeft()
-        val kotNum = payload.kotNumber ?: "N/A"
+        val kotNum = payload.originalKotNumber ?: payload.kotNumber ?: "N/A"
+        val orderRef = payload.orderReference ?: if (payload.orderType == "PARCEL") {
+            payload.parcelOrderNumber ?: "Counter"
+        } else {
+            "Table ${payload.tableNumber ?: "N/A"}"
+        }
+        line("ORDER: $orderRef")
         twoColumns("ORIGINAL KOT: $kotNum", "TIME: ${SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())}")
         val orderTypeDesc = if (payload.orderType == "PARCEL") {
             "REF: ${payload.parcelOrderNumber ?: "Counter"}"
@@ -467,25 +475,32 @@ class EscPosBuilder(
         }
         twoColumns("TYPE: ${payload.orderType}", orderTypeDesc)
 
+        val cancelledBy = payload.cancelledByName ?: payload.cashierName
+        if (!cancelledBy.isNullOrBlank()) {
+            val roleSuffix = if (!payload.cancelledByRole.isNullOrBlank()) " (${payload.cancelledByRole})" else ""
+            line("CANCELLED BY: $cancelledBy$roleSuffix")
+        }
         val reasonText = payload.cancellationReason ?: payload.reprintReason
         if (!reasonText.isNullOrBlank()) {
             line("REASON: $reasonText")
         }
-        if (!payload.cashierName.isNullOrBlank()) {
-            line("CANCELLED BY: ${payload.cashierName}")
-        }
         doubleDivider()
 
-        bold(true).line("CANCELLED ITEMS:").bold(false)
+        bold(true)
+        twoColumns("ITEM", "QTY")
+        bold(false)
         divider('-')
         for (item in payload.items) {
-            val itemStr = "[CANCELLED] ${item.quantity}x ${item.itemName}"
-            line(itemStr)
+            twoColumns("[CANCELLED] ${item.itemName}", "${item.quantity}x")
+            if (!item.notes.isNullOrBlank()) {
+                line("  Note: ${item.notes}")
+            }
         }
         doubleDivider()
         alignCenter()
         bold(true)
-        line("DO NOT PREPARE THESE ITEMS")
+        line("IMPORTANT: CANCELLATION")
+        line("DO NOT PREPARE")
         bold(false)
         doubleDivider()
         cut()

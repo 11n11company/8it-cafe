@@ -8,6 +8,7 @@ import { WaiterView } from './components/waiter/WaiterView';
 import { CashierTableView } from './components/cashier/CashierTableView';
 import { CashierSwitchModal } from './components/pos/CashierSwitchModal';
 import { InvoiceHistoryModal } from './components/pos/InvoiceHistoryModal';
+import { ParcelOrdersView } from './components/pos/ParcelOrdersView';
 import { ReceiptModal } from './components/pos/ReceiptModal';
 import PwaNotificationBanner from './components/common/PwaNotificationBanner';
 
@@ -24,6 +25,7 @@ function MainApp() {
   );
   const [switchCashierOpen, setSwitchCashierOpen] = useState(false);
   const [invoicesHistoryOpen, setInvoicesHistoryOpen] = useState(false);
+  const [parcelOrdersOpen, setParcelOrdersOpen] = useState(false);
   const [selectedInvoiceForReceipt, setSelectedInvoiceForReceipt] = useState(null);
   const [activeDraft, setActiveDraft] = useState(null);
 
@@ -156,9 +158,10 @@ function MainApp() {
     <div className="app-shell cashier-pos-shell">
       {/* Top Navigation */}
       <Header
-        currentView={invoicesHistoryOpen ? 'invoices' : cashierView}
+        currentView={invoicesHistoryOpen ? 'invoices' : parcelOrdersOpen ? 'parcel_orders' : cashierView}
         setView={(v) => {
           setInvoicesHistoryOpen(false);
+          setParcelOrdersOpen(false);
           setCashierView(v);
           if (v === 'tables') {
             window.history.pushState({}, '', '/cashier/tables');
@@ -168,11 +171,25 @@ function MainApp() {
         }}
         onOpenSwitchCashier={() => setSwitchCashierOpen(true)}
         onOpenInvoices={() => setInvoicesHistoryOpen(true)}
+        onOpenParcelOrders={() => {
+          setInvoicesHistoryOpen(false);
+          setParcelOrdersOpen(true);
+        }}
       />
 
       {/* Main Touchscreen POS Interface / Table Service Floor */}
       <div className="app-main">
-        {cashierView === 'tables' ? (
+        {parcelOrdersOpen ? (
+          <ParcelOrdersView
+            onBack={() => setParcelOrdersOpen(false)}
+            onLoadIntoPos={(draft) => {
+              setActiveDraft(draft);
+              setParcelOrdersOpen(false);
+              setCashierView('pos');
+              window.history.pushState({}, '', '/pos');
+            }}
+          />
+        ) : cashierView === 'tables' ? (
           <CashierTableView
             company={company}
             onOpenPos={() => {

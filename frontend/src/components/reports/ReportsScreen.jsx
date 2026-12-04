@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Download, FileText, RefreshCw } from 'lucide-react';
 import { Alert } from '../common/Alert';
+import { ResponsiveTabs } from '../common/PagePrimitives';
+import { useAuth } from '../../context/AuthContext';
 import { api } from '../../services/api';
 import { ReportPdfModal } from './ReportPdfModal';
+import { CashierWiseReport } from './CashierWiseReport';
 import {
   formatINR,
   formatInt,
@@ -56,6 +59,9 @@ const TREND_GRANULARITIES = [
 ];
 
 export function ReportsScreen({ brandId: initialBrandId = '', onBrandChange = null }) {
+  const { hasRole, hasPermission } = useAuth();
+  const canViewCashierWise = hasRole('ADMIN', 'STORE_MANAGER') || hasPermission('reports:cashier_wise');
+  const [reportSection, setReportSection] = useState('overview'); // 'overview' | 'cashier_wise'
   const [activeTab, setActiveTab] = useState('summary');
   const [trendMode, setTrendMode] = useState('daily_breakdown');
   const [datePreset, setDatePreset] = useState('today');
@@ -238,6 +244,23 @@ export function ReportsScreen({ brandId: initialBrandId = '', onBrandChange = nu
 
   return (
     <div className="rpt-shell">
+      {canViewCashierWise && (
+        <div style={{ marginBottom: '12px' }}>
+          <ResponsiveTabs
+            tabs={[
+              { id: 'overview', label: 'Business Overview' },
+              { id: 'cashier_wise', label: 'Cashier-wise Sales Report' }
+            ]}
+            activeId={reportSection}
+            onSelect={setReportSection}
+          />
+        </div>
+      )}
+
+      {reportSection === 'cashier_wise' && canViewCashierWise ? (
+        <CashierWiseReport />
+      ) : (
+        <>
       {/* Unified Controls Bar */}
       <div className="rpt-controls-card">
         <div className="rpt-controls-top">
@@ -783,6 +806,8 @@ export function ReportsScreen({ brandId: initialBrandId = '', onBrandChange = nu
         initialStartDate={customStart}
         initialEndDate={customEnd}
       />
+        </>
+      )}
     </div>
   );
 }

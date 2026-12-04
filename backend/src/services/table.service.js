@@ -8,7 +8,8 @@ const crypto = require('crypto');
 const { pool } = require('../config/database');
 const { createInvoice } = require('./billing.service');
 const { recordAuditEvent } = require('./audit.service');
-const { dispatchKotToKitchenPrinters } = require('./kot.service');
+const { dispatchKotToKitchenPrinters, dispatchCancellationKot } = require('./kot.service');
+const { normalizeRole } = require('../middleware/authorize');
 
 class TableError extends Error {
   constructor(message, code = 'TABLE_ERROR', statusCode = 400) {
@@ -1322,6 +1323,231 @@ async function deleteTable(companyId, userId, tableId, dbPool = pool) {
   return { id: tableId, tableNumber: table.table_number, removed: true };
 }
 
+/**
+ * Cancels an active dine-in table order (full order or specific items).
+ * Waiters may only cancel their own assigned table sessions; ADMIN / STORE_MANAGER may cancel any.
+ * Dispatches a KOT_CANCELLATION print job to active KITCHEN_KOT printers for items already sent to kitchen,
+ * and records an append-only audit entry in order_cancellations & audit_logs.
+ */
+async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reason, items = null, idempotencyKey = null } = {}, dbPool = pool) {
+  const cleanReason = String(reason || '').trim();
+  if (!cleanReason) {
+    throw new TableError('Cancellation reason is required.', 'CANCELLATION_REASON_REQUIRED', 400);
+  }
+
+  if (idempotencyKey) {
+    const existingKey = await dbPool.query(
+      `SELECT response_body FROM idempotency_keys WHERE company_id = $1 AND key = $2 AND status = 'COMPLETED'`,
+      [companyId, idempotencyKey]
+    );
+    if (existingKey.rows.length > 0 && existingKey.rows[0].response_body) {
+      return existingKey.rows[0].response_body;
+    }
+  }
+
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const sessionRes = await client.query(
+      `SELECT ts.*, rt.table_number, rt.name AS table_name
+       FROM table_sessions ts
+       JOIN restaurant_tables rt ON rt.id = ts.table_id
+       WHERE ts.id = $1 AND ts.company_id = $2
+       FOR UPDATE OF ts`,
+      [sessionId, companyId]
+    );
+
+    if (sessionRes.rows.length === 0) {
+      throw new TableError('Table session not found.', 'TABLE_SESSION_NOT_FOUND', 404);
+    }
+
+    const session = sessionRes.rows[0];
+    if (session.closed_at || ['COMPLETED', 'CANCELLED'].includes(session.status)) {
+      throw new TableError('This table order is already closed or cancelled.', 'SESSION_ALREADY_CLOSED', 409);
+    }
+
+    const normRole = normalizeRole(userRole);
+    if (normRole === 'WAITER' && session.waiter_id && session.waiter_id !== userId) {
+      throw new TableError('Waiters can only cancel their own dine-in table orders.', 'FORBIDDEN_WAITER_CANCEL', 403);
+    }
+
+    const userRes = await client.query(`SELECT full_name, username FROM users WHERE id = $1`, [userId]);
+    const userName = userRes.rows[0]?.full_name || userRes.rows[0]?.username || 'Staff';
+    const userUsername = userRes.rows[0]?.username || 'staff';
+
+    const orderItemsRes = await client.query(
+      `SELECT toi.*, p.category_id, COALESCE(b.name, '8it Cafe') AS brand_name
+       FROM table_order_items toi
+       LEFT JOIN products p ON p.id = toi.product_id
+       LEFT JOIN brands b ON b.id = p.brand_id
+       WHERE toi.table_session_id = $1 AND toi.kot_status != 'CANCELLED' AND toi.quantity > 0
+       FOR UPDATE OF toi`,
+      [sessionId]
+    );
+
+    const isPartial = Array.isArray(items) && items.length > 0;
+    const cancelTargets = new Map();
+    if (isPartial) {
+      for (const reqIt of items) {
+        const itemId = reqIt.orderItemId || reqIt.itemId || reqIt.id;
+        const qty = parseInt(reqIt.quantity, 10) || 0;
+        if (itemId && qty > 0) cancelTargets.set(itemId, qty);
+      }
+      if (cancelTargets.size === 0) {
+        throw new TableError('Select at least one item quantity to cancel.', 'INVALID_CANCEL_ITEMS', 400);
+      }
+    }
+
+    const kitchenCancelledItems = [];
+    const allCancelledSummary = [];
+    let remainingActiveCount = 0;
+
+    for (const row of orderItemsRes.rows) {
+      const cancelQty = isPartial ? Math.min(row.quantity, cancelTargets.get(row.id) || 0) : row.quantity;
+      if (cancelQty <= 0) {
+        remainingActiveCount++;
+        continue;
+      }
+
+      const newQty = row.quantity - cancelQty;
+      const prevSent = row.sent_quantity || 0;
+      const sentCancelled = Math.max(0, Math.min(cancelQty, prevSent - Math.max(0, newQty)));
+      const newSent = Math.max(0, prevSent - sentCancelled);
+      const newCancelledTotal = (row.cancelled_quantity || 0) + cancelQty;
+      const nextKotStatus = newQty === 0 ? 'CANCELLED' : row.kot_status;
+
+      if (newQty > 0) remainingActiveCount++;
+
+      await client.query(
+        `UPDATE table_order_items
+         SET quantity = $1,
+             sent_quantity = $2,
+             cancelled_quantity = $3,
+             kot_status = $4,
+             updated_at = clock_timestamp()
+         WHERE id = $5`,
+        [newQty, newSent, newCancelledTotal, nextKotStatus, row.id]
+      );
+
+      allCancelledSummary.push({
+        orderItemId: row.id,
+        itemName: row.product_name_snapshot,
+        brandName: row.brand_name,
+        quantity: cancelQty,
+        categoryId: row.category_id
+      });
+
+      if (row.is_kitchen_item && (sentCancelled > 0 || prevSent > 0)) {
+        kitchenCancelledItems.push({
+          itemName: row.product_name_snapshot,
+          brandName: row.brand_name,
+          quantity: sentCancelled > 0 ? sentCancelled : cancelQty,
+          categoryId: row.category_id,
+          notes: row.preparation_notes || null
+        });
+      }
+    }
+
+    if (isPartial && allCancelledSummary.length === 0) {
+      throw new TableError('No matching active items found to cancel.', 'INVALID_CANCEL_ITEMS', 400);
+    }
+
+    const isFullCancel = !isPartial || remainingActiveCount === 0;
+    const latestKotRes = await client.query(
+      `SELECT id, kot_number FROM kots
+       WHERE table_session_id = $1 AND company_id = $2
+       ORDER BY batch_number DESC, created_at DESC LIMIT 1`,
+      [sessionId, companyId]
+    );
+    const origKot = latestKotRes.rows[0] || null;
+    const tableRef = session.table_number ? `Table ${session.table_number}` : (session.table_name || sessionId.slice(0, 8));
+
+    const cancelDispatch = await dispatchCancellationKot(client, {
+      companyId,
+      userId,
+      userName,
+      userUsername,
+      userRole: normRole,
+      orderType: 'DINE_IN',
+      cancellationScope: isFullCancel ? 'FULL_ORDER' : 'PARTIAL_ITEMS',
+      orderReference: tableRef,
+      tableSessionId: sessionId,
+      tableNumber: session.table_number || session.table_name,
+      originalKotId: origKot?.id || null,
+      originalKotNumber: origKot?.kot_number || null,
+      reason: cleanReason,
+      cancelledItems: kitchenCancelledItems
+    });
+
+    const nextStatus = isFullCancel ? 'CANCELLED' : session.status;
+    if (isFullCancel) {
+      await client.query(
+        `UPDATE table_sessions
+         SET status = 'CANCELLED',
+             closed_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1`,
+        [sessionId]
+      );
+    }
+
+    await client.query(
+      `INSERT INTO audit_logs (id, company_id, user_id, action, entity_type, entity_id, old_values, new_values)
+       VALUES ($1, $2, $3, $4, 'TABLE_SESSION', $5, $6, $7)`,
+      [
+        crypto.randomUUID(),
+        companyId,
+        userId,
+        isFullCancel ? 'DINE_IN_ORDER_CANCELLED' : 'DINE_IN_ITEMS_CANCELLED',
+        sessionId,
+        JSON.stringify({ status: session.status, tableNumber: session.table_number }),
+        JSON.stringify({
+          status: nextStatus,
+          reason: cleanReason,
+          cancelledItems: allCancelledSummary,
+          printJobId: cancelDispatch?.printJobId || null
+        })
+      ]
+    );
+
+    const responsePayload = {
+      sessionId,
+      tableId: session.table_id,
+      tableNumber: session.table_number,
+      status: nextStatus,
+      isFullCancel,
+      cancellationId: cancelDispatch?.cancellationId || null,
+      printJobId: cancelDispatch?.printJobId || null,
+      printJobs: cancelDispatch?.printJobs || [],
+      cancelledItems: allCancelledSummary,
+      message: isFullCancel
+        ? `${tableRef} order cancelled${cancelDispatch?.printJobId ? ' and cancellation KOT sent to kitchen.' : '.'}`
+        : `Selected items cancelled${cancelDispatch?.printJobId ? ' and cancellation KOT sent to kitchen.' : '.'}`
+    };
+
+    if (idempotencyKey) {
+      const hash = crypto.createHash('sha256').update(JSON.stringify({ sessionId, reason: cleanReason, items })).digest('hex');
+      await client.query(
+        `INSERT INTO idempotency_keys (
+           id, company_id, user_id, key, request_path, request_params_hash,
+           response_status_code, response_body, status, expires_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, 200, $7, 'COMPLETED', CURRENT_TIMESTAMP + INTERVAL '24 hours')
+         ON CONFLICT (company_id, key) DO NOTHING`,
+        [crypto.randomUUID(), companyId, userId, idempotencyKey, `/api/v1/tables/sessions/${sessionId}/cancel`, hash, JSON.stringify(responsePayload)]
+      );
+    }
+
+    await client.query('COMMIT');
+    return responsePayload;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 module.exports = {
   TableError,
   createTable,
@@ -1336,5 +1562,6 @@ module.exports = {
   requestBillForTable,
   reopenTableOrder,
   checkoutTableSession,
-  listKotsForSession
+  listKotsForSession,
+  cancelDineInOrder
 };

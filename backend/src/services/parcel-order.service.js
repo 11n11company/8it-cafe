@@ -1,0 +1,1202 @@
+/**
+ * Cafe Cloud POS - Parcel Order History, Reopening & Cancellation Service
+ * Manages persistent parcel order lifecycle, incremental KOT synchronization,
+ * controlled reopening with revision history, and full/partial cancellations.
+ */
+
+const crypto = require('crypto');
+const { pool } = require('../config/database');
+const { resolveDateRange } = require('./reports.service');
+const { dispatchKotToKitchenPrinters, dispatchCancellationKot } = require('./kot.service');
+
+class ParcelOrderError extends Error {
+  constructor(message, code = 'PARCEL_ORDER_ERROR', statusCode = 400) {
+    super(message);
+    this.name = 'ParcelOrderError';
+    this.code = code;
+    this.statusCode = statusCode;
+  }
+}
+
+const isUuid = (val) => typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(val);
+
+/**
+ * Syncs parcel_orders and parcel_order_items when a Parcel KOT is dispatched.
+ * Runs inside caller's transaction.
+ */
+async function syncParcelOrderFromKot(client, {
+  companyId,
+  cashierId,
+  cashierName,
+  parcelOrderNumber,
+  invoiceId = null,
+  customerName = null,
+  customerPhone = null,
+  kotId,
+  isAdditional = false,
+  items = []
+}) {
+  if (!parcelOrderNumber) return null;
+
+  const existingRes = await client.query(
+    `SELECT * FROM parcel_orders
+     WHERE company_id = $1 AND parcel_order_number = $2
+     FOR UPDATE`,
+    [companyId, parcelOrderNumber]
+  );
+
+  const productIds = items.map((i) => i.productId || i.product_id).filter(Boolean);
+  const prodRes = productIds.length > 0
+    ? await client.query(
+        `SELECT p.id, p.name, p.base_price, p.is_kitchen_item, p.brand_id, b.name AS brand_name
+         FROM products p
+         JOIN brands b ON b.id = p.brand_id
+         WHERE p.id = ANY($1::uuid[]) AND p.company_id = $2`,
+        [productIds, companyId]
+      )
+    : { rows: [] };
+  const prodMap = new Map(prodRes.rows.map((p) => [p.id, p]));
+
+  let parcelOrderId;
+  let prevStatus = null;
+  let nextStatus = 'KOT_SENT';
+  let nextRev = 1;
+
+  if (existingRes.rows.length === 0) {
+    parcelOrderId = crypto.randomUUID();
+    await client.query(
+      `INSERT INTO parcel_orders (
+         id, company_id, parcel_order_number, cashier_id, cashier_name_snapshot,
+         customer_name, customer_phone, invoice_id, status, kot_status, revision_number, total_amount
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'KOT_SENT', $9, 1, 0.00)`,
+      [
+        parcelOrderId,
+        companyId,
+        parcelOrderNumber,
+        cashierId,
+        cashierName || 'Cashier',
+        customerName || null,
+        customerPhone || null,
+        invoiceId || null,
+        isAdditional ? 'ADDITIONAL_KOT_SENT' : 'KOT_SENT'
+      ]
+    );
+  } else {
+    const existing = existingRes.rows[0];
+    parcelOrderId = existing.id;
+    prevStatus = existing.status;
+    nextStatus = existing.status === 'COMPLETED' ? 'COMPLETED' : (existing.status === 'REOPENED' ? 'REOPENED' : 'KOT_SENT');
+    nextRev = (existing.revision_number || 1) + (isAdditional ? 1 : 0);
+
+    await client.query(
+      `UPDATE parcel_orders
+       SET status = $1,
+           kot_status = $2,
+           invoice_id = COALESCE(invoice_id, $3),
+           customer_name = COALESCE($4, customer_name),
+           customer_phone = COALESCE($5, customer_phone),
+           revision_number = $6,
+           updated_at = clock_timestamp()
+       WHERE id = $7`,
+      [
+        nextStatus,
+        isAdditional ? 'ADDITIONAL_KOT_SENT' : 'KOT_SENT',
+        invoiceId || null,
+        customerName || null,
+        customerPhone || null,
+        nextRev,
+        parcelOrderId
+      ]
+    );
+  }
+
+  for (const raw of items) {
+    const pid = raw.productId || raw.product_id;
+    const prod = prodMap.get(pid);
+    if (!prod) continue;
+    const qty = Math.max(0, parseInt(raw.quantity, 10) || 0);
+    if (qty <= 0) continue;
+
+    const itemRes = await client.query(
+      `SELECT id, quantity, sent_quantity
+       FROM parcel_order_items
+       WHERE parcel_order_id = $1 AND product_id = $2 AND kot_status != 'CANCELLED'
+       LIMIT 1`,
+      [parcelOrderId, pid]
+    );
+
+    const newSentQty = prod.is_kitchen_item ? qty : 0;
+    const itemKotStatus = prod.is_kitchen_item ? 'SENT' : 'PENDING';
+
+    if (itemRes.rows.length === 0) {
+      await client.query(
+        `INSERT INTO parcel_order_items (
+           id, company_id, parcel_order_id, product_id, brand_id,
+           product_name_snapshot, brand_name_snapshot, unit_price,
+           quantity, sent_quantity, is_kitchen_item, notes, kot_status
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        [
+          crypto.randomUUID(),
+          companyId,
+          parcelOrderId,
+          prod.id,
+          prod.brand_id,
+          prod.name,
+          prod.brand_name,
+          prod.base_price,
+          qty,
+          newSentQty,
+          Boolean(prod.is_kitchen_item),
+          raw.notes || null,
+          itemKotStatus
+        ]
+      );
+    } else {
+      const exItem = itemRes.rows[0];
+      const finalQty = Math.max(exItem.quantity, qty);
+      const finalSent = prod.is_kitchen_item ? Math.max(exItem.sent_quantity, finalQty) : exItem.sent_quantity;
+      await client.query(
+        `UPDATE parcel_order_items
+         SET quantity = $1,
+             sent_quantity = $2,
+             kot_status = CASE WHEN $3 THEN 'SENT' ELSE kot_status END,
+             notes = COALESCE($4, notes),
+             updated_at = clock_timestamp()
+         WHERE id = $5`,
+        [finalQty, finalSent, Boolean(prod.is_kitchen_item), raw.notes || null, exItem.id]
+      );
+    }
+  }
+
+  // Recompute total_amount from active items
+  await client.query(
+    `UPDATE parcel_orders
+     SET total_amount = COALESCE((
+       SELECT SUM(quantity * unit_price)
+       FROM parcel_order_items
+       WHERE parcel_order_id = $1 AND kot_status != 'CANCELLED' AND quantity > 0
+     ), 0.00),
+     updated_at = clock_timestamp()
+     WHERE id = $1`,
+    [parcelOrderId]
+  );
+
+  await client.query(
+    `INSERT INTO parcel_order_revisions (
+       id, company_id, parcel_order_id, revision_number, action,
+       performed_by, performed_by_name, previous_status, new_status, kot_id, invoice_id, details
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+    [
+      crypto.randomUUID(),
+      companyId,
+      parcelOrderId,
+      nextRev,
+      isAdditional ? 'ADDITIONAL_KOT_SENT' : 'KOT_SENT',
+      cashierId,
+      cashierName || 'Cashier',
+      prevStatus,
+      nextStatus,
+      kotId || null,
+      invoiceId || null,
+      JSON.stringify({ itemCount: items.length })
+    ]
+  );
+
+  return parcelOrderId;
+}
+
+/**
+ * Syncs parcel_orders when a PARCEL invoice is created or settled.
+ */
+async function syncParcelOrderFromInvoice(client, {
+  companyId,
+  cashierId,
+  cashierName,
+  parcelOrderNumber,
+  invoiceId,
+  paymentStatus,
+  customerName = null,
+  customerPhone = null,
+  grandTotal = 0,
+  items = []
+}) {
+  if (!parcelOrderNumber) return null;
+
+  const targetStatus = paymentStatus === 'PAID' ? 'COMPLETED' : (paymentStatus === 'VOIDED' ? 'CANCELLED' : 'CREATED');
+
+  const existingRes = await client.query(
+    `SELECT * FROM parcel_orders
+     WHERE company_id = $1 AND parcel_order_number = $2
+     FOR UPDATE`,
+    [companyId, parcelOrderNumber]
+  );
+
+  let parcelOrderId;
+  if (existingRes.rows.length === 0) {
+    parcelOrderId = crypto.randomUUID();
+    await client.query(
+      `INSERT INTO parcel_orders (
+         id, company_id, parcel_order_number, cashier_id, cashier_name_snapshot,
+         customer_name, customer_phone, invoice_id, status, kot_status, revision_number, total_amount
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'NONE', 1, $10)`,
+      [
+        parcelOrderId,
+        companyId,
+        parcelOrderNumber,
+        cashierId,
+        cashierName || 'Cashier',
+        customerName || null,
+        customerPhone || null,
+        invoiceId,
+        targetStatus,
+        Number(grandTotal || 0).toFixed(2)
+      ]
+    );
+
+    for (const it of items) {
+      await client.query(
+        `INSERT INTO parcel_order_items (
+           id, company_id, parcel_order_id, product_id, brand_id,
+           product_name_snapshot, brand_name_snapshot, unit_price,
+           quantity, sent_quantity, is_kitchen_item, notes, kot_status
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        [
+          crypto.randomUUID(),
+          companyId,
+          parcelOrderId,
+          it.productId || it.product_id,
+          it.brandId || it.brand_id,
+          it.itemName || it.item_name_snapshot,
+          it.brandName || it.brand_name_snapshot || '8it Cafe',
+          Number(it.unitPrice || it.unit_price || 0).toFixed(2),
+          parseInt(it.quantity, 10) || 1,
+          it.isKitchenItem || it.is_kitchen_item_snapshot ? (parseInt(it.quantity, 10) || 1) : 0,
+          Boolean(it.isKitchenItem || it.is_kitchen_item_snapshot),
+          it.notes || null,
+          (it.isKitchenItem || it.is_kitchen_item_snapshot) ? 'SENT' : 'PENDING'
+        ]
+      );
+    }
+
+    await client.query(
+      `INSERT INTO parcel_order_revisions (
+         id, company_id, parcel_order_id, revision_number, action,
+         performed_by, performed_by_name, previous_status, new_status, invoice_id, details
+       ) VALUES ($1, $2, $3, 1, $4, $5, $6, NULL, $7, $8, $9)`,
+      [
+        crypto.randomUUID(),
+        companyId,
+        parcelOrderId,
+        targetStatus === 'COMPLETED' ? 'INVOICE_COMPLETED' : 'DRAFT_CREATED',
+        cashierId,
+        cashierName || 'Cashier',
+        targetStatus,
+        invoiceId,
+        JSON.stringify({ grandTotal: Number(grandTotal || 0).toFixed(2) })
+      ]
+    );
+  } else {
+    const ex = existingRes.rows[0];
+    parcelOrderId = ex.id;
+    const nextStatus = paymentStatus === 'PAID'
+      ? 'COMPLETED'
+      : (paymentStatus === 'VOIDED' ? 'CANCELLED' : ex.status);
+
+    await client.query(
+      `UPDATE parcel_orders
+       SET invoice_id = COALESCE(invoice_id, $1),
+           status = $2,
+           customer_name = COALESCE($3, customer_name),
+           customer_phone = COALESCE($4, customer_phone),
+           total_amount = CASE WHEN $5::numeric > 0 THEN $5::numeric ELSE total_amount END,
+           updated_at = clock_timestamp()
+       WHERE id = $6`,
+      [
+        invoiceId,
+        nextStatus,
+        customerName || null,
+        customerPhone || null,
+        Number(grandTotal || 0).toFixed(2),
+        parcelOrderId
+      ]
+    );
+
+    if (ex.status !== nextStatus) {
+      await client.query(
+        `INSERT INTO parcel_order_revisions (
+           id, company_id, parcel_order_id, revision_number, action,
+           performed_by, performed_by_name, previous_status, new_status, invoice_id, details
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        [
+          crypto.randomUUID(),
+          companyId,
+          parcelOrderId,
+          (ex.revision_number || 1),
+          nextStatus === 'COMPLETED' ? 'PAYMENT_COMPLETED' : 'INVOICE_UPDATED',
+          cashierId,
+          cashierName || 'Cashier',
+          ex.status,
+          nextStatus,
+          invoiceId,
+          JSON.stringify({ grandTotal: Number(grandTotal || 0).toFixed(2) })
+        ]
+      );
+    }
+  }
+
+  return parcelOrderId;
+}
+
+/**
+ * Lists parcel orders (active or completed/cancelled) with search and date filtering.
+ */
+async function listParcelOrders(companyId, options = {}, dbPool = pool) {
+  const {
+    tab = 'active', // 'active' | 'completed' | 'all'
+    search = '',
+    preset = 'today',
+    datePreset,
+    startDate,
+    endDate
+  } = options;
+
+  const range = resolveDateRange(datePreset || preset || 'today', startDate, endDate);
+
+  const statusClause = tab === 'completed'
+    ? `po.status IN ('COMPLETED', 'CANCELLED')`
+    : tab === 'all'
+    ? `TRUE`
+    : `po.status IN ('CREATED', 'KOT_SENT', 'PREPARING', 'READY', 'REOPENED')`;
+
+  const params = [companyId, range.start, range.end];
+  let searchClause = '';
+  if (search && String(search).trim()) {
+    params.push(`%${String(search).trim()}%`);
+    const idx = params.length;
+    searchClause = `AND (
+      po.parcel_order_number ILIKE $${idx}
+      OR COALESCE(po.customer_name, '') ILIKE $${idx}
+      OR COALESCE(po.customer_phone, '') ILIKE $${idx}
+      OR COALESCE(inv.invoice_number, '') ILIKE $${idx}
+    )`;
+  }
+
+  const ordersRes = await dbPool.query(
+    `SELECT
+       po.*,
+       inv.invoice_number,
+       inv.payment_status AS invoice_payment_status,
+       inv.grand_total AS invoice_grand_total
+     FROM parcel_orders po
+     LEFT JOIN invoices inv ON inv.id = po.invoice_id
+     WHERE po.company_id = $1
+       AND po.created_at >= $2
+       AND po.created_at < $3
+       AND ${statusClause}
+       ${searchClause}
+     ORDER BY po.created_at DESC
+     LIMIT 150`,
+    params
+  );
+
+  if (ordersRes.rows.length === 0) {
+    return { period: range, orders: [] };
+  }
+
+  const orderIds = ordersRes.rows.map((r) => r.id);
+  const parcelNums = ordersRes.rows.map((r) => r.parcel_order_number);
+
+  const [itemsRes, kotsRes] = await Promise.all([
+    dbPool.query(
+      `SELECT * FROM parcel_order_items
+       WHERE parcel_order_id = ANY($1::uuid[])
+       ORDER BY created_at ASC`,
+      [orderIds]
+    ),
+    dbPool.query(
+      `SELECT id, kot_number, parcel_order_number, batch_number, status, is_additional, is_reprint, created_at
+       FROM kots
+       WHERE company_id = $1 AND parcel_order_number = ANY($2::varchar[])
+       ORDER BY batch_number ASC, created_at ASC`,
+      [companyId, parcelNums]
+    )
+  ]);
+
+  const itemsByOrder = new Map();
+  for (const it of itemsRes.rows) {
+    if (!itemsByOrder.has(it.parcel_order_id)) itemsByOrder.set(it.parcel_order_id, []);
+    itemsByOrder.get(it.parcel_order_id).push(it);
+  }
+
+  const kotsByRef = new Map();
+  for (const k of kotsRes.rows) {
+    if (!kotsByRef.has(k.parcel_order_number)) kotsByRef.set(k.parcel_order_number, []);
+    kotsByRef.get(k.parcel_order_number).push(k);
+  }
+
+  const orders = ordersRes.rows.map((o) => ({
+    ...o,
+    items: itemsByOrder.get(o.id) || [],
+    kots: kotsByRef.get(o.parcel_order_number) || []
+  }));
+
+  return { period: range, orders };
+}
+
+/**
+ * Fetches full detail of a single parcel order including items, KOT history, revisions, and cancellations.
+ */
+async function getParcelOrderDetail(companyId, parcelOrderId, dbPool = pool) {
+  if (!isUuid(parcelOrderId)) {
+    throw new ParcelOrderError('Parcel order not found.', 'PARCEL_ORDER_NOT_FOUND', 404);
+  }
+
+  const res = await dbPool.query(
+    `SELECT po.*, inv.invoice_number, inv.payment_status AS invoice_payment_status, inv.grand_total AS invoice_grand_total
+     FROM parcel_orders po
+     LEFT JOIN invoices inv ON inv.id = po.invoice_id
+     WHERE po.id = $1 AND po.company_id = $2`,
+    [parcelOrderId, companyId]
+  );
+
+  if (res.rows.length === 0) {
+    throw new ParcelOrderError('Parcel order not found.', 'PARCEL_ORDER_NOT_FOUND', 404);
+  }
+
+  const order = res.rows[0];
+
+  const [itemsRes, kotsRes, revRes, cancelRes] = await Promise.all([
+    dbPool.query(`SELECT * FROM parcel_order_items WHERE parcel_order_id = $1 ORDER BY created_at ASC`, [parcelOrderId]),
+    dbPool.query(
+      `SELECT k.*, COALESCE(json_agg(json_build_object(
+         'id', ki.id, 'itemName', ki.item_name_snapshot, 'brandName', ki.brand_name_snapshot,
+         'quantity', ki.quantity, 'notes', ki.preparation_notes, 'isCancelled', ki.is_cancelled
+       )) FILTER (WHERE ki.id IS NOT NULL), '[]') AS items
+       FROM kots k
+       LEFT JOIN kot_items ki ON ki.kot_id = k.id
+       WHERE k.company_id = $1 AND k.parcel_order_number = $2
+       GROUP BY k.id
+       ORDER BY k.batch_number ASC, k.created_at ASC`,
+      [companyId, order.parcel_order_number]
+    ),
+    dbPool.query(
+      `SELECT * FROM parcel_order_revisions WHERE parcel_order_id = $1 ORDER BY revision_number DESC, created_at DESC`,
+      [parcelOrderId]
+    ),
+    dbPool.query(
+      `SELECT * FROM order_cancellations WHERE parcel_order_id = $1 ORDER BY created_at DESC`,
+      [parcelOrderId]
+    )
+  ]);
+
+  return {
+    ...order,
+    items: itemsRes.rows,
+    kots: kotsRes.rows,
+    revisions: revRes.rows,
+    cancellations: cancelRes.rows
+  };
+}
+
+/**
+ * Reopens an eligible parcel order while preserving original parcel reference, ID, and KOT history.
+ * Enforces idempotency, row locking, and blocks cancelled/voided orders.
+ */
+async function reopenParcelOrder(companyId, userId, parcelOrderId, { reason = 'Customer requested order update', idempotencyKey = null } = {}, dbPool = pool) {
+  if (!isUuid(parcelOrderId)) {
+    throw new ParcelOrderError('Parcel order not found.', 'PARCEL_ORDER_NOT_FOUND', 404);
+  }
+
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
+
+    if (idempotencyKey) {
+      const keyLockHash = crypto.createHash('sha256').update(`${companyId}:parcel_reopen:${idempotencyKey}`).digest().readInt32BE(0);
+      await client.query('SELECT pg_advisory_xact_lock($1)', [keyLockHash]);
+      const existingIdemp = await client.query(
+        `SELECT response_body FROM idempotency_keys WHERE company_id = $1 AND key = $2`,
+        [companyId, idempotencyKey]
+      );
+      if (existingIdemp.rows.length > 0) {
+        await client.query('COMMIT');
+        return existingIdemp.rows[0].response_body;
+      }
+    }
+
+    const orderRes = await client.query(
+      `SELECT po.*, inv.payment_status AS invoice_payment_status
+       FROM parcel_orders po
+       LEFT JOIN invoices inv ON inv.id = po.invoice_id
+       WHERE po.id = $1 AND po.company_id = $2
+       FOR UPDATE OF po`,
+      [parcelOrderId, companyId]
+    );
+
+    if (orderRes.rows.length === 0) {
+      throw new ParcelOrderError('Parcel order not found.', 'PARCEL_ORDER_NOT_FOUND', 404);
+    }
+
+    const order = orderRes.rows[0];
+    if (order.status === 'CANCELLED' || order.invoice_payment_status === 'VOIDED') {
+      throw new ParcelOrderError('Cancelled or voided parcel orders cannot be reopened.', 'ORDER_CANCELLED_CANNOT_REOPEN', 409);
+    }
+
+    if (order.status === 'REOPENED') {
+      throw new ParcelOrderError('This parcel order is already reopened.', 'ORDER_ALREADY_REOPENED', 409);
+    }
+
+    const userRes = await client.query(`SELECT full_name, username FROM users WHERE id = $1`, [userId]);
+    const userName = userRes.rows[0]?.full_name || userRes.rows[0]?.username || 'Cashier';
+    const nextRevision = (order.revision_number || 1) + 1;
+
+    await client.query(
+      `UPDATE parcel_orders
+       SET status = 'REOPENED',
+           revision_number = $1,
+           reopened_at = clock_timestamp(),
+           reopened_by = $2,
+           updated_at = clock_timestamp()
+       WHERE id = $3`,
+      [nextRevision, userId, parcelOrderId]
+    );
+
+    await client.query(
+      `INSERT INTO parcel_order_revisions (
+         id, company_id, parcel_order_id, revision_number, action,
+         performed_by, performed_by_name, previous_status, new_status, invoice_id, details
+       ) VALUES ($1, $2, $3, $4, 'ORDER_REOPENED', $5, $6, $7, 'REOPENED', $8, $9)`,
+      [
+        crypto.randomUUID(),
+        companyId,
+        parcelOrderId,
+        nextRevision,
+        userId,
+        userName,
+        order.status,
+        order.invoice_id,
+        JSON.stringify({ reason: String(reason || '').trim(), invoicePaid: order.invoice_payment_status === 'PAID' })
+      ]
+    );
+
+    await client.query(
+      `INSERT INTO audit_logs (id, company_id, user_id, action, entity_type, entity_id, old_values, new_values)
+       VALUES ($1, $2, $3, 'PARCEL_ORDER_REOPENED', 'PARCEL_ORDER', $4, $5, $6)`,
+      [
+        crypto.randomUUID(),
+        companyId,
+        userId,
+        parcelOrderId,
+        JSON.stringify({ status: order.status, revisionNumber: order.revision_number }),
+        JSON.stringify({ status: 'REOPENED', revisionNumber: nextRevision, reason, parcelOrderNumber: order.parcel_order_number })
+      ]
+    );
+
+    const responsePayload = {
+      parcelOrderId,
+      parcelOrderNumber: order.parcel_order_number,
+      status: 'REOPENED',
+      revisionNumber: nextRevision,
+      invoicePaid: order.invoice_payment_status === 'PAID',
+      message: `Parcel order ${order.parcel_order_number} reopened for updates.`
+    };
+
+    if (idempotencyKey) {
+      const hash = crypto.createHash('sha256').update(JSON.stringify({ parcelOrderId })).digest('hex');
+      await client.query(
+        `INSERT INTO idempotency_keys (
+           id, company_id, user_id, key, request_path, request_params_hash,
+           response_status_code, response_body, status, expires_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, 200, $7, 'COMPLETED', CURRENT_TIMESTAMP + INTERVAL '24 hours')
+         ON CONFLICT (company_id, key) DO NOTHING`,
+        [crypto.randomUUID(), companyId, userId, idempotencyKey, `/api/v1/parcel-orders/${parcelOrderId}/reopen`, hash, JSON.stringify(responsePayload)]
+      );
+    }
+
+    await client.query('COMMIT');
+    return responsePayload;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Updates a reopened (or active) parcel order with newly added items or quantity increases
+ * and dispatches an incremental Additional KOT containing ONLY the newly added kitchen items.
+ */
+async function updateReopenedParcelOrder(companyId, userId, parcelOrderId, {
+  items = [],
+  customerName = null,
+  customerPhone = null,
+  notes = null,
+  sendKot = true,
+  idempotencyKey = null
+} = {}, dbPool = pool) {
+  if (!isUuid(parcelOrderId)) {
+    throw new ParcelOrderError('Parcel order not found.', 'PARCEL_ORDER_NOT_FOUND', 404);
+  }
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new ParcelOrderError('At least one item is required to update the parcel order.', 'EMPTY_ITEMS', 400);
+  }
+
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
+
+    if (idempotencyKey) {
+      const keyLockHash = crypto.createHash('sha256').update(`${companyId}:parcel_update:${idempotencyKey}`).digest().readInt32BE(0);
+      await client.query('SELECT pg_advisory_xact_lock($1)', [keyLockHash]);
+      const existingIdemp = await client.query(
+        `SELECT response_body FROM idempotency_keys WHERE company_id = $1 AND key = $2`,
+        [companyId, idempotencyKey]
+      );
+      if (existingIdemp.rows.length > 0) {
+        await client.query('COMMIT');
+        return existingIdemp.rows[0].response_body;
+      }
+    }
+
+    const orderRes = await client.query(
+      `SELECT po.*, inv.payment_status AS invoice_payment_status, inv.grand_total AS invoice_grand_total
+       FROM parcel_orders po
+       LEFT JOIN invoices inv ON inv.id = po.invoice_id
+       WHERE po.id = $1 AND po.company_id = $2
+       FOR UPDATE OF po`,
+      [parcelOrderId, companyId]
+    );
+
+    if (orderRes.rows.length === 0) {
+      throw new ParcelOrderError('Parcel order not found.', 'PARCEL_ORDER_NOT_FOUND', 404);
+    }
+
+    const order = orderRes.rows[0];
+    if (order.status === 'CANCELLED' || order.invoice_payment_status === 'VOIDED') {
+      throw new ParcelOrderError('Cancelled parcel orders cannot be modified.', 'ORDER_CANCELLED', 409);
+    }
+
+    const userRes = await client.query(`SELECT full_name, username FROM users WHERE id = $1`, [userId]);
+    const cashierName = userRes.rows[0]?.full_name || userRes.rows[0]?.username || 'Cashier';
+
+    const existingItemsRes = await client.query(
+      `SELECT * FROM parcel_order_items WHERE parcel_order_id = $1 FOR UPDATE`,
+      [parcelOrderId]
+    );
+    const existingByProduct = new Map(
+      existingItemsRes.rows
+        .filter((i) => i.kot_status !== 'CANCELLED')
+        .map((i) => [i.product_id, i])
+    );
+
+    const productIds = items.map((i) => i.productId || i.product_id).filter(Boolean);
+    const prodRes = await client.query(
+      `SELECT p.id, p.name, p.base_price, p.is_kitchen_item, p.brand_id, p.category_id, b.name AS brand_name
+       FROM products p
+       JOIN brands b ON b.id = p.brand_id
+       WHERE p.id = ANY($1::uuid[]) AND p.company_id = $2 AND p.is_active = TRUE`,
+      [productIds, companyId]
+    );
+    const prodMap = new Map(prodRes.rows.map((p) => [p.id, p]));
+
+    const incrementalKotItems = [];
+    let supplementalChargeAmount = 0;
+
+    for (const raw of items) {
+      const pid = raw.productId || raw.product_id;
+      const prod = prodMap.get(pid);
+      if (!prod) continue;
+
+      const requestedQty = parseInt(raw.quantity, 10) || 0;
+      const existingItem = existingByProduct.get(pid);
+
+      if (existingItem) {
+        if (requestedQty < existingItem.sent_quantity) {
+          throw new ParcelOrderError(
+            `Cannot reduce "${prod.name}" below already-sent KOT quantity (${existingItem.sent_quantity}). Use item cancellation instead.`,
+            'USE_ITEM_CANCELLATION',
+            400
+          );
+        }
+        const delta = requestedQty - existingItem.quantity;
+        const unsentKitchenDelta = prod.is_kitchen_item ? Math.max(0, requestedQty - existingItem.sent_quantity) : 0;
+
+        if (delta > 0) {
+          supplementalChargeAmount += delta * Number(prod.base_price);
+        }
+
+        const nextSent = (sendKot && prod.is_kitchen_item) ? requestedQty : existingItem.sent_quantity;
+        const nextKotStatus = prod.is_kitchen_item
+          ? (nextSent >= requestedQty ? 'SENT' : 'PARTIALLY_SENT')
+          : existingItem.kot_status;
+
+        await client.query(
+          `UPDATE parcel_order_items
+           SET quantity = $1,
+               sent_quantity = $2,
+               kot_status = $3,
+               notes = COALESCE($4, notes),
+               updated_at = clock_timestamp()
+           WHERE id = $5`,
+          [requestedQty, nextSent, nextKotStatus, raw.notes || null, existingItem.id]
+        );
+
+        if (sendKot && unsentKitchenDelta > 0) {
+          incrementalKotItems.push({
+            productId: prod.id,
+            brandId: prod.brand_id,
+            brandName: prod.brand_name,
+            categoryId: prod.category_id,
+            itemName: prod.name,
+            quantity: unsentKitchenDelta,
+            notes: raw.notes || existingItem.notes || null
+          });
+        }
+      } else if (requestedQty > 0) {
+        supplementalChargeAmount += requestedQty * Number(prod.base_price);
+        const nextSent = (sendKot && prod.is_kitchen_item) ? requestedQty : 0;
+        const itemKotStatus = prod.is_kitchen_item ? (sendKot ? 'SENT' : 'PENDING') : 'PENDING';
+
+        await client.query(
+          `INSERT INTO parcel_order_items (
+             id, company_id, parcel_order_id, product_id, brand_id,
+             product_name_snapshot, brand_name_snapshot, unit_price,
+             quantity, sent_quantity, is_kitchen_item, notes, kot_status
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+          [
+            crypto.randomUUID(),
+            companyId,
+            parcelOrderId,
+            prod.id,
+            prod.brand_id,
+            prod.name,
+            prod.brand_name,
+            prod.base_price,
+            requestedQty,
+            nextSent,
+            Boolean(prod.is_kitchen_item),
+            raw.notes || null,
+            itemKotStatus
+          ]
+        );
+
+        if (sendKot && prod.is_kitchen_item) {
+          incrementalKotItems.push({
+            productId: prod.id,
+            brandId: prod.brand_id,
+            brandName: prod.brand_name,
+            categoryId: prod.category_id,
+            itemName: prod.name,
+            quantity: requestedQty,
+            notes: raw.notes || null
+          });
+        }
+      }
+    }
+
+    // Dispatch incremental KOT if there are new kitchen items
+    let newKotId = null;
+    let newKotNumber = null;
+    let kotDispatchResult = null;
+
+    if (sendKot && incrementalKotItems.length > 0) {
+      const batchRes = await client.query(
+        `SELECT COALESCE(MAX(batch_number), 0) + 1 AS next_batch
+         FROM kots WHERE company_id = $1 AND parcel_order_number = $2`,
+        [companyId, order.parcel_order_number]
+      );
+      const nextBatch = parseInt(batchRes.rows[0].next_batch, 10) || 2;
+      const isAdditional = nextBatch > 1;
+
+      const seqRes = await client.query(`SELECT fn_get_next_kot_sequence($1, 'PARCEL') AS seq`, [companyId]);
+      newKotNumber = `KOT-PCL-${String(seqRes.rows[0].seq).padStart(5, '0')}`;
+      newKotId = crypto.randomUUID();
+
+      await client.query(
+        `INSERT INTO kots (
+           id, company_id, invoice_id, order_type, parcel_order_number,
+           kot_number, cashier_id, is_reprint, reprint_count, batch_number, is_additional, status
+         ) VALUES ($1, $2, $3, 'PARCEL', $4, $5, $6, FALSE, 0, $7, $8, 'ACTIVE')`,
+        [newKotId, companyId, order.invoice_id, order.parcel_order_number, newKotNumber, userId, nextBatch, isAdditional]
+      );
+
+      for (const kItem of incrementalKotItems) {
+        await client.query(
+          `INSERT INTO kot_items (
+             id, kot_id, invoice_item_id, brand_id, brand_name_snapshot,
+             item_name_snapshot, quantity, preparation_notes
+           ) VALUES ($1, $2, NULL, $3, $4, $5, $6, $7)`,
+          [crypto.randomUUID(), newKotId, kItem.brandId, kItem.brandName, kItem.itemName, kItem.quantity, kItem.notes]
+        );
+      }
+
+      kotDispatchResult = await dispatchKotToKitchenPrinters(client, {
+        companyId,
+        kotId: newKotId,
+        kotNumber: newKotNumber,
+        orderType: 'PARCEL',
+        parcelOrderNumber: order.parcel_order_number,
+        tableNumber: null,
+        cashierName,
+        batchNumber: nextBatch,
+        items: incrementalKotItems,
+        watermark: isAdditional ? `** ADDITIONAL ORDER (BATCH #${nextBatch}) **` : null
+      });
+    }
+
+    const totalRes = await client.query(
+      `SELECT COALESCE(SUM(quantity * unit_price), 0.00)::numeric(12,2) AS total_amount
+       FROM parcel_order_items
+       WHERE parcel_order_id = $1 AND kot_status != 'CANCELLED' AND quantity > 0`,
+      [parcelOrderId]
+    );
+    const updatedTotal = Number(totalRes.rows[0].total_amount || 0).toFixed(2);
+    const nextRevision = (order.revision_number || 1) + 1;
+
+    await client.query(
+      `UPDATE parcel_orders
+       SET customer_name = COALESCE($1, customer_name),
+           customer_phone = COALESCE($2, customer_phone),
+           notes = COALESCE($3, notes),
+           total_amount = $4,
+           kot_status = CASE WHEN $5::uuid IS NOT NULL THEN 'ADDITIONAL_KOT_SENT' ELSE kot_status END,
+           revision_number = $6,
+           updated_at = clock_timestamp()
+       WHERE id = $7`,
+      [customerName || null, customerPhone || null, notes || null, updatedTotal, newKotId, nextRevision, parcelOrderId]
+    );
+
+    await client.query(
+      `INSERT INTO parcel_order_revisions (
+         id, company_id, parcel_order_id, revision_number, action,
+         performed_by, performed_by_name, previous_status, new_status, kot_id, invoice_id, details
+       ) VALUES ($1, $2, $3, $4, 'ORDER_UPDATED', $5, $6, $7, $8, $9, $10, $11)`,
+      [
+        crypto.randomUUID(),
+        companyId,
+        parcelOrderId,
+        nextRevision,
+        userId,
+        cashierName,
+        order.status,
+        order.status,
+        newKotId,
+        order.invoice_id,
+        JSON.stringify({
+          incrementalKotItemsCount: incrementalKotItems.length,
+          supplementalChargeAmount: supplementalChargeAmount.toFixed(2),
+          updatedTotal
+        })
+      ]
+    );
+
+    const responsePayload = {
+      parcelOrderId,
+      parcelOrderNumber: order.parcel_order_number,
+      status: order.status,
+      revisionNumber: nextRevision,
+      totalAmount: updatedTotal,
+      supplementalChargeAmount: supplementalChargeAmount.toFixed(2),
+      invoicePaid: order.invoice_payment_status === 'PAID',
+      kotId: newKotId,
+      kotNumber: newKotNumber,
+      kotDispatchedCount: incrementalKotItems.length,
+      printJobs: kotDispatchResult?.printJobs || [],
+      message: newKotNumber
+        ? `Additional KOT #${newKotNumber} sent for ${incrementalKotItems.length} item(s).`
+        : 'Parcel order updated successfully.'
+    };
+
+    if (idempotencyKey) {
+      const hash = crypto.createHash('sha256').update(JSON.stringify({ parcelOrderId, items })).digest('hex');
+      await client.query(
+        `INSERT INTO idempotency_keys (
+           id, company_id, user_id, key, request_path, request_params_hash,
+           response_status_code, response_body, status, expires_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, 200, $7, 'COMPLETED', CURRENT_TIMESTAMP + INTERVAL '24 hours')
+         ON CONFLICT (company_id, key) DO NOTHING`,
+        [crypto.randomUUID(), companyId, userId, idempotencyKey, `/api/v1/parcel-orders/${parcelOrderId}/update`, hash, JSON.stringify(responsePayload)]
+      );
+    }
+
+    await client.query('COMMIT');
+    return responsePayload;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Cancels an entire parcel order or selected parcel items, preserving history
+ * and dispatching a KITCHEN_KOT cancellation ticket if any cancelled items were sent to kitchen.
+ */
+async function cancelParcelOrder(companyId, userId, userRole, parcelOrderId, { reason, items = null, idempotencyKey = null } = {}, dbPool = pool) {
+  if (!isUuid(parcelOrderId)) {
+    throw new ParcelOrderError('Parcel order not found.', 'PARCEL_ORDER_NOT_FOUND', 404);
+  }
+  const cleanReason = String(reason || '').trim();
+  if (!cleanReason) {
+    throw new ParcelOrderError('Cancellation reason is required.', 'CANCELLATION_REASON_REQUIRED', 400);
+  }
+
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
+
+    if (idempotencyKey) {
+      const keyLockHash = crypto.createHash('sha256').update(`${companyId}:parcel_cancel:${idempotencyKey}`).digest().readInt32BE(0);
+      await client.query('SELECT pg_advisory_xact_lock($1)', [keyLockHash]);
+      const existingIdemp = await client.query(
+        `SELECT response_body FROM idempotency_keys WHERE company_id = $1 AND key = $2`,
+        [companyId, idempotencyKey]
+      );
+      if (existingIdemp.rows.length > 0) {
+        await client.query('COMMIT');
+        return existingIdemp.rows[0].response_body;
+      }
+    }
+
+    const orderRes = await client.query(
+      `SELECT po.*, inv.payment_status AS invoice_payment_status
+       FROM parcel_orders po
+       LEFT JOIN invoices inv ON inv.id = po.invoice_id
+       WHERE po.id = $1 AND po.company_id = $2
+       FOR UPDATE OF po`,
+      [parcelOrderId, companyId]
+    );
+
+    if (orderRes.rows.length === 0) {
+      throw new ParcelOrderError('Parcel order not found.', 'PARCEL_ORDER_NOT_FOUND', 404);
+    }
+
+    const order = orderRes.rows[0];
+    if (order.status === 'CANCELLED') {
+      throw new ParcelOrderError('Parcel order is already cancelled.', 'ORDER_ALREADY_CANCELLED', 409);
+    }
+    if (order.invoice_payment_status === 'PAID' && !['ADMIN', 'STORE_MANAGER'].includes(String(userRole || '').toUpperCase())) {
+      throw new ParcelOrderError('Paid parcel orders cannot be cancelled by a cashier. Issue a refund or contact a manager.', 'PAID_ORDER_CANCEL_FORBIDDEN', 403);
+    }
+
+    const userRes = await client.query(`SELECT full_name, username FROM users WHERE id = $1`, [userId]);
+    const userName = userRes.rows[0]?.full_name || userRes.rows[0]?.username || 'Cashier';
+    const userUsername = userRes.rows[0]?.username || 'cashier';
+
+    const orderItemsRes = await client.query(
+      `SELECT poi.*, p.category_id
+       FROM parcel_order_items poi
+       LEFT JOIN products p ON p.id = poi.product_id
+       WHERE poi.parcel_order_id = $1 AND poi.kot_status != 'CANCELLED' AND poi.quantity > 0
+       FOR UPDATE OF poi`,
+      [parcelOrderId]
+    );
+
+    const isPartial = Array.isArray(items) && items.length > 0;
+    const cancelTargets = new Map();
+    if (isPartial) {
+      for (const reqIt of items) {
+        const itemId = reqIt.itemId || reqIt.id;
+        const qty = parseInt(reqIt.quantity, 10) || 0;
+        if (itemId && qty > 0) cancelTargets.set(itemId, qty);
+      }
+      if (cancelTargets.size === 0) {
+        throw new ParcelOrderError('Select at least one item quantity to cancel.', 'INVALID_CANCEL_ITEMS', 400);
+      }
+    }
+
+    const kitchenCancelledItems = [];
+    const allCancelledSummary = [];
+    let remainingActiveCount = 0;
+
+    for (const row of orderItemsRes.rows) {
+      const cancelQty = isPartial ? Math.min(row.quantity, cancelTargets.get(row.id) || 0) : row.quantity;
+      if (cancelQty <= 0) {
+        remainingActiveCount++;
+        continue;
+      }
+
+      const newQty = row.quantity - cancelQty;
+      const prevSent = row.sent_quantity || 0;
+      const sentCancelled = Math.max(0, Math.min(cancelQty, prevSent - Math.max(0, newQty)));
+      const newSent = Math.max(0, prevSent - sentCancelled);
+      const newCancelledTotal = (row.cancelled_quantity || 0) + cancelQty;
+      const nextKotStatus = newQty === 0 ? 'CANCELLED' : row.kot_status;
+
+      if (newQty > 0) remainingActiveCount++;
+
+      await client.query(
+        `UPDATE parcel_order_items
+         SET quantity = $1,
+             sent_quantity = $2,
+             cancelled_quantity = $3,
+             kot_status = $4,
+             updated_at = clock_timestamp()
+         WHERE id = $5`,
+        [newQty, newSent, newCancelledTotal, nextKotStatus, row.id]
+      );
+
+      allCancelledSummary.push({
+        itemName: row.product_name_snapshot,
+        brandName: row.brand_name_snapshot,
+        quantity: cancelQty,
+        categoryId: row.category_id
+      });
+
+      if (row.is_kitchen_item && (sentCancelled > 0 || prevSent > 0)) {
+        kitchenCancelledItems.push({
+          itemName: row.product_name_snapshot,
+          brandName: row.brand_name_snapshot,
+          quantity: sentCancelled > 0 ? sentCancelled : cancelQty,
+          categoryId: row.category_id
+        });
+      }
+    }
+
+    const isFullCancel = !isPartial || remainingActiveCount === 0;
+    const latestKotRes = await client.query(
+      `SELECT id, kot_number FROM kots
+       WHERE company_id = $1 AND parcel_order_number = $2 AND is_reprint = FALSE
+       ORDER BY batch_number DESC, created_at DESC LIMIT 1`,
+      [companyId, order.parcel_order_number]
+    );
+    const origKot = latestKotRes.rows[0] || null;
+
+    let cancelDispatch = null;
+    if (kitchenCancelledItems.length > 0) {
+      cancelDispatch = await dispatchCancellationKot(client, {
+        companyId,
+        userId,
+        userName,
+        userUsername,
+        userRole,
+        orderType: 'PARCEL',
+        cancellationScope: isFullCancel ? 'FULL_ORDER' : 'PARTIAL_ITEMS',
+        orderReference: order.parcel_order_number,
+        parcelOrderId,
+        parcelOrderNumber: order.parcel_order_number,
+        invoiceId: order.invoice_id,
+        originalKotId: origKot?.id || null,
+        originalKotNumber: origKot?.kot_number || null,
+        reason: cleanReason,
+        cancelledItems: kitchenCancelledItems
+      });
+    }
+
+    const totalRes = await client.query(
+      `SELECT COALESCE(SUM(quantity * unit_price), 0.00)::numeric(12,2) AS total_amount
+       FROM parcel_order_items
+       WHERE parcel_order_id = $1 AND kot_status != 'CANCELLED' AND quantity > 0`,
+      [parcelOrderId]
+    );
+    const updatedTotal = Number(totalRes.rows[0].total_amount || 0).toFixed(2);
+    const nextRevision = (order.revision_number || 1) + 1;
+    const nextStatus = isFullCancel ? 'CANCELLED' : order.status;
+
+    await client.query(
+      `UPDATE parcel_orders
+       SET status = $1,
+           kot_status = CASE WHEN $2 THEN 'CANCELLED' ELSE kot_status END,
+           total_amount = $3,
+           revision_number = $4,
+           cancelled_at = CASE WHEN $2 THEN clock_timestamp() ELSE cancelled_at END,
+           cancelled_by = CASE WHEN $2 THEN $5 ELSE cancelled_by END,
+           cancellation_reason = CASE WHEN $2 THEN $6 ELSE cancellation_reason END,
+           updated_at = clock_timestamp()
+       WHERE id = $7`,
+      [nextStatus, isFullCancel, updatedTotal, nextRevision, userId, cleanReason, parcelOrderId]
+    );
+
+    if (isFullCancel && order.invoice_id && order.invoice_payment_status === 'PENDING') {
+      await client.query(
+        `UPDATE invoices
+         SET payment_status = 'VOIDED', void_reason = $1, voided_by_user_id = $2, voided_at = clock_timestamp()
+         WHERE id = $3`,
+        [cleanReason, userId, order.invoice_id]
+      );
+    }
+
+    await client.query(
+      `INSERT INTO parcel_order_revisions (
+         id, company_id, parcel_order_id, revision_number, action,
+         performed_by, performed_by_name, previous_status, new_status, kot_id, invoice_id, details
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+      [
+        crypto.randomUUID(),
+        companyId,
+        parcelOrderId,
+        nextRevision,
+        isFullCancel ? 'ORDER_CANCELLED' : 'ITEMS_CANCELLED',
+        userId,
+        userName,
+        order.status,
+        nextStatus,
+        origKot?.id || null,
+        order.invoice_id,
+        JSON.stringify({ reason: cleanReason, cancelledItems: allCancelledSummary, printJobId: cancelDispatch?.printJobId || null })
+      ]
+    );
+
+    await client.query(
+      `INSERT INTO audit_logs (id, company_id, user_id, action, entity_type, entity_id, old_values, new_values)
+       VALUES ($1, $2, $3, $4, 'PARCEL_ORDER', $5, $6, $7)`,
+      [
+        crypto.randomUUID(),
+        companyId,
+        userId,
+        isFullCancel ? 'PARCEL_ORDER_CANCELLED' : 'PARCEL_ITEMS_CANCELLED',
+        parcelOrderId,
+        JSON.stringify({ status: order.status, totalAmount: order.total_amount }),
+        JSON.stringify({ status: nextStatus, reason: cleanReason, cancelledItems: allCancelledSummary, printJobId: cancelDispatch?.printJobId || null })
+      ]
+    );
+
+    const responsePayload = {
+      parcelOrderId,
+      parcelOrderNumber: order.parcel_order_number,
+      status: nextStatus,
+      isFullCancel,
+      updatedTotal,
+      cancellationId: cancelDispatch?.cancellationId || null,
+      printJobId: cancelDispatch?.printJobId || null,
+      printJobs: cancelDispatch?.printJobs || [],
+      cancelledItems: allCancelledSummary,
+      message: isFullCancel
+        ? `Parcel order ${order.parcel_order_number} cancelled${cancelDispatch ? ' and cancellation KOT sent to kitchen.' : '.'}`
+        : `Selected items cancelled${cancelDispatch ? ' and cancellation KOT sent to kitchen.' : '.'}`
+    };
+
+    if (idempotencyKey) {
+      const hash = crypto.createHash('sha256').update(JSON.stringify({ parcelOrderId, reason: cleanReason, items })).digest('hex');
+      await client.query(
+        `INSERT INTO idempotency_keys (
+           id, company_id, user_id, key, request_path, request_params_hash,
+           response_status_code, response_body, status, expires_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, 200, $7, 'COMPLETED', CURRENT_TIMESTAMP + INTERVAL '24 hours')
+         ON CONFLICT (company_id, key) DO NOTHING`,
+        [crypto.randomUUID(), companyId, userId, idempotencyKey, `/api/v1/parcel-orders/${parcelOrderId}/cancel`, hash, JSON.stringify(responsePayload)]
+      );
+    }
+
+    await client.query('COMMIT');
+    return responsePayload;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+module.exports = {
+  ParcelOrderError,
+  syncParcelOrderFromKot,
+  syncParcelOrderFromInvoice,
+  listParcelOrders,
+  getParcelOrderDetail,
+  reopenParcelOrder,
+  updateReopenedParcelOrder,
+  cancelParcelOrder
+};

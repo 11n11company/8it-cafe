@@ -25,6 +25,7 @@ const { createInventoryRouter } = require('./routes/inventory.routes');
 const { createReportsRouter } = require('./routes/reports.routes');
 const { createKotRouter } = require('./routes/kot.routes');
 const { createTableRouter } = require('./routes/table.routes');
+const { createParcelRouter } = require('./routes/parcel.routes');
 const { createPrinterRouter } = require('./routes/printer.routes');
 const { createAuditRouter } = require('./routes/audit.routes');
 const { createBackupRouter } = require('./routes/backup.routes');
@@ -175,6 +176,9 @@ function createApp(options = {}) {
 
   const tableRouter = createTableRouter({ dbPool: options.dbPool });
   app.use(`${config.API_PREFIX}/tables`, tableRouter);
+
+  const parcelRouter = createParcelRouter({ dbPool: options.dbPool });
+  app.use(`${config.API_PREFIX}/parcel-orders`, parcelRouter);
 
   const printerRouter = createPrinterRouter({
     dbPool: options.dbPool,
