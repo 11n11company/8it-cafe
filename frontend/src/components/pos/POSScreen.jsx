@@ -272,12 +272,8 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
       return;
     }
 
-    // Check if order has any kitchen-eligible items (Requirement 6: retail-only items do not require KOT)
-    const kitchenItems = cart.filter((i) => i.product.is_kitchen_item);
-    if (kitchenItems.length === 0) {
-      setCheckoutOpen(true);
-      return;
-    }
+    // Every item in parcel orders goes to kitchen KOT before payment
+    const kitchenItems = cart;
 
     // Check with backend if all kitchen quantities have been dispatched
     setIsVerifyingKot(true);
@@ -289,7 +285,7 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
           productId: i.product.id,
           itemName: i.product.name,
           quantity: i.quantity,
-          isKitchenItem: Boolean(i.product.is_kitchen_item)
+          isKitchenItem: Boolean(i.product.is_kitchen_item) || true
         }))
       });
 

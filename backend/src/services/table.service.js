@@ -1463,6 +1463,7 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
     const origKot = latestKotRes.rows[0] || null;
     const tableRef = session.table_number ? `Table ${session.table_number}` : (session.table_name || sessionId.slice(0, 8));
 
+    const kotItemsToCancel = kitchenCancelledItems.length > 0 ? kitchenCancelledItems : allCancelledSummary;
     const cancelDispatch = await dispatchCancellationKot(client, {
       companyId,
       userId,
@@ -1477,7 +1478,7 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
       originalKotId: origKot?.id || null,
       originalKotNumber: origKot?.kot_number || null,
       reason: cleanReason,
-      cancelledItems: kitchenCancelledItems
+      cancelledItems: kotItemsToCancel
     });
 
     const nextStatus = isFullCancel ? 'CANCELLED' : session.status;

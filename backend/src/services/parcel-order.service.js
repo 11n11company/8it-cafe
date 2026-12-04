@@ -785,7 +785,7 @@ async function reopenParcelOrder(companyId, userId, parcelOrderId, { reason = 'C
       );
 
       let cancelDispatch = null;
-      if (origKot && cancelledSummary.length > 0) {
+      if (cancelledSummary.length > 0) {
         cancelDispatch = await dispatchCancellationKot(client, {
           companyId,
           userId,
@@ -798,8 +798,8 @@ async function reopenParcelOrder(companyId, userId, parcelOrderId, { reason = 'C
           parcelOrderId: null,
           parcelOrderNumber: parcelRef,
           invoiceId: inv.id,
-          originalKotId: origKot.id,
-          originalKotNumber: origKot.kot_number,
+          originalKotId: origKot?.id || null,
+          originalKotNumber: origKot?.kot_number || null,
           reason: cleanReason,
           cancelledItems: cancelledSummary
         });
@@ -1325,7 +1325,7 @@ async function cancelParcelOrder(companyId, userId, userRole, parcelOrderId, { r
       );
 
       let cancelDispatch = null;
-      if (origKot && cancelledSummary.length > 0) {
+      if (cancelledSummary.length > 0) {
         cancelDispatch = await dispatchCancellationKot(client, {
           companyId,
           userId,
@@ -1338,8 +1338,8 @@ async function cancelParcelOrder(companyId, userId, userRole, parcelOrderId, { r
           parcelOrderId: null,
           parcelOrderNumber: parcelRef,
           invoiceId: inv.id,
-          originalKotId: origKot.id,
-          originalKotNumber: origKot.kot_number,
+          originalKotId: origKot?.id || null,
+          originalKotNumber: origKot?.kot_number || null,
           reason: cleanReason,
           cancelledItems: cancelledSummary
         });
@@ -1464,8 +1464,9 @@ async function cancelParcelOrder(companyId, userId, userRole, parcelOrderId, { r
     );
     const origKot = latestKotRes.rows[0] || null;
 
+    const kotItemsToCancel = kitchenCancelledItems.length > 0 ? kitchenCancelledItems : allCancelledSummary;
     let cancelDispatch = null;
-    if (kitchenCancelledItems.length > 0) {
+    if (kotItemsToCancel.length > 0) {
       cancelDispatch = await dispatchCancellationKot(client, {
         companyId,
         userId,
@@ -1481,7 +1482,7 @@ async function cancelParcelOrder(companyId, userId, userRole, parcelOrderId, { r
         originalKotId: origKot?.id || null,
         originalKotNumber: origKot?.kot_number || null,
         reason: cleanReason,
-        cancelledItems: kitchenCancelledItems
+        cancelledItems: kotItemsToCancel
       });
     }
 
