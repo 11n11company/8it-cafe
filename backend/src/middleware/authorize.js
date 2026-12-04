@@ -109,6 +109,57 @@ function requirePermission(...requiredPermissions) {
 }
 
 /**
+ * Allows access if the user has one of the permitted normalized roles
+ * OR possesses all specified fine-grained permissions.
+ * @param {string[]} allowedRoles
+ * @param {...string} requiredPermissions
+ * @returns {import('express').RequestHandler}
+ */
+function requireRoleOrPermission(allowedRoles = [], ...requiredPermissions) {
+  const normalizedAllowed = new Set(allowedRoles.map(normalizeRole));
+  return (req, res, next) => {
+    const timestamp = new Date().toISOString();
+    const requestId = req.id || null;
+
+    if (!req.user) {
+      return res.status(401).json({
+        success: false,
+        error: {
+          code: 'UNAUTHORIZED',
+          message: 'Authentication required'
+        },
+        meta: { timestamp, requestId }
+      });
+    }
+
+    const rawRole = (req.user.role && typeof req.user.role === 'object')
+      ? (req.user.role.code || req.user.role.name)
+      : req.user.role;
+    const userRole = normalizeRole(rawRole);
+
+    if (userRole === 'ADMIN' || userRole === 'ADMINISTRATOR' || normalizedAllowed.has(userRole)) {
+      return next();
+    }
+
+    const userPermissions = req.user.permissions || [];
+    const hasAll = requiredPermissions.length > 0 && requiredPermissions.every((p) => userPermissions.includes(p));
+
+    if (!hasAll) {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Access denied: missing required permissions'
+        },
+        meta: { timestamp, requestId }
+      });
+    }
+
+    next();
+  };
+}
+
+/**
  * Validates that any tenant parameter supplied in URL, query, or body matches
  * the authenticated user's company context, preventing cross-tenant access.
  * Safe against undefined req.params, req.query, or req.body.
@@ -182,6 +233,7 @@ function canManageCatalog(user) {
 module.exports = {
   authorizeRoles,
   requirePermission,
+  requireRoleOrPermission,
   enforceTenantIsolation,
   normalizeRole,
   canManageCatalog

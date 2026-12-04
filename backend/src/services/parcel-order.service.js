@@ -381,23 +381,31 @@ async function listParcelOrders(companyId, options = {}, dbPool = pool) {
     )`;
   }
 
-  const ordersRes = await dbPool.query(
-    `SELECT
-       po.*,
-       inv.invoice_number,
-       inv.payment_status AS invoice_payment_status,
-       inv.grand_total AS invoice_grand_total
-     FROM parcel_orders po
-     LEFT JOIN invoices inv ON inv.id = po.invoice_id
-     WHERE po.company_id = $1
-       AND po.created_at >= $2
-       AND po.created_at < $3
-       AND ${statusClause}
-       ${searchClause}
-     ORDER BY po.created_at DESC
-     LIMIT 150`,
-    params
-  );
+  let ordersRes;
+  try {
+    ordersRes = await dbPool.query(
+      `SELECT
+         po.*,
+         inv.invoice_number,
+         inv.payment_status AS invoice_payment_status,
+         inv.grand_total AS invoice_grand_total
+       FROM parcel_orders po
+       LEFT JOIN invoices inv ON inv.id = po.invoice_id
+       WHERE po.company_id = $1
+         AND po.created_at >= $2
+         AND po.created_at < $3
+         AND ${statusClause}
+         ${searchClause}
+       ORDER BY po.created_at DESC
+       LIMIT 150`,
+      params
+    );
+  } catch (err) {
+    if (err.code === '42P01') {
+      return { period: range, orders: [] };
+    }
+    throw err;
+  }
 
   if (ordersRes.rows.length === 0) {
     return { period: range, orders: [] };

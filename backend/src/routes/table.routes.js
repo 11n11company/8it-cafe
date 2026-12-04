@@ -24,7 +24,7 @@ const {
   cancelDineInOrder
 } = require('../services/table.service');
 const { createAuthMiddleware } = require('../middleware/authenticate');
-const { requirePermission, authorizeRoles, normalizeRole } = require('../middleware/authorize');
+const { requirePermission, requireRoleOrPermission, authorizeRoles, normalizeRole } = require('../middleware/authorize');
 
 /**
  * Creates table router with optional database pool injection.
@@ -305,11 +305,11 @@ function createTableRouter(dependencies = {}) {
   router.post(
     '/sessions/:sessionId/cancel',
     authenticate,
-    requirePermission('orders:cancel_dine_in'),
+    requireRoleOrPermission(['ADMIN', 'STORE_MANAGER', 'WAITER'], 'orders:cancel_dine_in'),
     (req, res, next) => {
       const hasItems = Array.isArray(req.body?.items) && req.body.items.length > 0;
       if (hasItems) {
-        return requirePermission('orders:cancel_items')(req, res, next);
+        return requireRoleOrPermission(['ADMIN', 'STORE_MANAGER', 'WAITER'], 'orders:cancel_items')(req, res, next);
       }
       return next();
     },

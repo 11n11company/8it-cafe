@@ -7,7 +7,7 @@
 const express = require('express');
 const reportsService = require('../services/reports.service');
 const { createAuthMiddleware } = require('../middleware/authenticate');
-const { requirePermission } = require('../middleware/authorize');
+const { requirePermission, requireRoleOrPermission } = require('../middleware/authorize');
 
 function createReportsRouter(dependencies = {}) {
   const router = express.Router();
@@ -237,7 +237,7 @@ function createReportsRouter(dependencies = {}) {
   router.get(
     '/cashier-wise',
     authenticate,
-    requirePermission('reports:cashier_wise'),
+    requireRoleOrPermission(['ADMIN', 'STORE_MANAGER'], 'reports:cashier_wise'),
     async (req, res, next) => {
       const timestamp = new Date().toISOString();
       const requestId = req.id || null;
@@ -268,7 +268,7 @@ function createReportsRouter(dependencies = {}) {
   router.get(
     '/cashier-wise/:cashierId',
     authenticate,
-    requirePermission('reports:cashier_wise'),
+    requireRoleOrPermission(['ADMIN', 'STORE_MANAGER'], 'reports:cashier_wise'),
     async (req, res, next) => {
       const timestamp = new Date().toISOString();
       const requestId = req.id || null;

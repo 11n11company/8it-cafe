@@ -13,7 +13,7 @@ const {
   cancelParcelOrder
 } = require('../services/parcel-order.service');
 const { createAuthMiddleware } = require('../middleware/authenticate');
-const { requirePermission, normalizeRole } = require('../middleware/authorize');
+const { requireRoleOrPermission, normalizeRole } = require('../middleware/authorize');
 
 function createParcelRouter(dependencies = {}) {
   const router = express.Router();
@@ -34,7 +34,7 @@ function createParcelRouter(dependencies = {}) {
   router.get(
     '/',
     authenticate,
-    requirePermission('orders:parcel_view'),
+    requireRoleOrPermission(['ADMIN', 'STORE_MANAGER', 'CASHIER'], 'orders:parcel_view'),
     async (req, res, next) => {
       try {
         const result = await listParcelOrders(req.tenant.companyId, req.query || {}, dbPool);
@@ -53,7 +53,7 @@ function createParcelRouter(dependencies = {}) {
   router.get(
     '/:id',
     authenticate,
-    requirePermission('orders:parcel_view'),
+    requireRoleOrPermission(['ADMIN', 'STORE_MANAGER', 'CASHIER'], 'orders:parcel_view'),
     async (req, res, next) => {
       try {
         const order = await getParcelOrderDetail(req.tenant.companyId, req.params.id, dbPool);
@@ -71,7 +71,7 @@ function createParcelRouter(dependencies = {}) {
   router.post(
     '/:id/reopen',
     authenticate,
-    requirePermission('orders:parcel_reopen'),
+    requireRoleOrPermission(['ADMIN', 'STORE_MANAGER', 'CASHIER'], 'orders:parcel_reopen'),
     async (req, res, next) => {
       try {
         const result = await reopenParcelOrder(req.tenant.companyId, req.user.id, req.params.id, {
@@ -92,7 +92,7 @@ function createParcelRouter(dependencies = {}) {
   router.post(
     '/:id/update',
     authenticate,
-    requirePermission('orders:parcel_reopen'),
+    requireRoleOrPermission(['ADMIN', 'STORE_MANAGER', 'CASHIER'], 'orders:parcel_reopen'),
     async (req, res, next) => {
       try {
         const result = await updateReopenedParcelOrder(req.tenant.companyId, req.user.id, req.params.id, {
@@ -113,11 +113,11 @@ function createParcelRouter(dependencies = {}) {
   router.post(
     '/:id/cancel',
     authenticate,
-    requirePermission('orders:cancel_parcel'),
+    requireRoleOrPermission(['ADMIN', 'STORE_MANAGER', 'CASHIER'], 'orders:cancel_parcel'),
     (req, res, next) => {
       const hasItems = Array.isArray(req.body?.items) && req.body.items.length > 0;
       if (hasItems) {
-        return requirePermission('orders:cancel_items')(req, res, next);
+        return requireRoleOrPermission(['ADMIN', 'STORE_MANAGER', 'CASHIER'], 'orders:cancel_items')(req, res, next);
       }
       return next();
     },
