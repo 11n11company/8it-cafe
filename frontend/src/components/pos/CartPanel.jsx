@@ -114,6 +114,7 @@ export function CartPanel({
   onUpdateItemNotes = null
 }) {
   const totalItemCount = items.reduce((sum, item) => sum + item.quantity, 0);
+  const hasKitchenItems = items.some((i) => Boolean(i.product?.is_kitchen_item));
   const grossFallback = items.reduce(
     (s, i) => s + (Number(i.product.selling_price || i.product.base_price || 0) * i.quantity),
     0
@@ -287,16 +288,31 @@ export function CartPanel({
 
           {/* Actions */}
           {orderType === 'PARCEL' && (
-            <button
-              type="button"
-              className="pos-action pos-action--subtle"
-              onClick={onSendParcelKot}
-              disabled={isSendingParcelKot || items.length === 0}
-              title="Send PARCEL KOT to kitchen printer"
-            >
-              <ChefHat className="ui-icon" aria-hidden="true" />
-              {isSendingParcelKot ? 'Sending...' : 'Send Parcel KOT'}
-            </button>
+            <>
+              <button
+                type="button"
+                className="pos-action pos-action--subtle"
+                onClick={onSendParcelKot}
+                disabled={isSendingParcelKot || items.length === 0 || !hasKitchenItems}
+                title={
+                  items.length > 0 && !hasKitchenItems
+                    ? 'Packaged retail items do not require a kitchen KOT — use Save Order or Proceed to Payment'
+                    : 'Send PARCEL KOT to kitchen printer'
+                }
+              >
+                <ChefHat className="ui-icon" aria-hidden="true" />
+                {isSendingParcelKot
+                  ? 'Sending...'
+                  : items.length > 0 && !hasKitchenItems
+                  ? 'No Kitchen Items (No KOT Needed)'
+                  : 'Send Parcel KOT'}
+              </button>
+              {items.length > 0 && !hasKitchenItems && (
+                <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted, #64748b)', textAlign: 'center', marginTop: '-4px' }}>
+                  Retail-only parcel order — use <strong>Save Order</strong> or <strong>Proceed to Payment</strong>.
+                </div>
+              )}
+            </>
           )}
 
           <div className="pos-actions">
