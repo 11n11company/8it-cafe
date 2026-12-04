@@ -8,8 +8,8 @@ import { Button } from '../common/Button';
 
 export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
   const { user, hasRole, hasPermission } = useAuth();
-  const canCancelOrder = hasRole('ADMIN', 'STORE_MANAGER') || hasPermission('orders:cancel_dine_in');
-  const canCancelItems = hasRole('ADMIN', 'STORE_MANAGER') || hasPermission('orders:cancel_items');
+  const canCancelOrder = hasRole('ADMIN', 'STORE_MANAGER', 'WAITER') || hasPermission('orders:cancel_dine_in');
+  const canCancelItems = hasRole('ADMIN', 'STORE_MANAGER', 'WAITER') || hasPermission('orders:cancel_items');
 
   const [currentTable, setCurrentTable] = useState(table);
   const [session, setSession] = useState(table.activeSession);

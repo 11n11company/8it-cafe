@@ -1381,7 +1381,7 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
        FROM table_order_items toi
        LEFT JOIN products p ON p.id = toi.product_id
        LEFT JOIN brands b ON b.id = p.brand_id
-       WHERE toi.table_session_id = $1 AND toi.kot_status != 'CANCELLED' AND toi.quantity > 0
+       WHERE toi.session_id = $1 AND toi.kot_status != 'CANCELLED' AND toi.quantity > 0
        FOR UPDATE OF toi`,
       [sessionId]
     );
@@ -1419,16 +1419,32 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
 
       if (newQty > 0) remainingActiveCount++;
 
-      await client.query(
-        `UPDATE table_order_items
-         SET quantity = $1,
-             sent_quantity = $2,
-             cancelled_quantity = $3,
-             kot_status = $4,
-             updated_at = clock_timestamp()
-         WHERE id = $5`,
-        [newQty, newSent, newCancelledTotal, nextKotStatus, row.id]
-      );
+      try {
+        await client.query('SAVEPOINT sp_toi_cancel_qty');
+        await client.query(
+          `UPDATE table_order_items
+           SET quantity = $1,
+               sent_quantity = $2,
+               cancelled_quantity = $3,
+               kot_status = $4,
+               updated_at = clock_timestamp()
+           WHERE id = $5`,
+          [newQty, newSent, newCancelledTotal, nextKotStatus, row.id]
+        );
+        await client.query('RELEASE SAVEPOINT sp_toi_cancel_qty');
+      } catch (colErr) {
+        await client.query('ROLLBACK TO SAVEPOINT sp_toi_cancel_qty').catch(() => {});
+        if (colErr.code !== '42703') throw colErr;
+        await client.query(
+          `UPDATE table_order_items
+           SET quantity = $1,
+               sent_quantity = $2,
+               kot_status = $3,
+               updated_at = clock_timestamp()
+           WHERE id = $4`,
+          [newQty, newSent, nextKotStatus, row.id]
+        );
+      }
 
       allCancelledSummary.push({
         orderItemId: row.id,
