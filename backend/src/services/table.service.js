@@ -57,7 +57,7 @@ async function listTables(companyId, dbPool = pool) {
      FROM restaurant_tables t
      LEFT JOIN table_sessions s ON t.id = s.table_id AND s.closed_at IS NULL
      LEFT JOIN users u ON s.waiter_id = u.id
-     LEFT JOIN table_order_items i ON s.id = i.session_id
+     LEFT JOIN table_order_items i ON s.id = i.session_id AND i.kot_status != 'CANCELLED'
      WHERE t.company_id = $1 AND t.is_active = TRUE
      GROUP BY t.id, s.id, u.id
      ORDER BY t.table_number ASC`,
@@ -1002,7 +1002,7 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
     const itemsRes = await client.query(
       `SELECT product_id, quantity, unit_price
        FROM table_order_items
-       WHERE session_id = $1 AND company_id = $2
+       WHERE session_id = $1 AND company_id = $2 AND kot_status != 'CANCELLED'
        ORDER BY created_at ASC`,
       [sessionId, companyId]
     );
@@ -1416,6 +1416,9 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
       const newSent = Math.max(0, prevSent - sentCancelled);
       const newCancelledTotal = (row.cancelled_quantity || 0) + cancelQty;
       const nextKotStatus = newQty === 0 ? 'CANCELLED' : row.kot_status;
+      // table_order_items has CHECK (quantity > 0); preserve positive quantity when marking row CANCELLED
+      const storedQty = newQty > 0 ? newQty : row.quantity;
+      const storedSent = newQty > 0 ? newSent : 0;
 
       if (newQty > 0) remainingActiveCount++;
 
@@ -1429,7 +1432,7 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
                kot_status = $4,
                updated_at = clock_timestamp()
            WHERE id = $5`,
-          [newQty, newSent, newCancelledTotal, nextKotStatus, row.id]
+          [storedQty, storedSent, newCancelledTotal, nextKotStatus, row.id]
         );
         await client.query('RELEASE SAVEPOINT sp_toi_cancel_qty');
       } catch (colErr) {
@@ -1442,7 +1445,7 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
                kot_status = $3,
                updated_at = clock_timestamp()
            WHERE id = $4`,
-          [newQty, newSent, nextKotStatus, row.id]
+          [storedQty, storedSent, nextKotStatus, row.id]
         );
       }
 
