@@ -516,7 +516,7 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
             prod.brand_name,
             prod.selling_price,
             quantity,
-            Boolean(prod.is_kitchen_item),
+            true,
             notes
           ]
         );
@@ -526,7 +526,7 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
     // 3. Update session status to ORDER_PENDING if kitchen items pending, or OCCUPIED
     const pendingKitchenRes = await dbClient.query(
       `SELECT 1 FROM table_order_items
-       WHERE session_id = $1 AND is_kitchen_item = TRUE AND quantity > sent_quantity AND kot_status != 'CANCELLED'
+       WHERE session_id = $1 AND quantity > sent_quantity AND kot_status != 'CANCELLED'
        LIMIT 1`,
       [sessionId]
     );
@@ -611,7 +611,7 @@ async function removeTableItem(companyId, sessionId, itemId, userId, dbPool = po
   // Re-evaluate pending status
   const pendingKitchenRes = await dbPool.query(
     `SELECT 1 FROM table_order_items
-     WHERE session_id = $1 AND is_kitchen_item = TRUE AND quantity > sent_quantity AND kot_status != 'CANCELLED'
+     WHERE session_id = $1 AND quantity > sent_quantity AND kot_status != 'CANCELLED'
      LIMIT 1`,
     [sessionId]
   );
@@ -689,7 +689,7 @@ async function sendKotForTableSession(companyId, sessionId, waiterId, idempotenc
               p.category_id
        FROM table_order_items toi
        LEFT JOIN products p ON toi.product_id = p.id
-       WHERE toi.session_id = $1 AND toi.company_id = $2 AND toi.is_kitchen_item = TRUE
+       WHERE toi.session_id = $1 AND toi.company_id = $2
          AND toi.kot_status != 'CANCELLED'
        ORDER BY toi.created_at ASC
        FOR UPDATE OF toi`,
@@ -1438,7 +1438,7 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
         categoryId: row.category_id
       });
 
-      if (row.is_kitchen_item && (sentCancelled > 0 || prevSent > 0)) {
+      if (sentCancelled > 0 || prevSent > 0) {
         kitchenCancelledItems.push({
           itemName: row.product_name_snapshot,
           brandName: row.brand_name,

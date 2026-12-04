@@ -263,14 +263,13 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
   // Active order items (exclude cancelled)
   const activeItems = items.filter((i) => i.kotStatus !== 'CANCELLED' && i.quantity > 0);
 
-  // Incremental KOT calculation: compute unsent kitchen units
+  // Incremental KOT calculation: compute unsent kitchen units (all items go to kitchen)
   const totalUnsentKitchenUnits = activeItems
-    .filter((i) => i.isKitchenItem)
     .reduce((sum, i) => sum + Math.max(0, i.quantity - (i.sentQuantity || 0)), 0);
 
   const hasUnsentKitchenItems = totalUnsentKitchenUnits > 0;
   const isAdditionalOrder = activeItems.some((i) => (i.sentQuantity || 0) > 0) || kotsList.length > 0;
-  const unsentRetailOnly = activeItems.some((i) => !i.isKitchenItem && i.quantity > (i.sentQuantity || 0)) && !hasUnsentKitchenItems;
+  const unsentRetailOnly = false;
 
   // Totals calculation
   const totalAmount = activeItems.reduce((sum, i) => sum + (Number(i.unitPrice ?? i.unit_price ?? i.price ?? 0) * (i.quantity || 1)), 0);
@@ -779,7 +778,7 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
                   </div>
                   {activeItems.map((item) => {
                     const sentQty = Number(item.sentQuantity || 0);
-                    const pendingQty = item.isKitchenItem ? Math.max(0, item.quantity - sentQty) : 0;
+                    const pendingQty = Math.max(0, item.quantity - sentQty);
                     return (
                       <div key={item.id} className="wol">
                         <ProductThumb product={productForItem(item)} className="wol-thumb" />
@@ -794,7 +793,7 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
                               )}
                               <div className="wol-subline">
                                 <span className="wol-unit">₹{Number(item.unitPrice ?? item.unit_price ?? item.price ?? 0).toFixed(2)}</span>
-                                {item.isKitchenItem ? (
+                                {true ? (
                                   <>
                                     {sentQty > 0 && (
                                       <span className="wol-badge is-sent" title="Quantity already prepared/printed by kitchen">

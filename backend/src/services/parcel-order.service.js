@@ -125,8 +125,8 @@ async function syncParcelOrderFromKot(client, {
       [parcelOrderId, pid]
     );
 
-    const newSentQty = prod.is_kitchen_item ? qty : 0;
-    const itemKotStatus = prod.is_kitchen_item ? 'SENT' : 'PENDING';
+    const newSentQty = qty;
+    const itemKotStatus = 'SENT';
 
     if (itemRes.rows.length === 0) {
       await client.query(
@@ -910,16 +910,14 @@ async function updateReopenedParcelOrder(companyId, userId, parcelOrderId, {
           );
         }
         const delta = requestedQty - existingItem.quantity;
-        const unsentKitchenDelta = prod.is_kitchen_item ? Math.max(0, requestedQty - existingItem.sent_quantity) : 0;
+        const unsentKitchenDelta = Math.max(0, requestedQty - existingItem.sent_quantity);
 
         if (delta > 0) {
           supplementalChargeAmount += delta * Number(prod.base_price);
         }
 
-        const nextSent = (sendKot && prod.is_kitchen_item) ? requestedQty : existingItem.sent_quantity;
-        const nextKotStatus = prod.is_kitchen_item
-          ? (nextSent >= requestedQty ? 'SENT' : 'PARTIALLY_SENT')
-          : existingItem.kot_status;
+        const nextSent = sendKot ? requestedQty : existingItem.sent_quantity;
+        const nextKotStatus = nextSent >= requestedQty ? 'SENT' : 'PARTIALLY_SENT';
 
         await client.query(
           `UPDATE parcel_order_items
@@ -945,8 +943,8 @@ async function updateReopenedParcelOrder(companyId, userId, parcelOrderId, {
         }
       } else if (requestedQty > 0) {
         supplementalChargeAmount += requestedQty * Number(prod.base_price);
-        const nextSent = (sendKot && prod.is_kitchen_item) ? requestedQty : 0;
-        const itemKotStatus = prod.is_kitchen_item ? (sendKot ? 'SENT' : 'PENDING') : 'PENDING';
+        const nextSent = sendKot ? requestedQty : 0;
+        const itemKotStatus = sendKot ? 'SENT' : 'PENDING';
 
         await client.query(
           `INSERT INTO parcel_order_items (
@@ -965,13 +963,13 @@ async function updateReopenedParcelOrder(companyId, userId, parcelOrderId, {
             prod.base_price,
             requestedQty,
             nextSent,
-            Boolean(prod.is_kitchen_item),
+            true,
             raw.notes || null,
             itemKotStatus
           ]
         );
 
-        if (sendKot && prod.is_kitchen_item) {
+        if (sendKot) {
           incrementalKotItems.push({
             productId: prod.id,
             brandId: prod.brand_id,
@@ -1235,7 +1233,7 @@ async function cancelParcelOrder(companyId, userId, userRole, parcelOrderId, { r
         categoryId: row.category_id
       });
 
-      if (row.is_kitchen_item && (sentCancelled > 0 || prevSent > 0)) {
+      if (sentCancelled > 0 || prevSent > 0) {
         kitchenCancelledItems.push({
           itemName: row.product_name_snapshot,
           brandName: row.brand_name_snapshot,

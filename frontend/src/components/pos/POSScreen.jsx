@@ -230,11 +230,7 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
       return;
     }
 
-    const kitchenItems = cart.filter(i => i.product.is_kitchen_item);
-    if (kitchenItems.length === 0) {
-      alert('No kitchen items in this order. Packaged retail items do not require kitchen preparation.');
-      return;
-    }
+    const kitchenItems = cart;
 
     setIsSendingParcelKot(true);
     try {

@@ -271,7 +271,7 @@ async function createKotForInvoice(companyId, cashierId, invoiceId, idempotencyK
               ii.quantity, ii.notes, p.category_id
        FROM invoice_items ii
        LEFT JOIN products p ON ii.product_id = p.id
-       WHERE ii.invoice_id = $1 AND ii.company_id = $2 AND ii.is_kitchen_item_snapshot = TRUE
+       WHERE ii.invoice_id = $1 AND ii.company_id = $2
        ORDER BY ii.created_at ASC`,
       [invoiceId, companyId]
     );
@@ -671,7 +671,7 @@ async function createParcelKot(companyId, cashierId, payload = {}, idempotencyKe
       if (!product) continue;
 
       const qty = parseInt(item.quantity, 10) || 0;
-      if (qty > 0 && product.is_kitchen_item) {
+      if (qty > 0) {
         kitchenEligible.push({
           productId: product.id,
           itemName: product.name,
