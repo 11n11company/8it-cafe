@@ -384,7 +384,7 @@ async function listLegacyParcelOrders(companyId, { tab = 'active', search = '', 
        i.grand_total AS invoice_grand_total,
        i.grand_total AS total_amount,
        i.created_at,
-       i.updated_at,
+       i.created_at AS updated_at,
        CASE
          WHEN i.payment_status = 'VOIDED' THEN 'CANCELLED'
          WHEN i.payment_status = 'PAID' THEN 'COMPLETED'
@@ -415,12 +415,12 @@ async function listLegacyParcelOrders(companyId, { tab = 'active', search = '', 
              ii.id,
              ii.invoice_id,
              ii.product_id,
-             ii.product_name_snapshot,
+             ii.item_name_snapshot AS product_name_snapshot,
              ii.brand_name_snapshot,
-             ii.unit_price_gross AS unit_price,
+             ii.unit_price,
              ii.quantity,
              ii.quantity AS sent_quantity,
-             TRUE AS is_kitchen_item,
+             COALESCE(ii.is_kitchen_item_snapshot, TRUE) AS is_kitchen_item,
              'SENT'::varchar AS kot_status
            FROM invoice_items ii
            WHERE ii.invoice_id = ANY($1::uuid[])
@@ -629,8 +629,8 @@ async function getParcelOrderDetail(companyId, parcelOrderId, dbPool = pool) {
     const legacy = invRes.rows[0];
     const [itemsRes, kotsRes] = await Promise.all([
       dbPool.query(
-        `SELECT id, product_id, product_name_snapshot, brand_name_snapshot, unit_price_gross AS unit_price,
-                quantity, quantity AS sent_quantity, TRUE AS is_kitchen_item, 'SENT'::varchar AS kot_status
+        `SELECT id, product_id, item_name_snapshot AS product_name_snapshot, brand_name_snapshot, unit_price,
+                quantity, quantity AS sent_quantity, COALESCE(is_kitchen_item_snapshot, TRUE) AS is_kitchen_item, 'SENT'::varchar AS kot_status
          FROM invoice_items WHERE invoice_id = $1 ORDER BY id ASC`,
         [legacy.id]
       ),
