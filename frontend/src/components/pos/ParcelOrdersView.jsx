@@ -417,8 +417,17 @@ export function ParcelOrdersView({ onBack, onLoadIntoPos = null }) {
                 {onLoadIntoPos && selectedOrder.status !== 'CANCELLED' && selectedOrder.invoice_payment_status !== 'PAID' && (
                   <Button
                     variant="secondary"
-                    onClick={() => {
-                      onLoadIntoPos(selectedOrder);
+                    onClick={async () => {
+                      let orderToLoad = selectedOrder;
+                      if (!Array.isArray(orderToLoad.items) || orderToLoad.items.length === 0) {
+                        try {
+                          const res = await api.parcelOrders.get(orderToLoad.id);
+                          if (res?.data) orderToLoad = res.data;
+                        } catch {
+                          // fallback to selectedOrder
+                        }
+                      }
+                      onLoadIntoPos(orderToLoad);
                       setSelectedOrder(null);
                     }}
                   >

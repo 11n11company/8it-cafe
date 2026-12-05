@@ -114,27 +114,44 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
     fetchProducts();
   }, [fetchProducts]);
 
-  // Handle external or internal Resumed Draft
+  // Handle external or internal Resumed Draft (supports both held invoices and parcel orders)
   const loadDraftIntoCart = useCallback((draft) => {
     if (!draft || !draft.items) return;
 
-    const itemsFromDraft = draft.items.map((it) => ({
+    const isParcelOrder = Boolean(draft.parcel_order_number);
+    const activeItems = draft.items.filter(
+      (it) => it.kot_status !== 'CANCELLED' && Number(it.quantity) > 0
+    );
+
+    const itemsFromDraft = activeItems.map((it) => ({
       product: {
         id: it.product_id,
         name: it.product_name_snapshot || it.item_name_snapshot || it.name,
         brand_id: it.brand_id,
         brand_name: it.brand_name_snapshot,
-        selling_price: it.unit_price_snapshot || it.unit_price,
-        is_kitchen_item: it.is_kitchen_item_snapshot,
+        selling_price: Number(it.unit_price_snapshot ?? it.unit_price ?? it.selling_price ?? 0),
+        is_kitchen_item: Boolean(it.is_kitchen_item_snapshot ?? it.is_kitchen_item),
         is_active: true
       },
-      quantity: it.quantity,
-      discountAmount: Number(it.discount_amount || 0)
+      quantity: Number(it.quantity),
+      discountAmount: Number(it.discount_amount || 0),
+      notes: it.notes || ''
     }));
 
     setCart(itemsFromDraft);
-    setActiveDraftInvoiceId(draft.id);
-    setActiveDraftInvoiceNumber(draft.invoice_number);
+
+    if (isParcelOrder) {
+      setOrderType('PARCEL');
+      setParcelOrderNumber(draft.parcel_order_number);
+      setActiveDraftInvoiceId(draft.invoice_id || null);
+      setActiveDraftInvoiceNumber(draft.invoice_number || null);
+    } else {
+      if (draft.order_type) {
+        setOrderType(draft.order_type);
+      }
+      setActiveDraftInvoiceId(draft.id);
+      setActiveDraftInvoiceNumber(draft.invoice_number);
+    }
   }, []);
 
   useEffect(() => {
