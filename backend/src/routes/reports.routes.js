@@ -273,12 +273,15 @@ function createReportsRouter(dependencies = {}) {
       const timestamp = new Date().toISOString();
       const requestId = req.id || null;
       try {
-        const { preset, datePreset, startDate, endDate } = req.query;
+        const { preset, datePreset, startDate, endDate, page, limit, offset } = req.query;
         const result = await reportsService.getCashierDetailReport(req.tenant.companyId, req.params.cashierId, {
           preset,
           datePreset,
           startDate,
-          endDate
+          endDate,
+          page,
+          limit,
+          offset
         }, dependencies.dbPool);
         return res.status(200).json({
           success: true,

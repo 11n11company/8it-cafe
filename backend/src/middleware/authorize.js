@@ -108,9 +108,21 @@ function requirePermission(...requiredPermissions) {
   };
 }
 
+const PHASE_6_PERMISSIONS = new Set([
+  'reports:cashier_wise',
+  'orders:parcel_view',
+  'orders:parcel_reopen',
+  'orders:cancel_dine_in',
+  'orders:cancel_parcel',
+  'orders:cancel_items',
+  'orders:view_cancellation_history'
+]);
+
 /**
- * Allows access if the user has one of the permitted normalized roles
- * OR possesses all specified fine-grained permissions.
+ * Allows access if the user has all required granular permissions, or falls back to
+ * allowedRoles ONLY when migration 038 granular permissions are not yet active on the user's role.
+ * Once migration 038 permissions are present on the role, revoking a specific permission
+ * cannot be bypassed by the role fallback.
  * @param {string[]} allowedRoles
  * @param {...string} requiredPermissions
  * @returns {import('express').RequestHandler}
@@ -137,25 +149,30 @@ function requireRoleOrPermission(allowedRoles = [], ...requiredPermissions) {
       : req.user.role;
     const userRole = normalizeRole(rawRole);
 
-    if (userRole === 'ADMIN' || userRole === 'ADMINISTRATOR' || normalizedAllowed.has(userRole)) {
+    if (userRole === 'ADMIN' || userRole === 'ADMINISTRATOR') {
       return next();
     }
 
-    const userPermissions = req.user.permissions || [];
+    const userPermissions = Array.isArray(req.user.permissions) ? req.user.permissions : [];
     const hasAll = requiredPermissions.length > 0 && requiredPermissions.every((p) => userPermissions.includes(p));
-
-    if (!hasAll) {
-      return res.status(403).json({
-        success: false,
-        error: {
-          code: 'FORBIDDEN',
-          message: 'Access denied: missing required permissions'
-        },
-        meta: { timestamp, requestId }
-      });
+    if (hasAll) {
+      return next();
     }
 
-    next();
+    // Only allow pre-038 role fallback if this role has zero Phase 6 permissions assigned yet
+    const hasAnyPhase6Perm = userPermissions.some((p) => PHASE_6_PERMISSIONS.has(p));
+    if (!hasAnyPhase6Perm && normalizedAllowed.has(userRole)) {
+      return next();
+    }
+
+    return res.status(403).json({
+      success: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: 'Access denied: missing required permissions'
+      },
+      meta: { timestamp, requestId }
+    });
   };
 }
 

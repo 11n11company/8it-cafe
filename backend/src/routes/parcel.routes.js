@@ -42,6 +42,7 @@ function createParcelRouter(dependencies = {}) {
           success: true,
           data: result.orders,
           period: result.period,
+          pagination: result.pagination,
           meta: { timestamp: new Date().toISOString(), requestId: req.id || null }
         });
       } catch (err) {

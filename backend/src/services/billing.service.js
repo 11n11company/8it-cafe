@@ -1729,12 +1729,24 @@ async function getInvoiceById(companyId, invoiceId) {
   const invoice = invRes.rows[0];
 
   const itemsRes = await pool.query(
-    `SELECT * FROM invoice_items WHERE invoice_id = $1 ORDER BY id ASC`,
+    `SELECT id, company_id, invoice_id, product_id, brand_id, brand_name_snapshot, brand_code_snapshot,
+            item_name_snapshot, sku_snapshot, hsn_sac_code_snapshot, is_kitchen_item_snapshot,
+            quantity, unit_price, gross_amount, discount_amount, taxable_value, tax_rate_percentage,
+            cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount,
+            cess_rate, cess_amount, rounding_residual, line_total, notes, created_at
+     FROM invoice_items
+     WHERE invoice_id = $1
+     ORDER BY id ASC`,
     [invoiceId]
   );
 
   const paymentsRes = await pool.query(
-    `SELECT * FROM payments WHERE invoice_id = $1 ORDER BY created_at ASC`,
+    `SELECT id, company_id, invoice_id, payment_method, amount, tendered_amount, change_returned,
+            status, transaction_reference, gateway_payment_id, gateway_order_id,
+            verification_status, verified_at, verified_by, notes, created_at
+     FROM payments
+     WHERE invoice_id = $1
+     ORDER BY created_at ASC`,
     [invoiceId]
   );
 
@@ -1878,6 +1890,20 @@ async function listInvoices(companyId, query = {}) {
  */
 async function listOrphanCaptures(companyId = null, query = {}) {
   const { status = 'PENDING_REFUND', limit = 50, offset = 0 } = query;
+
+  const rawLimit = String(limit).trim();
+  const rawOffset = String(offset).trim();
+  if (!/^\d+$/.test(rawLimit) || !/^\d+$/.test(rawOffset)) {
+    throw new BillingError('Invalid pagination parameters. limit and offset must be integers.', 'INVALID_PAGINATION', 400);
+  }
+  const parsedLimit = parseInt(rawLimit, 10);
+  const parsedOffset = parseInt(rawOffset, 10);
+  if (parsedLimit < 1 || parsedOffset < 0) {
+    throw new BillingError('Invalid pagination parameters. limit must be >= 1 and offset >= 0.', 'INVALID_PAGINATION', 400);
+  }
+  const safeLimit = Math.min(parsedLimit, 100);
+  const safeOffset = parsedOffset;
+
   const conditions = [];
   const values = [];
   let idx = 1;
@@ -1898,7 +1924,7 @@ async function listOrphanCaptures(companyId = null, query = {}) {
      ${whereClause}
      ORDER BY created_at DESC
      LIMIT $${idx++} OFFSET $${idx++}`,
-    [...values, limit, offset]
+    [...values, safeLimit, safeOffset]
   );
 
   return res.rows;
@@ -2191,7 +2217,9 @@ async function getCashierDailySummary({ companyId, cashierId, date = null }) {
 
   // Check for active open shift
   const shiftRes = await pool.query(
-    `SELECT * FROM cashier_shifts
+    `SELECT id, company_id, cashier_id, opening_cash, closing_cash, expected_cash,
+            cash_variance, status, opened_at, closed_at, notes
+     FROM cashier_shifts
      WHERE company_id = $1 AND cashier_id = $2 AND status = 'OPEN'
      ORDER BY opened_at DESC
      LIMIT 1`,

@@ -86,9 +86,16 @@ function validateEnv(customEnv = process.env) {
   const poolMax = parseInt(customEnv.DB_POOL_MAX || '10', 10);
   const idleTimeoutMillis = parseInt(customEnv.DB_IDLE_TIMEOUT_MS || '30000', 10);
   const connectionTimeoutMillis = parseInt(customEnv.DB_CONN_TIMEOUT_MS || '5000', 10);
+  const rawStatementTimeout = customEnv.DB_STATEMENT_TIMEOUT_MS !== undefined
+    ? String(customEnv.DB_STATEMENT_TIMEOUT_MS).trim()
+    : '15000';
+  const statementTimeoutMs = parseInt(rawStatementTimeout, 10);
 
   if (isNaN(poolMax) || poolMax < 1 || poolMax > 100) {
     errors.push(`DB_POOL_MAX must be a number between 1 and 100. Received: "${customEnv.DB_POOL_MAX}"`);
+  }
+  if (!/^\d+$/.test(rawStatementTimeout) || isNaN(statementTimeoutMs) || (statementTimeoutMs !== 0 && (statementTimeoutMs < 1000 || statementTimeoutMs > 120000))) {
+    errors.push(`DB_STATEMENT_TIMEOUT_MS must be 0 or between 1000 and 120000. Received: "${rawStatementTimeout}"`);
   }
 
   // 6. JWT and Authentication Configuration
@@ -132,6 +139,46 @@ function validateEnv(customEnv = process.env) {
     errors.push(`LOGIN_RATE_LIMIT_MAX must be at least 1. Received: "${rawRateLimitMax}"`);
   }
 
+  // 7. Reverse Proxy Trust (TRUST_PROXY) & Multi-instance Rate Limiting
+  const ALLOWED_TRUST_PROXY_PRESETS = ['loopback', 'linklocal', 'uniquelocal'];
+  let trustProxy = 1;
+  if (customEnv.TRUST_PROXY !== undefined && String(customEnv.TRUST_PROXY).trim() !== '') {
+    const rawTrustProxy = String(customEnv.TRUST_PROXY).trim();
+    const lowerTrustProxy = rawTrustProxy.toLowerCase();
+    if (lowerTrustProxy === 'true') {
+      errors.push('TRUST_PROXY="true" is forbidden because it trusts arbitrary X-Forwarded-For headers. Use an integer hop count (e.g. 0, 1, 2) or loopback/linklocal/uniquelocal.');
+    } else if (lowerTrustProxy === 'false') {
+      trustProxy = false;
+    } else if (/^\d+$/.test(rawTrustProxy)) {
+      const hops = parseInt(rawTrustProxy, 10);
+      if (hops < 0 || hops > 10) {
+        errors.push(`TRUST_PROXY integer hop count must be between 0 and 10. Received: "${rawTrustProxy}"`);
+      } else {
+        trustProxy = hops;
+      }
+    } else if (ALLOWED_TRUST_PROXY_PRESETS.includes(lowerTrustProxy)) {
+      trustProxy = lowerTrustProxy;
+    } else {
+      errors.push(`TRUST_PROXY must be false, an integer hop count (0-10), or one of ${ALLOWED_TRUST_PROXY_PRESETS.join(', ')}. Received: "${rawTrustProxy}"`);
+    }
+  }
+
+  const rawMultiInstance = customEnv.MULTI_INSTANCE !== undefined
+    ? String(customEnv.MULTI_INSTANCE).trim().toLowerCase()
+    : 'false';
+  if (rawMultiInstance !== 'true' && rawMultiInstance !== 'false') {
+    errors.push(`MULTI_INSTANCE must be "true" or "false". Received: "${customEnv.MULTI_INSTANCE}"`);
+  }
+  const multiInstance = rawMultiInstance === 'true';
+
+  const redisUrl = customEnv.REDIS_URL ? String(customEnv.REDIS_URL).trim() : null;
+  if (redisUrl && !/^rediss?:\/\//i.test(redisUrl)) {
+    errors.push('REDIS_URL must start with redis:// or rediss://.');
+  }
+  if (isProduction && multiInstance && !redisUrl) {
+    errors.push('MULTI_INSTANCE=true in production requires REDIS_URL for shared rate limiting.');
+  }
+
   // Fail fast if any configuration errors detected
   if (errors.length > 0) {
     const message = `[FATAL] Environment configuration validation failed:\n  - ${errors.join('\n  - ')}`;
@@ -149,7 +196,8 @@ function validateEnv(customEnv = process.env) {
       ...dbConfig,
       max: poolMax,
       idleTimeoutMillis,
-      connectionTimeoutMillis
+      connectionTimeoutMillis,
+      statement_timeout: statementTimeoutMs
     },
     jwt: {
       secret: jwtSecret,
@@ -159,6 +207,11 @@ function validateEnv(customEnv = process.env) {
       bcryptRounds,
       rateLimitWindowMs,
       rateLimitMax
+    },
+    trustProxy,
+    rateLimit: {
+      multiInstance,
+      redisUrl
     },
     printAgent: {
       // Short-lived on purpose: agents renew by re-authenticating with their

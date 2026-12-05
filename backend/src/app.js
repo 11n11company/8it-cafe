@@ -9,6 +9,7 @@ const helmet = require('helmet');
 const cors = require('cors');
 const crypto = require('crypto');
 const { config } = require('./config/env');
+const logger = require('./utils/logger');
 const { createHealthRouter } = require('./routes/health.routes');
 const { createAuthRouter } = require('./routes/auth.routes');
 const { createCompanyRouter } = require('./routes/company.routes');
@@ -45,11 +46,11 @@ const errorHandler = require('./middleware/error-handler.js');
 function createApp(options = {}) {
   const app = express();
 
-  // Configure reverse proxy trust: Railway edge proxy sits 1 hop upstream.
-  // This guarantees req.ip reliably extracts the true client IP and ignores spoofed X-Forwarded-For headers.
-  const trustProxySetting = process.env.TRUST_PROXY !== undefined
-    ? (isNaN(Number(process.env.TRUST_PROXY)) ? process.env.TRUST_PROXY : Number(process.env.TRUST_PROXY))
-    : 1;
+  // Configure reverse proxy trust from validated config (default: 1 hop for Railway/Nginx edge proxy).
+  // Prevents arbitrary X-Forwarded-For spoofing while preserving accurate req.ip for rate limiting.
+  const trustProxySetting = options.trustProxy !== undefined
+    ? options.trustProxy
+    : config.trustProxy;
   app.set('trust proxy', trustProxySetting);
 
   // 1. Basic security headers via Helmet
@@ -103,7 +104,7 @@ function createApp(options = {}) {
   };
   app.use(cors(corsOptions));
 
-  // 3. Request correlation ID middleware
+  // 3. Request correlation ID & structured HTTP monitoring
   app.use((req, res, next) => {
     const incomingId = req.headers['x-request-id'];
     req.id = (typeof incomingId === 'string' && incomingId.trim().length > 0)
@@ -111,6 +112,30 @@ function createApp(options = {}) {
       : `req_${crypto.randomUUID().slice(0, 8)}`;
 
     res.setHeader('X-Request-Id', req.id);
+
+    const startTime = Date.now();
+    res.on('finish', () => {
+      const durationMs = Date.now() - startTime;
+      const statusCode = res.statusCode;
+      const meta = {
+        method: req.method,
+        path: req.path,
+        statusCode,
+        durationMs,
+        requestId: req.id,
+        userId: req.user?.id || null,
+        companyId: req.tenant?.companyId || null
+      };
+
+      if (statusCode >= 500) {
+        logger.error('HTTP 5xx response', meta);
+      } else if (statusCode >= 400) {
+        logger.warn('HTTP 4xx response', meta);
+      } else if (durationMs >= 1000) {
+        logger.warn('Slow HTTP request', meta);
+      }
+    });
+
     next();
   });
 

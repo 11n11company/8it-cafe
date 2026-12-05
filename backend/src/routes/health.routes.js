@@ -5,7 +5,7 @@
 
 const express = require('express');
 const { config } = require('../config/env');
-const { checkConnection } = require('../config/database');
+const { checkConnection, getPoolMetrics } = require('../config/database');
 const logger = require('../utils/logger');
 
 /**
@@ -55,7 +55,8 @@ function createHealthRouter(dependencies = {}) {
         success: true,
         data: {
           status: 'ready',
-          database: 'connected'
+          database: 'connected',
+          pool: getPoolMetrics()
         },
         meta: {
           timestamp,

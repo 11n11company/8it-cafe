@@ -25,8 +25,56 @@ const PRODUCTION_DB = process.env.DB_NAME || 'cafe_cloud_pos';
 const RECOVERY_DB = 'cafe_cloud_pos_recovery';
 const DB_USER = process.env.DB_USER || 'cafe_admin';
 
-// Concurrency mutex flag
+// Concurrency mutex flag & optional in-process schedule timer
 let isBackupRunning = false;
+let backupScheduleTimer = null;
+
+/**
+ * Determines whether backup commands should run directly against PostgreSQL
+ * (e.g. Railway / managed Postgres) or via Docker exec.
+ */
+function isDirectBackupMode() {
+  return (
+    process.env.BACKUP_MODE === 'direct' ||
+    (Boolean(process.env.DATABASE_URL) && process.env.BACKUP_MODE !== 'docker')
+  );
+}
+
+/**
+ * Builds sanitized pg_dump/pg_restore/psql environment overrides without logging secrets.
+ */
+function getDirectPgEnv() {
+  return process.env.DB_PASSWORD ? { PGPASSWORD: process.env.DB_PASSWORD } : null;
+}
+
+/**
+ * Sends a non-blocking failure alert to BACKUP_ALERT_WEBHOOK_URL when configured.
+ * Never logs or transmits database credentials.
+ */
+async function notifyBackupFailure(context = {}) {
+  const webhookUrl = process.env.BACKUP_ALERT_WEBHOOK_URL;
+  if (!webhookUrl) return;
+
+  try {
+    await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        event: 'BACKUP_FAILED',
+        service: '8it-cafe-pos',
+        timestamp: new Date().toISOString(),
+        filename: context.filename || null,
+        triggeredBy: context.triggeredBy || 'SYSTEM_SCHEDULE',
+        error: context.error || 'Unknown backup error'
+      }),
+      signal: AbortSignal.timeout(5000)
+    });
+  } catch (alertErr) {
+    logger.warn('Failed to deliver backup failure webhook alert', {
+      error: alertErr.message
+    });
+  }
+}
 
 /**
  * Returns absolute path of the backup directory, ensuring it exists outside public routes.
@@ -77,9 +125,12 @@ async function computeFileSha256(filePath) {
 /**
  * Executes a process safely with stdout/stderr capture or streaming.
  */
-function executeProcess(cmd, args, inputPipeStream = null, outputPipeStream = null) {
+function executeProcess(cmd, args, inputPipeStream = null, outputPipeStream = null, extraEnv = null) {
   return new Promise((resolve, reject) => {
-    const proc = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const proc = spawn(cmd, args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...(extraEnv ? { env: { ...process.env, ...extraEnv } } : {})
+    });
     let stderr = '';
     let stdoutText = '';
 
@@ -163,14 +214,29 @@ async function createBackup(options = {}) {
   try {
     logger.info('Starting PostgreSQL backup', { filename, triggeredBy });
 
-    // Stream native pg_dump -Fc from container directly to file
+    // Stream native pg_dump -Fc (supports direct cloud DB via DATABASE_URL/PGHOST or Docker container)
+    const useDirectPgDump = isDirectBackupMode();
+
     const fileWriteStream = fs.createWriteStream(targetPath);
-    await executeProcess(
-      'docker',
-      ['exec', '-i', DOCKER_CONTAINER, 'pg_dump', '-U', DB_USER, '-d', PRODUCTION_DB, '-Fc'],
-      null,
-      fileWriteStream
-    );
+    if (useDirectPgDump) {
+      const pgDumpArgs = process.env.DATABASE_URL
+        ? ['--dbname', process.env.DATABASE_URL, '-Fc']
+        : [
+            '-h', process.env.DB_HOST || 'localhost',
+            '-p', String(process.env.DB_PORT || 5432),
+            '-U', DB_USER,
+            '-d', PRODUCTION_DB,
+            '-Fc'
+          ];
+      await executeProcess('pg_dump', pgDumpArgs, null, fileWriteStream, getDirectPgEnv());
+    } else {
+      await executeProcess(
+        'docker',
+        ['exec', '-i', DOCKER_CONTAINER, 'pg_dump', '-U', DB_USER, '-d', PRODUCTION_DB, '-Fc'],
+        null,
+        fileWriteStream
+      );
+    }
 
     // Verify file exists and is non-empty
     const stats = fs.statSync(targetPath);
@@ -252,6 +318,8 @@ async function createBackup(options = {}) {
       durationMs
     });
 
+    await notifyBackupFailure({ filename, triggeredBy, error: errorMessage });
+
     // Clean up corrupt partial file if any
     if (fs.existsSync(targetPath)) {
       try { fs.unlinkSync(targetPath); } catch {}
@@ -298,12 +366,14 @@ async function verifyBackupArchive(filename) {
   const fileReadStream = fs.createReadStream(filePath);
 
   try {
-    const result = await executeProcess(
-      'docker',
-      ['exec', '-i', DOCKER_CONTAINER, 'pg_restore', '--list'],
-      fileReadStream,
-      null
-    );
+    const result = isDirectBackupMode()
+      ? await executeProcess('pg_restore', ['--list'], fileReadStream, null, getDirectPgEnv())
+      : await executeProcess(
+          'docker',
+          ['exec', '-i', DOCKER_CONTAINER, 'pg_restore', '--list'],
+          fileReadStream,
+          null
+        );
 
     const tocLines = (result.stdout || '').split('\n').filter(Boolean);
     if (tocLines.length < 5) {
@@ -573,11 +643,73 @@ async function runIsolatedTestRestore(filename, options = {}) {
   }
 }
 
+/**
+ * Executes a single scheduled backup run, skipping cleanly if a backup is already active.
+ * Designed for both platform cron jobs (npm run db:backup) and optional in-process intervals.
+ */
+async function runScheduledBackup(options = {}) {
+  if (isBackupRunning) {
+    logger.warn('Skipping scheduled backup because another backup job is already running');
+    return { skipped: true, reason: 'BACKUP_ALREADY_RUNNING' };
+  }
+  return createBackup({
+    triggeredBy: 'SYSTEM_SCHEDULE',
+    ...options
+  });
+}
+
+/**
+ * Starts an optional lightweight in-process backup interval when BACKUP_SCHEDULE_ENABLED=true.
+ * Platform cron jobs (Railway Cron / host crontab) should invoke `npm run db:backup` instead
+ * and leave BACKUP_SCHEDULE_ENABLED=false.
+ */
+function startScheduledBackups(customEnv = process.env) {
+  if (customEnv.BACKUP_SCHEDULE_ENABLED !== 'true') {
+    return null;
+  }
+
+  if (backupScheduleTimer) {
+    return backupScheduleTimer;
+  }
+
+  const rawMinutes = customEnv.BACKUP_INTERVAL_MINUTES || '1440';
+  const intervalMinutes = parseInt(rawMinutes, 10);
+  if (isNaN(intervalMinutes) || intervalMinutes < 5 || intervalMinutes > 10080) {
+    throw new Error(`BACKUP_INTERVAL_MINUTES must be between 5 and 10080. Received: "${rawMinutes}"`);
+  }
+
+  const intervalMs = intervalMinutes * 60 * 1000;
+  logger.info('Automated in-process backup schedule enabled', { intervalMinutes });
+
+  backupScheduleTimer = setInterval(() => {
+    runScheduledBackup().catch((err) => {
+      logger.error('Scheduled backup run failed', { error: err.message });
+    });
+  }, intervalMs);
+
+  if (typeof backupScheduleTimer.unref === 'function') {
+    backupScheduleTimer.unref();
+  }
+
+  return backupScheduleTimer;
+}
+
+function stopScheduledBackups() {
+  if (backupScheduleTimer) {
+    clearInterval(backupScheduleTimer);
+    backupScheduleTimer = null;
+  }
+}
+
 module.exports = {
   createBackup,
+  runScheduledBackup,
+  startScheduledBackups,
+  stopScheduledBackups,
   verifyBackupArchive,
   listBackups,
   getBackupDownloadStream,
   runIsolatedTestRestore,
-  getBackupDirectory
+  getBackupDirectory,
+  isDirectBackupMode
 };

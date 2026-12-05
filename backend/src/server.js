@@ -6,6 +6,7 @@
 const { app } = require('./app');
 const { config } = require('./config/env');
 const { closePool } = require('./config/database');
+const { startScheduledBackups, stopScheduledBackups } = require('./services/backup.service');
 const logger = require('./utils/logger');
 
 const PORT = config.PORT;
@@ -19,6 +20,8 @@ const server = app.listen(PORT, HOST, () => {
     apiPrefix: config.API_PREFIX,
     version: config.APP_VERSION
   });
+
+  startScheduledBackups();
 });
 
 server.on('error', (err) => {
@@ -42,6 +45,7 @@ async function handleShutdown(signal) {
     return;
   }
   isShuttingDown = true;
+  stopScheduledBackups();
   logger.info(`Received ${signal}. Initiating graceful shutdown...`);
 
   // Force shutdown if cleanup takes longer than 10 seconds

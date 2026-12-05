@@ -18,10 +18,17 @@ const {
   getCashierDetailReport
 } = require('../src/services/reports.service');
 const {
+  listParcelOrders,
   reopenParcelOrder,
   updateReopenedParcelOrder,
   cancelParcelOrder
 } = require('../src/services/parcel-order.service');
+const { listOrphanCaptures } = require('../src/services/billing.service');
+const { requireRoleOrPermission } = require('../src/middleware/authorize');
+const { validateEnv } = require('../src/config/env');
+const { getPoolMetrics } = require('../src/config/database');
+const { sanitize } = require('../src/utils/logger');
+const { sanitizeMigrationSql } = require('../../database/migrate');
 const { cancelDineInOrder } = require('../src/services/table.service');
 const { dispatchCancellationKot } = require('../src/services/kot.service');
 
@@ -865,7 +872,7 @@ describe('Phase 6 Pre-Deployment Security, dbPool & Refund Date Regression Tests
     let cancelCalled = false;
 
     const mockPool = createAuthMockPool(async (sql) => {
-      if (sql.includes('FROM parcel_orders po') && sql.includes('LIMIT 150')) {
+      if (sql.includes('FROM parcel_orders po') && sql.includes('LIMIT')) {
         listCalled = true;
         return { rows: [] };
       }
@@ -1002,5 +1009,206 @@ describe('Phase 6 Pre-Deployment Security, dbPool & Refund Date Regression Tests
     assert.equal(report.cashiers[0].invoiceCount, 0);
     assert.equal(report.cashiers[0].refundAmount, '150.00');
     assert.equal(report.cashiers[0].netSales, '-150.00');
+  });
+});
+
+describe('Phase 8: Pagination, Query Optimization, DB Timeout & RBAC Hardening', () => {
+  it('validates and rejects malformed pagination in listOrphanCaptures, getCashierDetailReport, and listParcelOrders', async () => {
+    await assert.rejects(
+      () => listOrphanCaptures(COMPANY_ID, { limit: '-5', offset: '0' }),
+      (err) => err.statusCode === 400 && err.code === 'INVALID_PAGINATION'
+    );
+    await assert.rejects(
+      () => listOrphanCaptures(COMPANY_ID, { limit: '10', offset: 'abc' }),
+      (err) => err.statusCode === 400 && err.code === 'INVALID_PAGINATION'
+    );
+
+    await assert.rejects(
+      () => getCashierDetailReport(COMPANY_ID, CASHIER_ID, { page: '0', limit: '20' }),
+      (err) => err.statusCode === 400 && err.code === 'INVALID_PAGINATION'
+    );
+    await assert.rejects(
+      () => getCashierDetailReport(COMPANY_ID, CASHIER_ID, { page: '1', limit: '10', offset: '-1' }),
+      (err) => err.statusCode === 400 && err.code === 'INVALID_PAGINATION'
+    );
+
+    await assert.rejects(
+      () => listParcelOrders(COMPANY_ID, { page: 'abc', limit: '20' }),
+      (err) => err.statusCode === 400 && err.code === 'INVALID_PAGINATION'
+    );
+  });
+
+  it('returns pagination metadata in getCashierDetailReport and listParcelOrders and skips legacy query when 038 rows exist', async () => {
+    const detailMock = {
+      query: async (sql) => {
+        const s = String(sql);
+        if (s.includes('FROM users u')) {
+          return { rows: [{ id: CASHIER_ID, full_name: 'Alice', username: 'alice', role_code: 'CASHIER' }] };
+        }
+        if (s.includes('WITH filtered_inv')) {
+          return {
+            rows: [{
+              id: 'inv-p1',
+              invoice_number: 'INV-100',
+              created_at: '2026-12-05T09:00:00Z',
+              order_type: 'PARCEL',
+              parcel_order_number: 'PCL-100',
+              payment_status: 'PAID',
+              grand_total: '250.00',
+              payment_modes: 'UPI',
+              refund_amount: '0.00',
+              refund_details: [],
+              total_count: 120
+            }]
+          };
+        }
+        return { rows: [] };
+      }
+    };
+
+    const detail = await getCashierDetailReport(COMPANY_ID, CASHIER_ID, { page: 2, limit: 200 }, detailMock);
+    assert.equal(detail.pagination.page, 2);
+    assert.equal(detail.pagination.limit, 100); // clamped to 100
+    assert.equal(detail.pagination.offset, 100);
+    assert.equal(detail.pagination.totalCount, 120);
+    assert.equal(detail.pagination.totalPages, 2);
+
+    let legacyInvoiceQueryCalled = false;
+    const parcelMock = {
+      query: async (sql) => {
+        const s = String(sql);
+        if (s.includes('FROM parcel_orders po')) {
+          return {
+            rows: [{
+              id: 'po-1',
+              parcel_order_number: 'PCL-038-1',
+              status: 'KOT_SENT',
+              created_at: '2026-12-05T10:00:00Z',
+              total_count: 1
+            }]
+          };
+        }
+        if (s.includes('FROM invoices i')) {
+          legacyInvoiceQueryCalled = true;
+        }
+        return { rows: [] };
+      }
+    };
+
+    const parcelRes = await listParcelOrders(COMPANY_ID, { page: 1, limit: 50 }, parcelMock);
+    assert.equal(parcelRes.orders.length, 1);
+    assert.equal(parcelRes.pagination.totalCount, 1);
+    assert.equal(legacyInvoiceQueryCalled, false);
+  });
+
+  it('prevents revoked Phase 6 permissions from being restored by role fallback once 038 is active', () => {
+    const mw = requireRoleOrPermission(['CASHIER'], 'orders:parcel_reopen');
+
+    // Post-038 role with orders:parcel_view, but orders:parcel_reopen explicitly revoked -> must deny (403)
+    let statusRevoked = null;
+    mw(
+      { user: { id: CASHIER_ID, role: 'CASHIER', permissions: ['orders:parcel_view'] }, id: 'r1' },
+      { status: (c) => ({ json: () => { statusRevoked = c; } }) },
+      () => { statusRevoked = 200; }
+    );
+    assert.equal(statusRevoked, 403);
+
+    // Pre-038 role with zero Phase 6 permissions -> fallback allows CASHIER
+    let statusPre038 = null;
+    mw(
+      { user: { id: CASHIER_ID, role: 'CASHIER', permissions: ['order:create'] }, id: 'r2' },
+      { status: (c) => ({ json: () => { statusPre038 = c; } }) },
+      () => { statusPre038 = 200; }
+    );
+    assert.equal(statusPre038, 200);
+  });
+
+  it('validates DB_STATEMENT_TIMEOUT_MS in validateEnv', () => {
+    const valid = validateEnv({
+      NODE_ENV: 'development',
+      DB_HOST: 'localhost',
+      DB_NAME: 'cafe_dev',
+      DB_USER: 'postgres',
+      DB_PASSWORD: 'secret',
+      DB_STATEMENT_TIMEOUT_MS: '15000'
+    });
+    assert.equal(valid.db.statement_timeout, 15000);
+
+    assert.throws(
+      () => validateEnv({
+        NODE_ENV: 'development',
+        DB_HOST: 'localhost',
+        DB_NAME: 'cafe_dev',
+        DB_USER: 'postgres',
+        DB_PASSWORD: 'secret',
+        DB_STATEMENT_TIMEOUT_MS: '250'
+      }),
+      /DB_STATEMENT_TIMEOUT_MS/
+    );
+  });
+
+  it('exposes pool metrics on /api/v1/health/ready and maps PG 57014 statement_timeout to 504 safely', async () => {
+    const app = createApp({
+      dbPool: createAuthMockPool(),
+      dbCheck: async () => true
+    });
+    const res = await request(app).get('/api/v1/health/ready');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.status, 'ready');
+    assert.ok(res.body.data.pool);
+    assert.equal(typeof res.body.data.pool.totalCount, 'number');
+
+    const poolStats = getPoolMetrics({ totalCount: 5, idleCount: 3, waitingCount: 1 });
+    assert.deepEqual(poolStats, { totalCount: 5, idleCount: 3, waitingCount: 1 });
+
+    // Logger sanitization redacts secrets & connection strings
+    const cleaned = sanitize({
+      password: 'secret',
+      token: 'jwt-123',
+      databaseUrl: 'postgres://user:mysecret@db.internal:5432/prod'
+    });
+    assert.equal(cleaned.password, '[REDACTED]');
+    assert.equal(cleaned.token, '[REDACTED]');
+    assert.equal(cleaned.databaseUrl, '[REDACTED]');
+    assert.equal(sanitize('postgres://user:mysecret@db.internal:5432/prod'), 'postgres://user:***@db.internal:5432/prod');
+
+    // Error handler maps PG 57014 without leaking SQL
+    const errApp = require('../src/middleware/error-handler');
+    let outStatus = null;
+    let outBody = null;
+    errApp(
+      { code: '57014', message: 'canceling statement due to statement timeout' },
+      { method: 'GET', originalUrl: '/api/v1/reports/cashier-wise', id: 'req_1' },
+      { status: (c) => ({ json: (b) => { outStatus = c; outBody = b; } }) },
+      () => {}
+    );
+    assert.equal(outStatus, 504);
+    assert.equal(outBody.error.code, 'QUERY_TIMEOUT');
+    assert.ok(!outBody.error.message.includes('SELECT'));
+  });
+
+  it('verifies migrations 038 and 039 are transaction-safe and have valid rollback scripts', () => {
+    const migDir = path.join(__dirname, '../../database/migrations');
+    for (const prefix of [
+      '038_cashier_reports_parcel_reopen_and_cancellations',
+      '039_performance_indexes'
+    ]) {
+      const upSql = fs.readFileSync(path.join(migDir, `${prefix}.up.sql`), 'utf8');
+      const downSql = fs.readFileSync(path.join(migDir, `${prefix}.down.sql`), 'utf8');
+      const strippedUpSql = upSql.replace(/--[^\n]*/g, '');
+      assert.ok(!/CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY/i.test(strippedUpSql), `${prefix} must not use CREATE INDEX CONCURRENTLY inside migrate.js tx`);
+      assert.ok(sanitizeMigrationSql(upSql).length > 0);
+      assert.ok(sanitizeMigrationSql(downSql).length > 0);
+    }
+
+    const up039 = fs.readFileSync(path.join(migDir, '039_performance_indexes.up.sql'), 'utf8');
+    const down039 = fs.readFileSync(path.join(migDir, '039_performance_indexes.down.sql'), 'utf8');
+    assert.ok(up039.includes('idx_invoices_company_cashier_created'));
+    assert.ok(up039.includes('idx_refund_vouchers_company_status_created'));
+    assert.ok(up039.includes('idx_parcel_orders_company_created'));
+    assert.ok(up039.includes('idx_kots_parcel_unbilled'));
+    assert.ok(up039.includes('idx_table_sessions_company_open'));
+    assert.ok(down039.includes('DROP INDEX IF EXISTS idx_invoices_company_cashier_created'));
+    assert.ok(down039.includes('DROP INDEX IF EXISTS idx_table_sessions_company_open'));
   });
 });

@@ -56,6 +56,27 @@ function errorHandler(err, req, res, next) {
     });
   }
 
+  // 2b. Handle PostgreSQL statement_timeout (57014) without leaking DB details
+  if (err.code === '57014') {
+    logger.warn('Database statement timeout returned 504 to client', {
+      method: req.method,
+      path: req.originalUrl,
+      requestId
+    });
+
+    return res.status(504).json({
+      success: false,
+      error: {
+        code: 'QUERY_TIMEOUT',
+        message: 'The request took too long to process. Please narrow your date range or try again.'
+      },
+      meta: {
+        timestamp,
+        requestId
+      }
+    });
+  }
+
   // 3. Determine status code and error details
   const statusCode = typeof err.statusCode === 'number'
     ? err.statusCode

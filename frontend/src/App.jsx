@@ -1,16 +1,21 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LoginScreen } from './components/auth/LoginScreen';
 import { Header } from './components/layout/Header';
 import { POSScreen } from './components/pos/POSScreen';
-import { AdminDashboard } from './components/admin/AdminDashboard';
 import { WaiterView } from './components/waiter/WaiterView';
 import { CashierTableView } from './components/cashier/CashierTableView';
 import { CashierSwitchModal } from './components/pos/CashierSwitchModal';
 import { InvoiceHistoryModal } from './components/pos/InvoiceHistoryModal';
-import { ParcelOrdersView } from './components/pos/ParcelOrdersView';
 import { ReceiptModal } from './components/pos/ReceiptModal';
 import PwaNotificationBanner from './components/common/PwaNotificationBanner';
+
+const AdminDashboard = React.lazy(() =>
+  import('./components/admin/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const ParcelOrdersView = React.lazy(() =>
+  import('./components/pos/ParcelOrdersView').then((m) => ({ default: m.ParcelOrdersView }))
+);
 
 function MainApp() {
   const { isAuthenticated, loading, company, hasRole } = useAuth();
@@ -139,9 +144,11 @@ function MainApp() {
   if (isAdminOrManager) {
     return (
       <div className="app-shell admin-portal">
-        <AdminDashboard
-          onOpenSwitchCashier={() => setSwitchCashierOpen(true)}
-        />
+        <Suspense fallback={<div style={{ padding: '24px', textAlign: 'center' }}>Loading Admin Portal...</div>}>
+          <AdminDashboard
+            onOpenSwitchCashier={() => setSwitchCashierOpen(true)}
+          />
+        </Suspense>
 
         {switchCashierOpen && (
           <CashierSwitchModal
@@ -180,15 +187,17 @@ function MainApp() {
       {/* Main Touchscreen POS Interface / Table Service Floor */}
       <div className="app-main">
         {parcelOrdersOpen ? (
-          <ParcelOrdersView
-            onBack={() => setParcelOrdersOpen(false)}
-            onLoadIntoPos={(draft) => {
-              setActiveDraft(draft);
-              setParcelOrdersOpen(false);
-              setCashierView('pos');
-              window.history.pushState({}, '', '/pos');
-            }}
-          />
+          <Suspense fallback={<div style={{ padding: '24px', textAlign: 'center' }}>Loading Parcel Orders...</div>}>
+            <ParcelOrdersView
+              onBack={() => setParcelOrdersOpen(false)}
+              onLoadIntoPos={(draft) => {
+                setActiveDraft(draft);
+                setParcelOrdersOpen(false);
+                setCashierView('pos');
+                window.history.pushState({}, '', '/pos');
+              }}
+            />
+          </Suspense>
         ) : cashierView === 'tables' ? (
           <CashierTableView
             company={company}

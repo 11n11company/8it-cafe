@@ -11,6 +11,7 @@
     "db:status": "node database/migrate.js status",
     "db:seed": "node database/seed.js",
     "db:verify": "node database/verify.js",
+    "db:backup": "node backend/src/scripts/scheduled-backup.js",
     "docker:up": "docker compose -f deployment/docker-compose.yml up -d",
     "docker:down": "docker compose -f deployment/docker-compose.yml down",
     "backend:dev": "node --watch backend/src/server.js",

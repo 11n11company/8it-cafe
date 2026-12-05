@@ -1169,7 +1169,8 @@ async function processReceiptOutboxEntry(outboxId, dbPool = pool) {
     await client.query('BEGIN');
 
     const outboxRes = await client.query(
-      `SELECT * FROM receipt_outbox
+      `SELECT id, company_id, invoice_id, user_id, print_job_id, status, attempts
+       FROM receipt_outbox
        WHERE id = $1
        FOR UPDATE SKIP LOCKED`,
       [outboxId]

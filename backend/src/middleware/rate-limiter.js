@@ -7,19 +7,41 @@ const rateLimit = require('express-rate-limit');
 const { config } = require('../config/env');
 
 /**
+ * Optional shared store hook for multi-instance deployments (e.g. Redis store).
+ * Single-instance deployments safely use the default in-memory store with zero extra dependencies.
+ * Multi-instance production deployments fail fast unless a shared store is explicitly supplied.
+ */
+function resolveOptionalStore(options = {}) {
+  if (options.store) return options.store;
+
+  const isMultiInstance = Boolean(options.multiInstance ?? config.rateLimit?.multiInstance);
+  if (isMultiInstance && config.NODE_ENV === 'production') {
+    throw new Error(
+      'MULTI_INSTANCE=true requires a shared rate-limit store (pass options.store / Redis store). Independent in-memory stores are not allowed in multi-instance production.'
+    );
+  }
+
+  return undefined;
+}
+
+/**
  * Creates login rate limiter instance with optional overrides for testing.
  * @param {Object} [options]
  * @returns {import('express').RequestHandler}
  */
 function createLoginRateLimiter(options = {}) {
-  const windowMs = options.windowMs || config.auth?.rateLimitWindowMs || 15 * 60 * 1000;
-  const max = options.max || (process.env.NODE_ENV === 'test' ? 10000 : (config.auth?.rateLimitMax || 10));
+  const { multiInstance: _multiInstance, ...rateLimitOptions } = options;
+  const windowMs = rateLimitOptions.windowMs || config.auth?.rateLimitWindowMs || 15 * 60 * 1000;
+  const max = rateLimitOptions.max || (process.env.NODE_ENV === 'test' ? 10000 : (config.auth?.rateLimitMax || 10));
+
+  const store = resolveOptionalStore(options);
 
   return rateLimit({
     windowMs,
     max,
     standardHeaders: true,
     legacyHeaders: false,
+    ...(store ? { store } : {}),
     validate: { xForwardedForHeader: false, default: true },
     handler: (req, res) => {
       const timestamp = new Date().toISOString();
@@ -34,7 +56,7 @@ function createLoginRateLimiter(options = {}) {
         meta: { timestamp, requestId }
       });
     },
-    ...options
+    ...rateLimitOptions
   });
 }
 
@@ -44,14 +66,18 @@ function createLoginRateLimiter(options = {}) {
  * @returns {import('express').RequestHandler}
  */
 function createPinRateLimiter(options = {}) {
-  const windowMs = options.windowMs || 15 * 60 * 1000;
-  const max = options.max || (process.env.NODE_ENV === 'test' ? 10000 : 30);
+  const { multiInstance: _multiInstance, ...rateLimitOptions } = options;
+  const windowMs = rateLimitOptions.windowMs || 15 * 60 * 1000;
+  const max = rateLimitOptions.max || (process.env.NODE_ENV === 'test' ? 10000 : 30);
+
+  const store = resolveOptionalStore(options);
 
   return rateLimit({
     windowMs,
     max,
     standardHeaders: true,
     legacyHeaders: false,
+    ...(store ? { store } : {}),
     validate: { keyGeneratorIpFallback: false, xForwardedForHeader: false, default: true },
     keyGenerator: (req) => {
       const userId = req.user?.id || 'anonymous';
@@ -71,7 +97,7 @@ function createPinRateLimiter(options = {}) {
         meta: { timestamp, requestId }
       });
     },
-    ...options
+    ...rateLimitOptions
   });
 }
 
@@ -81,15 +107,19 @@ function createPinRateLimiter(options = {}) {
  * @returns {import('express').RequestHandler}
  */
 function createApiRateLimiter(options = {}) {
-  const windowMs = options.windowMs || 60 * 1000;
+  const { multiInstance: _multiInstance, ...rateLimitOptions } = options;
+  const windowMs = rateLimitOptions.windowMs || 60 * 1000;
   // Generous limit for development/test; 300 req/min for production
-  const max = options.max || (process.env.NODE_ENV === 'production' ? 300 : 5000);
+  const max = rateLimitOptions.max || (process.env.NODE_ENV === 'production' ? 300 : 5000);
+
+  const store = resolveOptionalStore(options);
 
   return rateLimit({
     windowMs,
     max,
     standardHeaders: true,
     legacyHeaders: false,
+    ...(store ? { store } : {}),
     validate: { xForwardedForHeader: false, default: true },
     handler: (req, res) => {
       const timestamp = new Date().toISOString();
@@ -104,7 +134,7 @@ function createApiRateLimiter(options = {}) {
         meta: { timestamp, requestId }
       });
     },
-    ...options
+    ...rateLimitOptions
   });
 }
 

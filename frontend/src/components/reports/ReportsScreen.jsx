@@ -1,11 +1,9 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, Suspense } from 'react';
 import { Download, FileText, RefreshCw } from 'lucide-react';
 import { Alert } from '../common/Alert';
 import { ResponsiveTabs } from '../common/PagePrimitives';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../services/api';
-import { ReportPdfModal } from './ReportPdfModal';
-import { CashierWiseReport } from './CashierWiseReport';
 import {
   formatINR,
   formatInt,
@@ -17,7 +15,13 @@ import {
   resolveOutletMeta,
   safeText
 } from '../../utils/reportFormatters';
-import { downloadReportPdf } from '../../utils/reportPdfGenerator';
+
+const ReportPdfModal = React.lazy(() =>
+  import('./ReportPdfModal').then((m) => ({ default: m.ReportPdfModal }))
+);
+const CashierWiseReport = React.lazy(() =>
+  import('./CashierWiseReport').then((m) => ({ default: m.CashierWiseReport }))
+);
 import {
   ReportDocumentHeader,
   BusinessOverviewGrid,
@@ -221,6 +225,7 @@ export function ReportsScreen({ brandId: initialBrandId = '', onBrandChange = nu
         };
       }
 
+      const { downloadReportPdf } = await import('../../utils/reportPdfGenerator');
       await downloadReportPdf({
         reportType: activeReportType,
         preset: datePreset,
@@ -258,7 +263,9 @@ export function ReportsScreen({ brandId: initialBrandId = '', onBrandChange = nu
       )}
 
       {reportSection === 'cashier_wise' && canViewCashierWise ? (
-        <CashierWiseReport />
+        <Suspense fallback={<div className="rpt-empty-cell">Loading cashier-wise report...</div>}>
+          <CashierWiseReport />
+        </Suspense>
       ) : (
         <>
       {/* Unified Controls Bar */}
@@ -795,17 +802,21 @@ export function ReportsScreen({ brandId: initialBrandId = '', onBrandChange = nu
         </div>
       </div>
 
-      <ReportPdfModal
-        isOpen={pdfModalOpen}
-        onClose={() => setPdfModalOpen(false)}
-        brands={brands}
-        initialBrandId={brandId}
-        company={company}
-        initialReportType={activeReportType}
-        initialPreset={datePreset}
-        initialStartDate={customStart}
-        initialEndDate={customEnd}
-      />
+      {pdfModalOpen && (
+        <Suspense fallback={null}>
+          <ReportPdfModal
+            isOpen={pdfModalOpen}
+            onClose={() => setPdfModalOpen(false)}
+            brands={brands}
+            initialBrandId={brandId}
+            company={company}
+            initialReportType={activeReportType}
+            initialPreset={datePreset}
+            initialStartDate={customStart}
+            initialEndDate={customEnd}
+          />
+        </Suspense>
+      )}
         </>
       )}
     </div>

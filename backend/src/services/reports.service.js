@@ -1566,10 +1566,33 @@ async function getCashierWiseSalesReport(companyId, options = {}, dbPool = pool)
  * 3.5 Cashier Individual Detail & Invoice Breakdown
  */
 async function getCashierDetailReport(companyId, cashierId, options = {}, dbPool = pool) {
-  const { preset = 'this_month', datePreset, startDate, endDate } = options;
+  const { preset = 'this_month', datePreset, startDate, endDate, page = 1, limit = 50, offset = undefined } = options;
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(cashierId || ''))) {
     throw new ReportsError('Invalid cashierId.', 'INVALID_CASHIER_ID', 400);
   }
+
+  const rawLimit = String(limit).trim();
+  const rawPage = String(page).trim();
+  if (!/^\d+$/.test(rawLimit) || !/^\d+$/.test(rawPage)) {
+    throw new ReportsError('Invalid pagination parameters.', 'INVALID_PAGINATION', 400);
+  }
+  const parsedPage = parseInt(rawPage, 10);
+  const parsedLimit = parseInt(rawLimit, 10);
+  if (parsedPage < 1 || parsedLimit < 1) {
+    throw new ReportsError('Pagination page and limit must be >= 1.', 'INVALID_PAGINATION', 400);
+  }
+  const safeLimit = Math.min(parsedLimit, 100);
+  let safeOffset;
+  if (offset !== undefined && offset !== null && String(offset).trim() !== '') {
+    const rawOffset = String(offset).trim();
+    if (!/^\d+$/.test(rawOffset)) {
+      throw new ReportsError('Invalid offset parameter.', 'INVALID_PAGINATION', 400);
+    }
+    safeOffset = parseInt(rawOffset, 10);
+  } else {
+    safeOffset = (parsedPage - 1) * safeLimit;
+  }
+
   const range = resolveDateRange(datePreset || preset, startDate, endDate);
 
   const userRes = await dbPool.query(
@@ -1581,48 +1604,81 @@ async function getCashierDetailReport(companyId, cashierId, options = {}, dbPool
   );
 
   const invRes = await dbPool.query(
-    `SELECT
-       i.id,
-       i.invoice_number,
-       i.created_at,
-       i.order_type,
-       i.table_number_snapshot,
-       i.parcel_order_number,
-       i.payment_status,
-       i.grand_total,
-       i.subtotal_gross,
-       i.total_discount_amount,
-       i.cashier_name_snapshot,
-       COALESCE((
-         SELECT string_agg(DISTINCT p.payment_method, ', ')
-         FROM payments p
-         WHERE p.invoice_id = i.id AND p.status = 'SUCCESS'
-       ), '') AS payment_modes,
-       COALESCE((
-         SELECT SUM(rv.amount)
-         FROM refund_vouchers rv
-         WHERE rv.invoice_id = i.id AND rv.status = 'COMPLETED'
-       ), 0.00)::numeric(14,2) AS refund_amount,
-       COALESCE((
-         SELECT json_agg(json_build_object(
+    `WITH filtered_inv AS (
+       SELECT
+         i.id,
+         i.invoice_number,
+         i.created_at,
+         i.order_type,
+         i.table_number_snapshot,
+         i.parcel_order_number,
+         i.payment_status,
+         i.grand_total,
+         i.subtotal_gross,
+         i.total_discount_amount,
+         i.cashier_name_snapshot
+       FROM invoices i
+       WHERE i.company_id = $1
+         AND i.cashier_id = $2
+         AND COALESCE(i.is_deleted, FALSE) = FALSE
+         AND i.created_at >= $3
+         AND i.created_at < $4
+     ),
+     inv_page AS (
+       SELECT *
+       FROM filtered_inv
+       ORDER BY created_at DESC, id DESC
+       LIMIT $5 OFFSET $6
+     ),
+     pay_agg AS (
+       SELECT
+         p.invoice_id,
+         string_agg(DISTINCT p.payment_method, ', ') AS payment_modes
+       FROM payments p
+       WHERE p.invoice_id IN (SELECT id FROM inv_page)
+         AND p.status = 'SUCCESS'
+       GROUP BY p.invoice_id
+     ),
+     ref_agg AS (
+       SELECT
+         rv.invoice_id,
+         COALESCE(SUM(rv.amount), 0.00)::numeric(14,2) AS refund_amount,
+         COALESCE(json_agg(json_build_object(
            'id', rv.id,
            'refundNumber', rv.refund_number,
            'amount', rv.amount,
            'reason', rv.reason,
            'createdAt', rv.created_at
-         ))
-         FROM refund_vouchers rv
-         WHERE rv.invoice_id = i.id AND rv.status = 'COMPLETED'
-       ), '[]'::json) AS refund_details
-     FROM invoices i
-     WHERE i.company_id = $1
-       AND i.cashier_id = $2
-       AND COALESCE(i.is_deleted, FALSE) = FALSE
-       AND i.created_at >= $3
-       AND i.created_at < $4
-     ORDER BY i.created_at DESC`,
-    [companyId, cashierId, range.start, range.end]
+         ) ORDER BY rv.created_at DESC), '[]'::json) AS refund_details
+       FROM refund_vouchers rv
+       WHERE rv.invoice_id IN (SELECT id FROM inv_page)
+         AND rv.status = 'COMPLETED'
+       GROUP BY rv.invoice_id
+     ),
+     period_totals AS (
+       SELECT
+         COUNT(*)::int AS total_count,
+         COALESCE(SUM(CASE WHEN payment_status NOT IN ('VOIDED', 'PENDING') THEN grand_total ELSE 0.00 END), 0.00)::numeric(14,2) AS period_gross_sales
+       FROM filtered_inv
+     )
+     SELECT
+       ip.*,
+       COALESCE(pa.payment_modes, '') AS payment_modes,
+       COALESCE(ra.refund_amount, 0.00)::numeric(14,2) AS refund_amount,
+       COALESCE(ra.refund_details, '[]'::json) AS refund_details,
+       pt.total_count,
+       pt.period_gross_sales
+     FROM inv_page ip
+     CROSS JOIN period_totals pt
+     LEFT JOIN pay_agg pa ON pa.invoice_id = ip.id
+     LEFT JOIN ref_agg ra ON ra.invoice_id = ip.id
+     ORDER BY ip.created_at DESC, ip.id DESC`,
+    [companyId, cashierId, range.start, range.end, safeLimit, safeOffset]
   );
+
+  const totalCount = invRes.rows[0]?.total_count !== undefined
+    ? Number(invRes.rows[0].total_count)
+    : invRes.rows.length;
 
   const cashier = userRes.rows[0]
     ? {
@@ -1651,7 +1707,19 @@ async function getCashierDetailReport(companyId, cashierId, options = {}, dbPool
     paymentStatus: r.payment_status
   }));
 
-  return { period: range, cashier, invoices, meta: { disclaimer: STATUTORY_DISCLAIMER } };
+  return {
+    period: range,
+    cashier,
+    invoices,
+    pagination: {
+      page: parsedPage,
+      limit: safeLimit,
+      offset: safeOffset,
+      totalCount,
+      totalPages: Math.max(1, Math.ceil(totalCount / safeLimit))
+    },
+    meta: { disclaimer: STATUTORY_DISCLAIMER }
+  };
 }
 
 // ============================================================================
@@ -2039,7 +2107,10 @@ async function getPaymentMethodReport(companyId, options = {}) {
       FROM payments p
       JOIN invoices inv ON p.invoice_id = inv.id
       WHERE p.company_id = $1
+        AND inv.company_id = $1
         AND p.status = 'SUCCESS'
+        AND inv.payment_status != 'VOIDED'
+        AND COALESCE(inv.is_deleted, FALSE) = FALSE
         AND p.created_at >= $2
         AND p.created_at < $3
         AND EXISTS (
@@ -2052,17 +2123,21 @@ async function getPaymentMethodReport(companyId, options = {}) {
   } else {
     query = `
       SELECT
-        payment_method,
+        p.payment_method,
         COUNT(*)::int as transaction_count,
-        COALESCE(SUM(amount), 0.00)::numeric(14,2) as total_collected,
-        COALESCE(SUM(tendered_amount), 0.00)::numeric(14,2) as total_tendered,
-        COALESCE(SUM(change_returned), 0.00)::numeric(14,2) as total_change_returned
-      FROM payments
-      WHERE company_id = $1
-        AND status = 'SUCCESS'
-        AND created_at >= $2
-        AND created_at < $3
-      GROUP BY payment_method
+        COALESCE(SUM(p.amount), 0.00)::numeric(14,2) as total_collected,
+        COALESCE(SUM(p.tendered_amount), 0.00)::numeric(14,2) as total_tendered,
+        COALESCE(SUM(p.change_returned), 0.00)::numeric(14,2) as total_change_returned
+      FROM payments p
+      JOIN invoices inv ON p.invoice_id = inv.id
+      WHERE p.company_id = $1
+        AND inv.company_id = $1
+        AND p.status = 'SUCCESS'
+        AND inv.payment_status != 'VOIDED'
+        AND COALESCE(inv.is_deleted, FALSE) = FALSE
+        AND p.created_at >= $2
+        AND p.created_at < $3
+      GROUP BY p.payment_method
       ORDER BY total_collected DESC;
     `;
     params = [companyId, range.start, range.end];
@@ -2102,6 +2177,7 @@ async function getPaymentMethodReport(companyId, options = {}) {
     LEFT JOIN invoices inv ON ii.invoice_id = inv.id
       AND inv.company_id = $1
       AND inv.payment_status = 'PAID'
+      AND COALESCE(inv.is_deleted, FALSE) = FALSE
       AND inv.created_at >= $2
       AND inv.created_at < $3
     WHERE b.company_id = $1

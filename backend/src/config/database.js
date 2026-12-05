@@ -83,13 +83,22 @@ async function query(text, params = [], poolInstance = defaultPool) {
   }
 
   const start = Date.now();
+  const slowQueryThresholdMs = parseInt(process.env.DB_SLOW_QUERY_MS || '500', 10) || 500;
   try {
     const result = await poolInstance.query(text, params);
     const duration = Date.now() - start;
-    logger.debug('Database query executed', {
-      durationMs: duration,
-      rowCount: result.rowCount
-    });
+    if (duration >= slowQueryThresholdMs) {
+      logger.warn('Slow database query detected', {
+        durationMs: duration,
+        rowCount: result.rowCount,
+        pool: getPoolMetrics(poolInstance)
+      });
+    } else {
+      logger.debug('Database query executed', {
+        durationMs: duration,
+        rowCount: result.rowCount
+      });
+    }
     return result;
   } catch (err) {
     if (isTransientConnectionError(err)) {
@@ -109,8 +118,17 @@ async function query(text, params = [], poolInstance = defaultPool) {
       }
     }
 
+    if (err.code === '57014') {
+      logger.warn('Database query exceeded statement_timeout', {
+        durationMs: Date.now() - start,
+        code: err.code
+      });
+      throw err;
+    }
+
     logger.error('Database query execution failed', {
-      error: err.message
+      error: err.message,
+      code: err.code
     });
     throw err;
   }
@@ -151,11 +169,24 @@ async function closePool(poolInstance = defaultPool) {
   }
 }
 
+/**
+ * Returns live connection pool telemetry counts (no credentials).
+ * @param {Pool} [poolInstance]
+ */
+function getPoolMetrics(poolInstance = defaultPool) {
+  return {
+    totalCount: typeof poolInstance?.totalCount === 'number' ? poolInstance.totalCount : 0,
+    idleCount: typeof poolInstance?.idleCount === 'number' ? poolInstance.idleCount : 0,
+    waitingCount: typeof poolInstance?.waitingCount === 'number' ? poolInstance.waitingCount : 0
+  };
+}
+
 module.exports = {
   pool: defaultPool,
   createPool,
   query,
   checkConnection,
+  getPoolMetrics,
   closePool,
   assertSafeTestDatabase
 };

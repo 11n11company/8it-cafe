@@ -600,8 +600,34 @@ async function listParcelOrders(companyId, options = {}, dbPool = pool) {
     preset = 'today',
     datePreset,
     startDate,
-    endDate
+    endDate,
+    page = 1,
+    limit = 50,
+    offset = undefined,
+    includeLegacy = false
   } = options;
+
+  const rawLimit = String(limit).trim();
+  const rawPage = String(page).trim();
+  if (!/^\d+$/.test(rawLimit) || !/^\d+$/.test(rawPage)) {
+    throw new ParcelOrderError('Invalid pagination parameters.', 'INVALID_PAGINATION', 400);
+  }
+  const parsedPage = parseInt(rawPage, 10);
+  const parsedLimit = parseInt(rawLimit, 10);
+  if (parsedPage < 1 || parsedLimit < 1) {
+    throw new ParcelOrderError('Pagination page and limit must be >= 1.', 'INVALID_PAGINATION', 400);
+  }
+  const safeLimit = Math.min(parsedLimit, 100);
+  let safeOffset;
+  if (offset !== undefined && offset !== null && String(offset).trim() !== '') {
+    const rawOffset = String(offset).trim();
+    if (!/^\d+$/.test(rawOffset)) {
+      throw new ParcelOrderError('Invalid offset parameter.', 'INVALID_PAGINATION', 400);
+    }
+    safeOffset = parseInt(rawOffset, 10);
+  } else {
+    safeOffset = (parsedPage - 1) * safeLimit;
+  }
 
   const range = resolveDateRange(datePreset || preset || 'today', startDate, endDate);
 
@@ -624,14 +650,38 @@ async function listParcelOrders(companyId, options = {}, dbPool = pool) {
     )`;
   }
 
+  const limitParamIdx = params.length + 1;
+  const offsetParamIdx = params.length + 2;
+  const pagedParams = [...params, safeLimit, safeOffset];
+
   let ordersRes;
   try {
     ordersRes = await dbPool.query(
       `SELECT
-         po.*,
+         po.id,
+         po.company_id,
+         po.parcel_order_number,
+         po.cashier_id,
+         po.cashier_name_snapshot,
+         po.customer_name,
+         po.customer_phone,
+         po.invoice_id,
+         po.status,
+         po.kot_status,
+         po.revision_number,
+         po.total_amount,
+         po.notes,
+         po.reopened_at,
+         po.reopened_by,
+         po.cancelled_at,
+         po.cancelled_by,
+         po.cancellation_reason,
+         po.created_at,
+         po.updated_at,
          inv.invoice_number,
          inv.payment_status AS invoice_payment_status,
-         inv.grand_total AS invoice_grand_total
+         inv.grand_total AS invoice_grand_total,
+         COUNT(*) OVER()::int AS total_count
        FROM parcel_orders po
        LEFT JOIN invoices inv ON inv.id = po.invoice_id
        WHERE po.company_id = $1
@@ -639,23 +689,55 @@ async function listParcelOrders(companyId, options = {}, dbPool = pool) {
          AND po.created_at < $3
          AND ${statusClause}
          ${searchClause}
-       ORDER BY po.created_at DESC
-       LIMIT 150`,
-      params
+       ORDER BY po.created_at DESC, po.id DESC
+       LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx}`,
+      pagedParams
     );
   } catch (err) {
     if (err.code === '42P01') {
       const legacyOrders = await listLegacyParcelOrders(companyId, { tab, search, range }, dbPool);
-      return { period: range, orders: legacyOrders };
+      const totalCount = legacyOrders.length;
+      return {
+        period: range,
+        orders: legacyOrders.slice(safeOffset, safeOffset + safeLimit),
+        pagination: {
+          page: parsedPage,
+          limit: safeLimit,
+          offset: safeOffset,
+          totalCount,
+          totalPages: Math.max(1, Math.ceil(totalCount / safeLimit))
+        }
+      };
     }
     throw err;
   }
 
-  const syncedRefs = new Set((ordersRes.rows || []).map((r) => r.parcel_order_number));
-  const legacyOrders = await listLegacyParcelOrders(companyId, { tab, search, range, excludeRefs: syncedRefs }, dbPool);
+  let totalCount = ordersRes.rows[0]?.total_count !== undefined
+    ? Number(ordersRes.rows[0].total_count)
+    : ordersRes.rows.length;
+
+  // Phase 5: Avoid running 4 legacy fallback queries on every call once migration 038 is active,
+  // unless explicitly requested or unsynced legacy parcel records exist in the requested window.
+  let legacyOrders = [];
+  const shouldCheckLegacy = includeLegacy === true || includeLegacy === 'true' || (ordersRes.rows.length === 0 && parsedPage === 1);
+  if (shouldCheckLegacy) {
+    const syncedRefs = new Set((ordersRes.rows || []).map((r) => r.parcel_order_number));
+    legacyOrders = await listLegacyParcelOrders(companyId, { tab, search, range, excludeRefs: syncedRefs }, dbPool);
+    totalCount += legacyOrders.length;
+  }
 
   if (ordersRes.rows.length === 0) {
-    return { period: range, orders: legacyOrders };
+    return {
+      period: range,
+      orders: legacyOrders.slice(safeOffset, safeOffset + safeLimit),
+      pagination: {
+        page: parsedPage,
+        limit: safeLimit,
+        offset: safeOffset,
+        totalCount,
+        totalPages: Math.max(1, Math.ceil(totalCount / safeLimit))
+      }
+    };
   }
 
   const orderIds = ordersRes.rows.map((r) => r.id);
@@ -663,7 +745,9 @@ async function listParcelOrders(companyId, options = {}, dbPool = pool) {
 
   const [itemsRes, kotsRes] = await Promise.all([
     dbPool.query(
-      `SELECT * FROM parcel_order_items
+      `SELECT id, parcel_order_id, product_id, brand_id, product_name_snapshot, brand_name_snapshot,
+              unit_price, quantity, sent_quantity, cancelled_quantity, is_kitchen_item, notes, kot_status, created_at
+       FROM parcel_order_items
        WHERE parcel_order_id = ANY($1::uuid[])
        ORDER BY created_at ASC`,
       [orderIds]
@@ -689,17 +773,27 @@ async function listParcelOrders(companyId, options = {}, dbPool = pool) {
     kotsByRef.get(k.parcel_order_number).push(k);
   }
 
-  const primaryOrders = ordersRes.rows.map((o) => ({
+  const primaryOrders = ordersRes.rows.map(({ total_count, ...o }) => ({
     ...o,
     items: itemsByOrder.get(o.id) || [],
     kots: kotsByRef.get(o.parcel_order_number) || []
   }));
 
-  const combined = [...primaryOrders, ...legacyOrders].sort(
-    (a, b) => new Date(b.created_at) - new Date(a.created_at)
-  );
+  const combined = legacyOrders.length > 0
+    ? [...primaryOrders, ...legacyOrders].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)).slice(0, safeLimit)
+    : primaryOrders;
 
-  return { period: range, orders: combined };
+  return {
+    period: range,
+    orders: combined,
+    pagination: {
+      page: parsedPage,
+      limit: safeLimit,
+      offset: safeOffset,
+      totalCount,
+      totalPages: Math.max(1, Math.ceil(totalCount / safeLimit))
+    }
+  };
 }
 
 /**
