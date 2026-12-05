@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Package, RotateCcw, XCircle, Eye, Plus, Minus, ArrowLeft } from 'lucide-react';
+import { Package, RotateCcw, XCircle, Eye, Plus, Minus, ArrowLeft, Printer } from 'lucide-react';
 import { Button } from '../common/Button';
 import { Badge } from '../common/Badge';
 import { Alert } from '../common/Alert';
@@ -29,6 +29,7 @@ export function ParcelOrdersView({ onBack, onLoadIntoPos = null }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [feedback, setFeedback] = useState(null);
+  const [printingOrderId, setPrintingOrderId] = useState(null);
 
   // Selected Order Detail / Reopen Modal
   const [selectedOrder, setSelectedOrder] = useState(null);
@@ -177,6 +178,45 @@ export function ParcelOrdersView({ onBack, onLoadIntoPos = null }) {
       alert(err.message || 'Failed to update parcel order.');
     } finally {
       setSubmittingUpdate(false);
+    }
+  };
+
+  const handlePrintBill = async (ord) => {
+    if (!ord) return;
+    setError(null);
+    setFeedback(null);
+
+    if (ord.invoice_id && ord.invoice_payment_status === 'PAID') {
+      setPrintingOrderId(ord.id);
+      try {
+        await api.billing.printReceipt(ord.invoice_id);
+        setFeedback({
+          type: 'success',
+          message: `Receipt print job sent for ${ord.invoice_number || ord.parcel_order_number}.`
+        });
+      } catch (err) {
+        setError(err.message || 'Failed to print receipt.');
+      } finally {
+        setPrintingOrderId(null);
+      }
+      return;
+    }
+
+    if (onLoadIntoPos) {
+      setPrintingOrderId(ord.id);
+      try {
+        let orderToLoad = ord;
+        if (!Array.isArray(orderToLoad.items) || orderToLoad.items.length === 0) {
+          const res = await api.parcelOrders.get(orderToLoad.id);
+          if (res?.data) orderToLoad = res.data;
+        }
+        onLoadIntoPos(orderToLoad);
+        setSelectedOrder(null);
+      } catch (err) {
+        setError(err.message || 'Failed to load parcel order into POS billing.');
+      } finally {
+        setPrintingOrderId(null);
+      }
     }
   };
 
@@ -381,6 +421,20 @@ export function ParcelOrdersView({ onBack, onLoadIntoPos = null }) {
                               <Eye className="ui-icon" aria-hidden="true" />
                               <span>Details</span>
                             </Button>
+                            {ord.status !== 'CANCELLED' &&
+                              ord.invoice_payment_status !== 'VOIDED' &&
+                              ((ord.invoice_id && ord.invoice_payment_status === 'PAID') ||
+                                (onLoadIntoPos && ord.invoice_payment_status !== 'PAID')) && (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled={printingOrderId === ord.id}
+                                  onClick={() => handlePrintBill(ord)}
+                                >
+                                  <Printer className="ui-icon" aria-hidden="true" />
+                                  <span>{printingOrderId === ord.id ? 'Printing...' : 'Print Bill'}</span>
+                                </Button>
+                              )}
                             {isEligibleForReopen && (
                               <Button variant="primary" size="sm" onClick={() => handleReopenAndEdit(ord)}>
                                 <RotateCcw className="ui-icon" aria-hidden="true" />
@@ -414,6 +468,19 @@ export function ParcelOrdersView({ onBack, onLoadIntoPos = null }) {
             maxWidth="760px"
             footer={
               <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', flexWrap: 'wrap', width: '100%' }}>
+                {selectedOrder.status !== 'CANCELLED' &&
+                  selectedOrder.invoice_payment_status !== 'VOIDED' &&
+                  selectedOrder.invoice_id &&
+                  selectedOrder.invoice_payment_status === 'PAID' && (
+                    <Button
+                      variant="secondary"
+                      disabled={printingOrderId === selectedOrder.id}
+                      onClick={() => handlePrintBill(selectedOrder)}
+                    >
+                      <Printer className="ui-icon" aria-hidden="true" />
+                      <span>{printingOrderId === selectedOrder.id ? 'Printing...' : 'Print Bill'}</span>
+                    </Button>
+                  )}
                 {onLoadIntoPos && selectedOrder.status !== 'CANCELLED' && selectedOrder.invoice_payment_status !== 'PAID' && (
                   <Button
                     variant="secondary"
