@@ -470,8 +470,8 @@ export function ParcelOrdersView({ onBack, onLoadIntoPos = null }) {
               <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', flexWrap: 'wrap', width: '100%' }}>
                 {selectedOrder.status !== 'CANCELLED' &&
                   selectedOrder.invoice_payment_status !== 'VOIDED' &&
-                  selectedOrder.invoice_id &&
-                  selectedOrder.invoice_payment_status === 'PAID' && (
+                  ((selectedOrder.invoice_id && selectedOrder.invoice_payment_status === 'PAID') ||
+                    (onLoadIntoPos && selectedOrder.invoice_payment_status !== 'PAID')) && (
                     <Button
                       variant="secondary"
                       disabled={printingOrderId === selectedOrder.id}
@@ -481,26 +481,6 @@ export function ParcelOrdersView({ onBack, onLoadIntoPos = null }) {
                       <span>{printingOrderId === selectedOrder.id ? 'Printing...' : 'Print Bill'}</span>
                     </Button>
                   )}
-                {onLoadIntoPos && selectedOrder.status !== 'CANCELLED' && selectedOrder.invoice_payment_status !== 'PAID' && (
-                  <Button
-                    variant="secondary"
-                    onClick={async () => {
-                      let orderToLoad = selectedOrder;
-                      if (!Array.isArray(orderToLoad.items) || orderToLoad.items.length === 0) {
-                        try {
-                          const res = await api.parcelOrders.get(orderToLoad.id);
-                          if (res?.data) orderToLoad = res.data;
-                        } catch {
-                          // fallback to selectedOrder
-                        }
-                      }
-                      onLoadIntoPos(orderToLoad);
-                      setSelectedOrder(null);
-                    }}
-                  >
-                    Load into POS Billing
-                  </Button>
-                )}
                 {canReopen && selectedOrder.status !== 'CANCELLED' && selectedOrder.invoice_payment_status !== 'VOIDED' && (
                   <Button variant="primary" onClick={() => handleReopenAndEdit(selectedOrder)}>
                     <RotateCcw className="ui-icon" aria-hidden="true" />
