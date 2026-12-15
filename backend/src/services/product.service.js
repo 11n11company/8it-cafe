@@ -22,7 +22,7 @@ function isValidImageUrl(url) {
   if (/^\/api\/v1\/media\/product-images\/[a-f0-9]{32}\.(jpg|png|webp)$/.test(url)) return true;
   try {
     const parsed = new URL(url);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    return parsed.protocol === 'https:';
   } catch {
     return false;
   }

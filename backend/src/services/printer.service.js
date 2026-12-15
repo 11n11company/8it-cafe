@@ -500,6 +500,11 @@ async function claimNextPrintJobs({ companyId, agentId, agentDeviceType = 'CASHI
   try {
     await client.query('BEGIN');
 
+    // Serialize claim transactions per company so simultaneous Waiter + Cashier tablet polls
+    // never race to claim jobs targeting the same physical thermal printer.
+    const claimLockHash = crypto.createHash('sha256').update(`${companyId}:print_claim`).digest().readInt32BE(0);
+    await client.query('SELECT pg_advisory_xact_lock($1)', [claimLockHash]);
+
     // 1. SWEEP: Auto-fail expired claimed jobs that reached or exceeded max_attempts.
     // Prevents jobs whose agent died from remaining CLAIMED indefinitely.
     const expiredExhaustedRes = await client.query(
@@ -544,7 +549,15 @@ async function claimNextPrintJobs({ companyId, agentId, agentDeviceType = 'CASHI
            NOT $4::boolean
            OR (p.printer_role = 'KITCHEN_KOT' AND pj.job_type != 'RECEIPT')
          )
-       ORDER BY pj.created_at ASC
+         AND NOT EXISTS (
+           SELECT 1
+           FROM print_jobs active
+           WHERE active.company_id = pj.company_id
+             AND active.printer_id = pj.printer_id
+             AND active.status = 'CLAIMED'
+             AND active.lock_expires_at >= clock_timestamp()
+         )
+       ORDER BY pj.created_at ASC, pj.id ASC
        LIMIT $3
        FOR UPDATE OF pj SKIP LOCKED`,
       [companyId, printerId, maxLimit, isWaiter]
@@ -1142,8 +1155,8 @@ async function enqueueReceiptPrintJob(dbClientOrPool, { companyId, invoiceId, us
 
   await db.query(
     `INSERT INTO print_jobs (
-       id, company_id, invoice_id, printer_id, payload, job_type, status, attempts_count
-     ) VALUES ($1, $2, $3, $4, $5, 'RECEIPT', 'PENDING', 0)`,
+       id, company_id, invoice_id, printer_id, payload, job_type, status, attempts_count, created_at
+     ) VALUES ($1, $2, $3, $4, $5, 'RECEIPT', 'PENDING', 0, clock_timestamp())`,
     [printJobId, companyId, invoiceId, printer.id, JSON.stringify(receiptPayload)]
   );
 

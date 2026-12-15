@@ -175,10 +175,13 @@ async function dispatchKotToKitchenPrinters(client, {
       }))
     };
 
+    const printerLockHash = crypto.createHash('sha256').update(`${companyId}:printer_enqueue:${targetPrinterId}`).digest().readInt32BE(0);
+    await client.query('SELECT pg_advisory_xact_lock($1)', [printerLockHash]);
+
     await client.query(
       `INSERT INTO print_jobs (
-         id, company_id, kot_id, printer_id, payload, job_type, status, attempts_count
-       ) VALUES ($1, $2, $3, $4, $5, 'KOT', 'PENDING', 0)`,
+         id, company_id, kot_id, printer_id, payload, job_type, status, attempts_count, created_at
+       ) VALUES ($1, $2, $3, $4, $5, 'KOT', 'PENDING', 0, clock_timestamp())`,
       [printJobId, companyId, kotId, targetPrinterId, JSON.stringify(jobPayload)]
     );
 
@@ -1041,8 +1044,8 @@ async function cancelKot(companyId, userId, kotId, { reason, itemIds = null } = 
 
       await client.query(
         `INSERT INTO print_jobs (
-           id, company_id, kot_id, printer_id, payload, job_type, status, attempts_count
-         ) VALUES ($1, $2, $3, $4, $5, 'KOT_CANCELLATION', 'PENDING', 0)`,
+           id, company_id, kot_id, printer_id, payload, job_type, status, attempts_count, created_at
+         ) VALUES ($1, $2, $3, $4, $5, 'KOT_CANCELLATION', 'PENDING', 0, clock_timestamp())`,
         [printJobId, companyId, kot.id, printer.id, JSON.stringify(cancellationPayload)]
       );
     }

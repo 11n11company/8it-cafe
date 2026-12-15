@@ -435,8 +435,8 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
 
               await dbClient.query(
                 `INSERT INTO print_jobs (
-                    id, company_id, printer_id, payload, job_type, status, attempts_count
-                 ) VALUES ($1, $2, $3, $4, 'KOT_CANCELLATION', 'PENDING', 0)`,
+                    id, company_id, printer_id, payload, job_type, status, attempts_count, created_at
+                 ) VALUES ($1, $2, $3, $4, 'KOT_CANCELLATION', 'PENDING', 0, clock_timestamp())`,
                 [cancelJobId, companyId, printer.id, JSON.stringify(cancelPayload)]
               );
             }

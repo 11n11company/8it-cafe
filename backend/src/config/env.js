@@ -179,6 +179,32 @@ function validateEnv(customEnv = process.env) {
     errors.push('MULTI_INSTANCE=true in production requires REDIS_URL for shared rate limiting.');
   }
 
+  // 8. Media Storage Configuration (local disk or Cloudflare R2)
+  const rawStorageDriver = customEnv.STORAGE_DRIVER !== undefined
+    ? String(customEnv.STORAGE_DRIVER).trim().toLowerCase()
+    : 'local';
+  if (rawStorageDriver !== 'local' && rawStorageDriver !== 'r2') {
+    errors.push(`STORAGE_DRIVER must be "local" or "r2". Received: "${customEnv.STORAGE_DRIVER}"`);
+  }
+
+  const r2AccountId = customEnv.R2_ACCOUNT_ID ? String(customEnv.R2_ACCOUNT_ID).trim() : null;
+  const r2AccessKeyId = customEnv.R2_ACCESS_KEY_ID ? String(customEnv.R2_ACCESS_KEY_ID).trim() : null;
+  const r2SecretAccessKey = customEnv.R2_SECRET_ACCESS_KEY ? String(customEnv.R2_SECRET_ACCESS_KEY).trim() : null;
+  const r2MediaBucket = customEnv.R2_MEDIA_BUCKET ? String(customEnv.R2_MEDIA_BUCKET).trim() : null;
+  const r2MediaPublicUrl = customEnv.R2_MEDIA_PUBLIC_URL
+    ? String(customEnv.R2_MEDIA_PUBLIC_URL).trim().replace(/\/+$/, '')
+    : null;
+
+  if (rawStorageDriver === 'r2') {
+    if (!r2AccountId) errors.push('R2_ACCOUNT_ID is required when STORAGE_DRIVER=r2.');
+    if (!r2AccessKeyId) errors.push('R2_ACCESS_KEY_ID is required when STORAGE_DRIVER=r2.');
+    if (!r2SecretAccessKey) errors.push('R2_SECRET_ACCESS_KEY is required when STORAGE_DRIVER=r2.');
+    if (!r2MediaBucket) errors.push('R2_MEDIA_BUCKET is required when STORAGE_DRIVER=r2.');
+    if (!r2MediaPublicUrl || !/^https:\/\/.+/i.test(r2MediaPublicUrl)) {
+      errors.push('R2_MEDIA_PUBLIC_URL must be an https:// URL when STORAGE_DRIVER=r2.');
+    }
+  }
+
   // Fail fast if any configuration errors detected
   if (errors.length > 0) {
     const message = `[FATAL] Environment configuration validation failed:\n  - ${errors.join('\n  - ')}`;
@@ -212,6 +238,17 @@ function validateEnv(customEnv = process.env) {
     rateLimit: {
       multiInstance,
       redisUrl
+    },
+    storage: {
+      driver: rawStorageDriver,
+      uploadDir: customEnv.UPLOAD_DIR ? String(customEnv.UPLOAD_DIR).trim() : null,
+      r2: {
+        accountId: r2AccountId,
+        accessKeyId: r2AccessKeyId,
+        secretAccessKey: r2SecretAccessKey,
+        mediaBucket: r2MediaBucket,
+        mediaPublicUrl: r2MediaPublicUrl
+      }
     },
     printAgent: {
       // Short-lived on purpose: agents renew by re-authenticating with their

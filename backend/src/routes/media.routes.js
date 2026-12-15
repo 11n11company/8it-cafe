@@ -4,16 +4,23 @@
  *
  *  POST /product-images        Upload a product image (catalog managers only).
  *                              Body: raw image bytes (image/jpeg | image/png | image/webp), max 5 MB.
- *                              Returns { url } to store in products.image_url.
- *  GET  /product-images/:file  Serves an uploaded image (public, cache-friendly; names are random).
+ *                              Re-encoded server-side with sharp (max 800px, EXIF stripped, WebP).
+ *                              Stored in Cloudflare R2 (STORAGE_DRIVER=r2) or local disk fallback.
+ *  GET  /product-images/:file  Serves or redirects to an uploaded image (public, immutable, nosniff).
  */
 
 const express = require('express');
-const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { config } = require('../config/env');
 const { createAuthMiddleware } = require('../middleware/authenticate');
 const { canManageCatalog } = require('../middleware/authorize');
+const { mediaUploadRateLimiter } = require('../middleware/rate-limiter');
+const {
+  processProductImage,
+  saveProductImage,
+  getR2PublicImageUrl
+} = require('../services/storage.service');
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const PUBLIC_PREFIX = '/api/v1/media/product-images/';
@@ -40,10 +47,14 @@ function createMediaRouter(dependencies = {}) {
   const router = express.Router();
   const authenticate = createAuthMiddleware({ dbPool: dependencies.dbPool });
   const imageDir = dependencies.imageDir || getProductImageDir();
+  const storageConfig = dependencies.storageConfig || config.storage;
+  const r2Client = dependencies.r2Client || null;
+  const uploadLimiter = dependencies.uploadLimiter || mediaUploadRateLimiter;
 
   router.post(
     '/product-images',
     authenticate,
+    uploadLimiter,
     (req, res, next) => {
       if (!canManageCatalog(req.user)) {
         return res.status(403).json({
@@ -67,8 +78,8 @@ function createMediaRouter(dependencies = {}) {
             meta: { timestamp, requestId }
           });
         }
-        const ext = detectImageType(body);
-        if (!ext) {
+        const detectedExt = detectImageType(body);
+        if (!detectedExt) {
           return res.status(415).json({
             success: false,
             error: { code: 'UNSUPPORTED_IMAGE', message: 'Only JPEG, PNG or WebP images are allowed.' },
@@ -76,13 +87,36 @@ function createMediaRouter(dependencies = {}) {
           });
         }
 
-        await fs.promises.mkdir(imageDir, { recursive: true });
-        const fileName = `${crypto.randomBytes(16).toString('hex')}.${ext}`;
-        await fs.promises.writeFile(path.join(imageDir, fileName), body, { flag: 'wx' });
+        let processed;
+        try {
+          processed = await processProductImage(body);
+        } catch {
+          return res.status(415).json({
+            success: false,
+            error: { code: 'UNSUPPORTED_IMAGE', message: 'Could not decode image. Upload a valid JPEG, PNG or WebP.' },
+            meta: { timestamp, requestId }
+          });
+        }
+
+        const fileName = `${crypto.randomBytes(16).toString('hex')}.${processed.ext}`;
+        await saveProductImage({
+          buffer: processed.buffer,
+          fileName,
+          contentType: processed.contentType,
+          imageDir,
+          storageConfig,
+          r2Client
+        });
+
+        const publicUrl = getR2PublicImageUrl(fileName, storageConfig) || `${PUBLIC_PREFIX}${fileName}`;
 
         return res.status(201).json({
           success: true,
-          data: { url: `${PUBLIC_PREFIX}${fileName}`, bytes: body.length },
+          data: {
+            url: publicUrl,
+            bytes: processed.buffer.length,
+            storage: storageConfig?.driver === 'r2' ? 'r2' : 'local'
+          },
           meta: { timestamp, requestId }
         });
       } catch (err) {
@@ -96,8 +130,15 @@ function createMediaRouter(dependencies = {}) {
     if (!FILE_NAME_PATTERN.test(file)) {
       return res.status(404).end();
     }
+    res.set('X-Content-Type-Options', 'nosniff');
     res.set('Cache-Control', 'public, max-age=31536000, immutable');
     res.set('Cross-Origin-Resource-Policy', 'cross-origin');
+
+    const r2RedirectUrl = getR2PublicImageUrl(file, storageConfig);
+    if (r2RedirectUrl) {
+      return res.redirect(302, r2RedirectUrl);
+    }
+
     return res.sendFile(path.join(imageDir, file), (err) => {
       if (err) {
         if (err.code === 'ENOENT' || err.statusCode === 404) return res.status(404).end();

@@ -142,11 +142,50 @@ const defaultLoginRateLimiter = createLoginRateLimiter();
 const defaultPinRateLimiter = createPinRateLimiter();
 const defaultApiRateLimiter = createApiRateLimiter();
 
+/**
+ * Creates media upload rate limiter per authenticated user and IP.
+ */
+function createMediaUploadRateLimiter(options = {}) {
+  const { multiInstance: _multiInstance, ...rateLimitOptions } = options;
+  const windowMs = rateLimitOptions.windowMs || 15 * 60 * 1000;
+  const max = rateLimitOptions.max || (process.env.NODE_ENV === 'production' ? 30 : 5000);
+  const store = resolveOptionalStore(options);
+
+  return rateLimit({
+    windowMs,
+    max,
+    standardHeaders: true,
+    legacyHeaders: false,
+    ...(store ? { store } : {}),
+    validate: { keyGeneratorIpFallback: false, xForwardedForHeader: false, default: true },
+    keyGenerator: (req) => {
+      const userId = req.user?.id || 'anonymous';
+      const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+      return `media:${ip}:${userId}`;
+    },
+    handler: (req, res) => {
+      res.status(429).json({
+        success: false,
+        error: {
+          code: 'TOO_MANY_REQUESTS',
+          message: 'Too many image uploads. Please try again later.'
+        },
+        meta: { timestamp: new Date().toISOString(), requestId: req.id || null }
+      });
+    },
+    ...rateLimitOptions
+  });
+}
+
+const defaultMediaUploadRateLimiter = createMediaUploadRateLimiter();
+
 module.exports = {
   createLoginRateLimiter,
   loginRateLimiter: defaultLoginRateLimiter,
   createPinRateLimiter,
   pinRateLimiter: defaultPinRateLimiter,
   createApiRateLimiter,
-  apiRateLimiter: defaultApiRateLimiter
+  apiRateLimiter: defaultApiRateLimiter,
+  createMediaUploadRateLimiter,
+  mediaUploadRateLimiter: defaultMediaUploadRateLimiter
 };
