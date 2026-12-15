@@ -166,7 +166,7 @@ export function CashierWiseReport({ company = null }) {
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(14);
-    doc.text((activeCompany?.trade_name || "8it Cafe & Seri's Hub").toUpperCase(), 14, y);
+    doc.text((activeCompany?.trade_name || "Seri's Hub & 8it Cafe").toUpperCase(), 14, y);
     y += 6;
     doc.setFontSize(10.5);
     doc.setTextColor(6, 63, 46);

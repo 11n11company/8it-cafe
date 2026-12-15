@@ -42,16 +42,23 @@ function getFinancialYear(date = new Date()) {
 }
 
 /**
- * Atomically generates sequence-safe invoice numbering per company.
- * Format: INV-YYYYMM-XXXXX (e.g. INV-202611-00001).
+ * Atomically generates sequence-safe daily invoice numbering per company,
+ * resetting at 12:00 AM (midnight) in the store timezone (default Asia/Kolkata).
+ * Format: INV-YYYYMMDD-XXXXX (e.g. INV-20261215-00001).
  */
 async function generateInvoiceNumber(client, companyId, date = new Date()) {
-  const yyyy = date.getFullYear();
-  const mm = String(date.getMonth() + 1).padStart(2, '0');
-  const periodPrefix = `INV-${yyyy}${mm}-`;
+  const timeZone = process.env.STORE_TIMEZONE || 'Asia/Kolkata';
+  const yyyymmdd = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(date).replace(/-/g, '');
 
-  // Lock company-level sequence via transaction advisory lock
-  const lockKey = crypto.createHash('sha256').update(`invoice_seq:${companyId}:${yyyy}${mm}`).digest().readInt32BE(0);
+  const periodPrefix = `INV-${yyyymmdd}-`;
+
+  // Lock company-level daily sequence via transaction advisory lock
+  const lockKey = crypto.createHash('sha256').update(`invoice_seq:${companyId}:${yyyymmdd}`).digest().readInt32BE(0);
   await client.query('SELECT pg_advisory_xact_lock($1)', [lockKey]);
 
   const res = await client.query(

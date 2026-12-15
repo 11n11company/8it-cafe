@@ -207,7 +207,7 @@ class EscPosBuilder(
 
         // Shop Branding Header
         doubleSize(true).bold(true)
-        line(payload.header.ifEmpty { "8it Cafe & Seri's Hub" })
+        line(payload.header.ifEmpty { "Seri's Hub & 8it Cafe" })
         doubleSize(false)
 
         bold(true)
@@ -302,7 +302,7 @@ class EscPosBuilder(
 
         // Shop Branding Header
         doubleSize(true).bold(true)
-        line(payload.header.ifEmpty { "8it Cafe & Seri's Hub" })
+        line(payload.header.ifEmpty { "Seri's Hub & 8it Cafe" })
         doubleSize(false)
 
         bold(true)
@@ -418,7 +418,7 @@ class EscPosBuilder(
         alignCenter()
         doubleDivider()
         bold(true).doubleSize(true)
-        line(payload.header.ifEmpty { "8it Cafe & Seri's Hub" })
+        line(payload.header.ifEmpty { "Seri's Hub & 8it Cafe" })
         doubleSize(false)
         line(payload.title.ifEmpty { "TEST PRINT" })
         doubleDivider()
@@ -456,7 +456,7 @@ class EscPosBuilder(
         doubleSize(false)
         line("IMPORTANT: CANCELLATION")
         bold(false)
-        line(payload.header.ifEmpty { "8it Cafe & Seri's Hub" })
+        line(payload.header.ifEmpty { "Seri's Hub & 8it Cafe" })
         doubleDivider()
 
         alignLeft()
@@ -515,7 +515,7 @@ class EscPosBuilder(
         alignCenter()
         doubleDivider()
         bold(true).doubleSize(true)
-        line("8it Cafe & Seri's Hub")
+        line("Seri's Hub & 8it Cafe")
         doubleSize(false)
         line("PRINTER DIAGNOSTIC TEST")
         doubleDivider()

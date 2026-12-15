@@ -103,10 +103,10 @@ export function ReceiptContent({ invoice, company, isReprint: forceReprint = und
     <div className="receipt-thermal-paper receipt-print-container">
       {/* Header: Trade Name -> TAX INVOICE -> Address -> GSTIN */}
       <div className="receipt-header">
-        <div className="receipt-brand-title" data-brand="8itcafe & Seri's hub">
-          8it Cafe & Seri's Hub
+        <div className="receipt-brand-title" data-brand="Seri's Hub & 8it Cafe">
+          Seri's Hub & 8it Cafe
         </div>
-        {company?.legal_name && company?.legal_name !== "8it Cafe & Seri's Hub" && company?.legal_name !== "8itcafe & Seri's hub" && (
+        {company?.legal_name && company?.legal_name !== "Seri's Hub & 8it Cafe" && company?.legal_name !== "8it Cafe & Seri's Hub" && company?.legal_name !== "8itcafe & Seri's hub" && (
           <div className="receipt-legal-name">({company.legal_name})</div>
         )}
         
