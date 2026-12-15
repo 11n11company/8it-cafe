@@ -307,19 +307,20 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
   // USER ACTIONS
   // -------------------------------------------------------------
 
-  // Add product to table session
+  // Add product to table session (auto-reopens BILL_REQUESTED occupied tables seamlessly)
   const handleAddProduct = async (product) => {
-    if (!session) return;
-    if (session.status === 'BILL_REQUESTED') {
-      setError('Bill has already been requested for this table. Please reopen the order first.');
-      return;
-    }
+    if (!session || actionLoading) return;
 
     setActionLoading(true);
     setError(null);
     setSuccessMsg(null);
 
     try {
+      const wasBillRequested = session.status === 'BILL_REQUESTED';
+      if (wasBillRequested) {
+        await api.tables.reopen(session.id);
+      }
+
       await api.tables.updateItems(session.id, [
         {
           productId: product.id,
@@ -327,6 +328,9 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
         }
       ]);
       await refreshTableDetails();
+      if (wasBillRequested) {
+        setSuccessMsg(`Table ${currentTable.tableNumber} reopened & added ${product.name}.`);
+      }
     } catch (err) {
       setError(err.message || 'Failed to add product to order');
     } finally {
@@ -649,6 +653,20 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
               <span>Kitchen Items Only</span>
             </button>
           </div>
+
+          {/* Mobile/Menu-tab Feedback & Reopen Banner (so alerts are never hidden on phones) */}
+          {error && (
+            <div className="wop-alert is-error" role="alert" style={{ margin: '0 0 10px 0' }}>
+              <span>{error}</span>
+              <button type="button" onClick={() => setError(null)} aria-label="Dismiss">✕</button>
+            </div>
+          )}
+          {successMsg && (
+            <div className="wop-alert is-success" role="status" style={{ margin: '0 0 10px 0' }}>
+              <span>{successMsg}</span>
+              <button type="button" onClick={() => setSuccessMsg(null)} aria-label="Dismiss">✕</button>
+            </div>
+          )}
 
           {/* Product Cards Grid */}
           <div className="waiter-products-grid">
