@@ -1758,5 +1758,19 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(waiterCode.includes('if (!session || actionLoading) return;'), 'Prevents concurrent double-tap race');
       assert.ok(waiterCode.includes('Mobile/Menu-tab Feedback & Reopen Banner'), 'Renders error/success feedback directly on Menu tab');
     });
+
+    it('33.8 NetworkStatusBanner, PrintFailureBanner, and api.js safe retry wrapper are wired into App', () => {
+      const apiCode = fs.readFileSync(path.join(__dirname, '../src/services/api.js'), 'utf8');
+      const netBanner = fs.readFileSync(path.join(__dirname, '../src/components/common/NetworkStatusBanner.jsx'), 'utf8');
+      const printBanner = fs.readFileSync(path.join(__dirname, '../src/components/common/PrintFailureBanner.jsx'), 'utf8');
+      const appCode = fs.readFileSync(path.join(__dirname, '../src/App.jsx'), 'utf8');
+
+      assert.ok(apiCode.includes("method === 'GET' || method === 'HEAD' || hasIdempotencyKey"), 'api.js retries only safe GET/HEAD or idempotent mutations');
+      assert.ok(apiCode.includes('cafe_network_status'), 'api.js emits network status events');
+      assert.ok(apiCode.includes("getAlerts: () => request('/printers/alerts')"), 'api.js exposes printers.getAlerts');
+      assert.ok(netBanner.includes('cafe_network_status'), 'NetworkStatusBanner subscribes to retry/offline telemetry');
+      assert.ok(printBanner.includes('api.printers.retryJob'), 'PrintFailureBanner provides 1-tap retry');
+      assert.ok(appCode.includes('<NetworkStatusBanner />') && appCode.includes('<PrintFailureBanner />'), 'App.jsx mounts both resilience banners');
+    });
   });
 });

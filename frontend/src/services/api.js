@@ -198,6 +198,16 @@ function qs(params = {}) {
   return q.toString();
 }
 
+function emitNetworkStatus(status, detail = {}) {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('cafe_network_status', { detail: { status, ...detail } }));
+  }
+}
+
+async function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function request(endpoint, options = {}) {
   const url = `${API_BASE}${endpoint}`;
   const headers = {
@@ -216,6 +226,7 @@ async function request(endpoint, options = {}) {
     method: options.method || 'GET',
     headers
   };
+  const method = String(config.method).toUpperCase();
 
   const isBinaryBody =
     (typeof Blob !== 'undefined' && options.body instanceof Blob) ||
@@ -224,14 +235,36 @@ async function request(endpoint, options = {}) {
     config.body = JSON.stringify(options.body);
   }
 
+  const hasIdempotencyKey = Object.keys(headers).some(
+    (k) => k.toLowerCase() === 'x-idempotency-key' && Boolean(headers[k])
+  );
+  const canRetry = !options.noRetry && (method === 'GET' || method === 'HEAD' || hasIdempotencyKey);
+  const retryDelays = [400, 1000];
+  const maxAttempts = canRetry ? retryDelays.length + 1 : 1;
+
   let response;
-  try {
-    response = await fetch(url, config);
-  } catch (networkErr) {
-    const err = new Error(networkErr.message || 'Network connection failed. Please check your internet connection.');
-    err.code = 'NETWORK_ERROR';
-    err.statusCode = 0;
-    throw err;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      response = await fetch(url, config);
+      if (canRetry && [502, 503, 504].includes(response.status) && attempt < maxAttempts) {
+        emitNetworkStatus('retrying', { attempt, endpoint });
+        await sleepMs(retryDelays[attempt - 1]);
+        continue;
+      }
+      emitNetworkStatus('online', { endpoint });
+      break;
+    } catch (networkErr) {
+      if (canRetry && attempt < maxAttempts) {
+        emitNetworkStatus('retrying', { attempt, endpoint });
+        await sleepMs(retryDelays[attempt - 1]);
+        continue;
+      }
+      emitNetworkStatus('offline', { endpoint });
+      const err = new Error(networkErr.message || 'Network connection failed. Please check your internet connection.');
+      err.code = 'NETWORK_ERROR';
+      err.statusCode = 0;
+      throw err;
+    }
   }
 
   let json = null;
@@ -805,6 +838,7 @@ export const api = {
     testPrint: (id) => request(`/printers/${id}/test-print`, { method: 'POST' }),
     testConnection: (id) => request(`/printers/${id}/test-connection`, { method: 'POST' }),
     getMonitoring: () => request('/printers/monitoring'),
+    getAlerts: () => request('/printers/alerts'),
     retryJob: (jobId) => request(`/printers/jobs/${jobId}/retry`, { method: 'POST' }),
     listAgents: () => request('/printers/agents'),
     registerAgent: (data) =>

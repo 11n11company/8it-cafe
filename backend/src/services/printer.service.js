@@ -1710,9 +1710,45 @@ async function getPrinterMonitoringData(companyId) {
 }
 
 /**
+ * Returns recent FAILED or UNCERTAIN print jobs (last 12 hours) for live POS/Waiter alerts.
+ * Waiters only see kitchen KOT alerts (never counter receipt alerts).
+ */
+async function getActivePrintAlerts(companyId, { isWaiter = false } = {}) {
+  const res = await pool.query(
+    `SELECT
+       pj.id,
+       pj.job_type,
+       pj.status,
+       pj.last_error,
+       pj.created_at,
+       p.printer_name,
+       p.printer_role,
+       k.kot_number,
+       k.table_number_snapshot,
+       k.parcel_order_number,
+       inv.invoice_number
+     FROM print_jobs pj
+     LEFT JOIN printers p ON p.id = pj.printer_id
+     LEFT JOIN kots k ON k.id = pj.kot_id
+     LEFT JOIN invoices inv ON inv.id = pj.invoice_id
+     WHERE pj.company_id = $1
+       AND pj.status IN ('FAILED', 'UNCERTAIN')
+       AND pj.created_at >= CURRENT_TIMESTAMP - INTERVAL '12 hours'
+       AND (
+         NOT $2::boolean
+         OR (pj.job_type != 'RECEIPT' AND COALESCE(p.printer_role, 'KITCHEN_KOT') != 'COUNTER_RECEIPT')
+       )
+     ORDER BY pj.created_at DESC
+     LIMIT 10`,
+    [companyId, Boolean(isWaiter)]
+  );
+  return res.rows;
+}
+
+/**
  * Manually recovers or retries a failed or uncertain print job. (Findings 4 & 7)
  */
-async function retryPrintJob(companyId, jobId, userId = null) {
+async function retryPrintJob(companyId, jobId, userId = null, { isWaiter = false } = {}) {
   if (!isUuid(jobId)) {
     throw new PrinterError('Print job not found.', 'JOB_NOT_FOUND', 404);
   }
@@ -1722,10 +1758,11 @@ async function retryPrintJob(companyId, jobId, userId = null) {
     await client.query('BEGIN');
 
     const jobRes = await client.query(
-      `SELECT id, company_id, status, attempts_count, printer_id
-       FROM print_jobs
-       WHERE id = $1 AND company_id = $2
-       FOR UPDATE`,
+      `SELECT pj.id, pj.company_id, pj.status, pj.attempts_count, pj.printer_id, pj.job_type, p.printer_role
+       FROM print_jobs pj
+       LEFT JOIN printers p ON p.id = pj.printer_id
+       WHERE pj.id = $1 AND pj.company_id = $2
+       FOR UPDATE OF pj`,
       [jobId, companyId]
     );
 
@@ -1734,6 +1771,9 @@ async function retryPrintJob(companyId, jobId, userId = null) {
     }
 
     const job = jobRes.rows[0];
+    if (isWaiter && (job.job_type === 'RECEIPT' || job.printer_role === 'COUNTER_RECEIPT')) {
+      throw new PrinterError('Waiters can only retry kitchen KOT print jobs.', 'FORBIDDEN_RECEIPT_QUEUE', 403);
+    }
     if (job.status === 'COMPLETED') {
       throw new PrinterError('Completed print jobs cannot be retried.', 'JOB_ALREADY_COMPLETED', 400);
     }
@@ -1894,6 +1934,7 @@ module.exports = {
   validatePrinterNetwork,
   validateProductionUrlSecurity,
   getPrinterMonitoringData,
+  getActivePrintAlerts,
   retryPrintJob,
   testPrinterConnection,
   assignCategoryToPrinter,

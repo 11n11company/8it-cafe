@@ -9,6 +9,8 @@ import { CashierSwitchModal } from './components/pos/CashierSwitchModal';
 import { InvoiceHistoryModal } from './components/pos/InvoiceHistoryModal';
 import { ReceiptModal } from './components/pos/ReceiptModal';
 import PwaNotificationBanner from './components/common/PwaNotificationBanner';
+import { NetworkStatusBanner } from './components/common/NetworkStatusBanner';
+import { PrintFailureBanner } from './components/common/PrintFailureBanner';
 
 const AdminDashboard = React.lazy(() =>
   import('./components/admin/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
@@ -135,6 +137,7 @@ function MainApp() {
   if (isWaiter) {
     return (
       <div className="app-shell waiter-portal">
+        <PrintFailureBanner />
         <WaiterView />
       </div>
     );
@@ -183,6 +186,7 @@ function MainApp() {
           setParcelOrdersOpen(true);
         }}
       />
+      <PrintFailureBanner />
 
       {/* Main Touchscreen POS Interface / Table Service Floor */}
       <div className="app-main">
@@ -248,6 +252,7 @@ function MainApp() {
 export function App() {
   return (
     <AuthProvider>
+      <NetworkStatusBanner />
       <PwaNotificationBanner />
       <MainApp />
     </AuthProvider>

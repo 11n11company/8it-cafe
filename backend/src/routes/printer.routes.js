@@ -285,9 +285,19 @@ function createPrinterRouter(dependencies = {}) {
       return ok(res, req, data);
     }));
 
-  router.post('/jobs/:jobId/retry', userAuthenticate, authorizeRoles('ADMIN', 'STORE_MANAGER'), requirePermission('printer:manage'), enforceTenantIsolation(),
+  router.get('/alerts', userAuthenticate, authorizeRoles('ADMIN', 'STORE_MANAGER', 'CASHIER', 'WAITER'), enforceTenantIsolation(),
+    handle('PRINT_ALERTS_FETCH_FAILED', async (req, res) => {
+      const roleCode = req.user?.role?.code || req.user?.role;
+      const isWaiter = roleCode === 'WAITER';
+      const alerts = await printerService.getActivePrintAlerts(req.tenant.companyId, { isWaiter });
+      return ok(res, req, alerts);
+    }));
+
+  router.post('/jobs/:jobId/retry', userAuthenticate, authorizeRoles('ADMIN', 'STORE_MANAGER', 'CASHIER', 'WAITER'), enforceTenantIsolation(),
     handle('JOB_RETRY_FAILED', async (req, res) => {
-      const result = await printerService.retryPrintJob(req.tenant.companyId, req.params.jobId, req.user.id);
+      const roleCode = req.user?.role?.code || req.user?.role;
+      const isWaiter = roleCode === 'WAITER';
+      const result = await printerService.retryPrintJob(req.tenant.companyId, req.params.jobId, req.user.id, { isWaiter });
       return ok(res, req, result);
     }));
 

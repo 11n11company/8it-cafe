@@ -13,7 +13,7 @@ const request = require('supertest');
 
 const { pool } = require('../src/config/database');
 const { dispatchKotToKitchenPrinters } = require('../src/services/kot.service');
-const { claimNextPrintJobs } = require('../src/services/printer.service');
+const { claimNextPrintJobs, getActivePrintAlerts, retryPrintJob } = require('../src/services/printer.service');
 const { createApiRateLimiter } = require('../src/middleware/rate-limiter');
 
 const COMPANY_ID = '11111111-1111-4111-8111-111111111111';
@@ -313,5 +313,62 @@ describe('Simultaneous Waiter & Cashier KOT Print Queue Serialization', () => {
 
     // Device 2 on the exact same IP is unaffected
     assert.strictEqual((await request(app).get('/api').set('Authorization', 'Bearer token-waiter-2')).status, 200);
+  });
+
+  it('filters RECEIPT alerts from waiters and blocks waiters from retrying RECEIPT jobs', async () => {
+    const origQuery = pool.query;
+    const origConnect = pool.connect;
+    let capturedIsWaiter = null;
+
+    pool.query = async (sql, params = []) => {
+      if (String(sql).includes('FROM print_jobs pj')) {
+        capturedIsWaiter = params[1];
+        return {
+          rows: [{
+            id: '00000000-0000-4000-8000-000000000099',
+            job_type: 'KOT',
+            status: 'FAILED',
+            last_error: 'Printer offline',
+            printer_name: 'Kitchen Printer',
+            kot_number: 'KOT-T1-0001'
+          }]
+        };
+      }
+      return { rows: [] };
+    };
+
+    pool.connect = async () => ({
+      query: async (sql) => {
+        if (String(sql).includes('FROM print_jobs pj')) {
+          return {
+            rows: [{
+              id: '00000000-0000-4000-8000-000000000088',
+              company_id: COMPANY_ID,
+              status: 'FAILED',
+              attempts_count: 3,
+              printer_id: KITCHEN_PRINTER_ID,
+              job_type: 'RECEIPT',
+              printer_role: 'COUNTER_RECEIPT'
+            }]
+          };
+        }
+        return { rows: [] };
+      },
+      release: () => {}
+    });
+
+    try {
+      const waiterAlerts = await getActivePrintAlerts(COMPANY_ID, { isWaiter: true });
+      assert.strictEqual(capturedIsWaiter, true);
+      assert.strictEqual(waiterAlerts.length, 1);
+
+      await assert.rejects(
+        () => retryPrintJob(COMPANY_ID, '00000000-0000-4000-8000-000000000088', WAITER_AGENT_ID, { isWaiter: true }),
+        (err) => err.statusCode === 403 && err.code === 'FORBIDDEN_RECEIPT_QUEUE'
+      );
+    } finally {
+      pool.query = origQuery;
+      pool.connect = origConnect;
+    }
   });
 });
