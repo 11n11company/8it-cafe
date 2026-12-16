@@ -3,6 +3,7 @@
  * Protects login and PIN endpoints against credential stuffing and brute-force attacks.
  */
 
+const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 const { config } = require('../config/env');
 
@@ -42,7 +43,15 @@ function createLoginRateLimiter(options = {}) {
     standardHeaders: true,
     legacyHeaders: false,
     ...(store ? { store } : {}),
-    validate: { xForwardedForHeader: false, default: true },
+    validate: { keyGeneratorIpFallback: false, xForwardedForHeader: false, default: true },
+    keyGenerator: (req) => {
+      const auth = req.headers?.authorization;
+      if (typeof auth === 'string' && auth.length > 10) {
+        const tokenHash = crypto.createHash('sha256').update(auth).digest('hex').slice(0, 16);
+        return `auth:${tokenHash}`;
+      }
+      return req.ip || req.socket?.remoteAddress || 'unknown';
+    },
     handler: (req, res) => {
       const timestamp = new Date().toISOString();
       const requestId = req.id || null;
@@ -120,7 +129,15 @@ function createApiRateLimiter(options = {}) {
     standardHeaders: true,
     legacyHeaders: false,
     ...(store ? { store } : {}),
-    validate: { xForwardedForHeader: false, default: true },
+    validate: { keyGeneratorIpFallback: false, xForwardedForHeader: false, default: true },
+    keyGenerator: (req) => {
+      const auth = req.headers?.authorization;
+      if (typeof auth === 'string' && auth.length > 10) {
+        const tokenHash = crypto.createHash('sha256').update(auth).digest('hex').slice(0, 16);
+        return `auth:${tokenHash}`;
+      }
+      return req.ip || req.socket?.remoteAddress || 'unknown';
+    },
     handler: (req, res) => {
       const timestamp = new Date().toISOString();
       const requestId = req.id || null;

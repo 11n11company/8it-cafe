@@ -13,6 +13,8 @@ const { config } = require('../config/env');
 const logger = require('../utils/logger');
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const rolePermissionsCache = new Map();
+const ROLE_PERM_CACHE_TTL_MS = 15000;
 
 /**
  * Custom operational authentication error.
@@ -175,14 +177,29 @@ async function authenticateUser(username, password, context = {}, dbPool) {
   }
 
   // 3. Retrieve user permissions from role mapping
-  const permResult = await query(`
-    SELECT p.code
-    FROM role_permissions rp
-    JOIN permissions p ON rp.permission_id = p.id
-    WHERE rp.role_id = $1;
-  `, [user.role_id], dbPool);
+  let permissions;
+  const canUsePermCache = !dbPool && process.env.NODE_ENV !== 'test';
+  const now = Date.now();
+  const cachedPerms = canUsePermCache ? rolePermissionsCache.get(user.role_id) : null;
 
-  const permissions = permResult.rows.map((p) => p.code);
+  if (cachedPerms && cachedPerms.expiresAt > now) {
+    permissions = cachedPerms.permissions;
+  } else {
+    const permResult = await query(`
+      SELECT p.code
+      FROM role_permissions rp
+      JOIN permissions p ON rp.permission_id = p.id
+      WHERE rp.role_id = $1;
+    `, [user.role_id], dbPool);
+
+    permissions = permResult.rows.map((p) => p.code);
+    if (canUsePermCache) {
+      rolePermissionsCache.set(user.role_id, {
+        permissions,
+        expiresAt: now + ROLE_PERM_CACHE_TTL_MS
+      });
+    }
+  }
 
   // 4. Generate JWT with tenant, role, and tokenVersion claims
   const tokenPayload = {
@@ -263,14 +280,29 @@ async function getUserProfile(userId, dbPool) {
     throw new AuthenticationError('User or company is inactive or not found', 'UNAUTHORIZED', 401);
   }
 
-  const permResult = await query(`
-    SELECT p.code
-    FROM role_permissions rp
-    JOIN permissions p ON rp.permission_id = p.id
-    WHERE rp.role_id = $1;
-  `, [user.role_id], dbPool);
+  let permissions;
+  const canUsePermCache = !dbPool && process.env.NODE_ENV !== 'test';
+  const now = Date.now();
+  const cachedPerms = canUsePermCache ? rolePermissionsCache.get(user.role_id) : null;
 
-  const permissions = permResult.rows.map((p) => p.code);
+  if (cachedPerms && cachedPerms.expiresAt > now) {
+    permissions = cachedPerms.permissions;
+  } else {
+    const permResult = await query(`
+      SELECT p.code
+      FROM role_permissions rp
+      JOIN permissions p ON rp.permission_id = p.id
+      WHERE rp.role_id = $1;
+    `, [user.role_id], dbPool);
+
+    permissions = permResult.rows.map((p) => p.code);
+    if (canUsePermCache) {
+      rolePermissionsCache.set(user.role_id, {
+        permissions,
+        expiresAt: now + ROLE_PERM_CACHE_TTL_MS
+      });
+    }
+  }
 
   return {
     id: user.id,

@@ -203,39 +203,46 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
     return () => { isMounted = false; };
   }, [selectedBrandId, selectedCategoryId, searchQuery]);
 
-  // 4. Periodic polling of table session every 8 seconds
+  // 4. Periodic polling of table session every 8 seconds (skip when tab hidden or action in flight)
   useEffect(() => {
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (actionLoading) return;
       refreshTableDetails();
     }, 8000);
     return () => clearInterval(timer);
-  }, [refreshTableDetails]);
+  }, [refreshTableDetails, actionLoading]);
 
-  // 5. Server-Authoritative Live Cart Calculation Preview
+  // 5. Debounced Server-Authoritative Live Cart Calculation Preview (250ms)
   useEffect(() => {
     if (!items || items.length === 0) {
       setTaxPreview(null);
-      return;
+      return undefined;
     }
 
     let isMounted = true;
-    const cartItems = items.map((it) => ({
-      productId: it.productId,
-      quantity: it.quantity,
-      discountAmount: 0
-    }));
+    const calcTimer = setTimeout(() => {
+      const cartItems = items.map((it) => ({
+        productId: it.productId,
+        quantity: it.quantity,
+        discountAmount: 0
+      }));
 
-    api.billing.calculateCartPreview(cartItems)
-      .then((res) => {
-        if (isMounted && res?.data) {
-          setTaxPreview(res.data);
-        }
-      })
-      .catch(() => {
-        // Fallback to client totals if preview fails
-      });
+      api.billing.calculateCartPreview(cartItems)
+        .then((res) => {
+          if (isMounted && res?.data) {
+            setTaxPreview(res.data);
+          }
+        })
+        .catch(() => {
+          // Fallback to client totals if preview fails
+        });
+    }, 250);
 
-    return () => { isMounted = false; };
+    return () => {
+      isMounted = false;
+      clearTimeout(calcTimer);
+    };
   }, [items]);
 
   // Filter products by kitchen item toggle and prioritize exact Item Code match
@@ -321,13 +328,18 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
         await api.tables.reopen(session.id);
       }
 
-      await api.tables.updateItems(session.id, [
+      const updateRes = await api.tables.updateItems(session.id, [
         {
           productId: product.id,
           quantity: 1
         }
       ]);
-      await refreshTableDetails();
+      if (updateRes?.data?.items) {
+        setItems(updateRes.data.items);
+        setSession((prev) => (prev ? { ...prev, status: updateRes.data.status || prev.status, items: updateRes.data.items } : prev));
+      } else {
+        await refreshTableDetails();
+      }
       if (wasBillRequested) {
         setSuccessMsg(`Table ${currentTable.tableNumber} reopened & added ${product.name}.`);
       }
@@ -349,8 +361,9 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
     try {
       if (newQty <= 0) {
         await api.tables.removeItem(session.id, item.id);
+        await refreshTableDetails();
       } else {
-        await api.tables.updateItems(session.id, [
+        const updateRes = await api.tables.updateItems(session.id, [
           {
             itemId: item.id,
             productId: item.productId,
@@ -359,8 +372,13 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
             replaceQuantity: true
           }
         ]);
+        if (updateRes?.data?.items) {
+          setItems(updateRes.data.items);
+          setSession((prev) => (prev ? { ...prev, status: updateRes.data.status || prev.status, items: updateRes.data.items } : prev));
+        } else {
+          await refreshTableDetails();
+        }
       }
-      await refreshTableDetails();
     } catch (err) {
       setError(err.message || 'Failed to update item quantity');
     } finally {
@@ -396,7 +414,7 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
     setError(null);
 
     try {
-      await api.tables.updateItems(session.id, [
+      const updateRes = await api.tables.updateItems(session.id, [
         {
           itemId: item.id,
           productId: item.productId,
@@ -407,7 +425,12 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
       ]);
       setEditingNoteItemId(null);
       setNoteInputText('');
-      await refreshTableDetails();
+      if (updateRes?.data?.items) {
+        setItems(updateRes.data.items);
+        setSession((prev) => (prev ? { ...prev, status: updateRes.data.status || prev.status, items: updateRes.data.items } : prev));
+      } else {
+        await refreshTableDetails();
+      }
     } catch (err) {
       setError(err.message || 'Failed to save preparation note');
     } finally {
