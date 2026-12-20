@@ -1724,9 +1724,12 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(receiptCode.includes('receipt-grand-total'), 'Grand Total has prominent class');
     });
 
-    it('33.4 Customer Tax Invoice footer displays ONLY thank you message without software branding', () => {
+    it('33.4 Customer Tax Invoice footer displays consumption note followed by thank you message without software branding', () => {
       const receiptCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/ReceiptModal.jsx'), 'utf8');
-      assert.ok(receiptCode.includes('Thank you for visiting! Have a wonderful day.'), 'Displays single thank-you message');
+      const noteIdx = receiptCode.indexOf('Please consume food within two hours.');
+      const thanksIdx = receiptCode.indexOf('Thank you for visiting! Have a wonderful day.');
+      assert.ok(noteIdx >= 0, 'Displays consumption note');
+      assert.ok(thanksIdx > noteIdx, 'Displays thank-you message as final line after consumption note');
       assert.ok(!receiptCode.includes("8bit Cafe & Seri's Hub POS System"), 'Omits POS system software branding from customer invoice footer');
       assert.ok(!receiptCode.includes("8it Cafe & Seri's Hub POS System"), 'Omits old software branding from customer invoice footer');
     });

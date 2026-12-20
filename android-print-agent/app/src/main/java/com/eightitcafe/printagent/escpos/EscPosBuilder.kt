@@ -298,7 +298,6 @@ class EscPosBuilder(
     fun buildReceipt(payload: PrintJobPayload): ByteArray {
         init()
         alignCenter()
-        doubleDivider()
 
         // Shop Branding Header
         doubleSize(true).bold(true)
@@ -404,8 +403,8 @@ class EscPosBuilder(
         divider('-')
 
         alignCenter()
+        line("Please consume food within two hours.")
         line("Thank you for visiting! Have a wonderful day.")
-        line("Please consume food within 2 hours of preparation.")
 
         cut()
         return toByteArray()

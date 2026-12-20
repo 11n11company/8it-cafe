@@ -200,7 +200,11 @@ class EscPosBuilderArchitectureTest {
         assertTrue(text.contains("Seri's Hub & 8it Cafe"))
         assertTrue(text.contains("Swagathamad Kottakkal Malappuram Kerala"))
         assertTrue(text.contains("CUSTOMER: John"))
-        assertTrue(text.contains("Thank you for visiting! Have a wonderful day."))
+        val headerIdx = text.indexOf("Seri's Hub & 8it Cafe")
+        assertTrue(headerIdx >= 0)
+        assertFalse("Should not have double divider above cafe name", text.substring(0, headerIdx).contains("================"))
+        assertTrue(text.contains("Please consume food within two hours.\nThank you for visiting! Have a wonderful day."))
+        assertTrue(text.indexOf("Please consume food within two hours.") < text.indexOf("Thank you for visiting! Have a wonderful day."))
         // Ensure rounding adjustment row was removed from printed customer invoice
         assertFalse(text.contains("Rounding Adj:"))
         assertFalse(text.contains("ROUNDING ADJ"))

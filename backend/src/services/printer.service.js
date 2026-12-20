@@ -1220,7 +1220,7 @@ async function enqueueReceiptPrintJob(dbClientOrPool, { companyId, invoiceId, us
       method: p.payment_method,
       amount: Number(p.amount)
     })),
-    footer: "Thank you for visiting! Have a wonderful day.\nPlease consume food within 2 hours of preparation."
+    footer: "Please consume food within two hours.\nThank you for visiting! Have a wonderful day."
   };
 
   await db.query(

@@ -283,10 +283,8 @@ export function ReceiptContent({ invoice, company, isReprint: forceReprint = und
       {/* Footer */}
       <div className="receipt-divider" />
       <div className="receipt-footer">
+        <div className="receipt-footer-note">Please consume food within two hours.</div>
         <div className="receipt-footer-thanks">Thank you for visiting! Have a wonderful day.</div>
-        <div className="receipt-footer-note" style={{ marginTop: '4px', fontSize: '0.82em' }}>
-          Please consume food within 2 hours of preparation.
-        </div>
       </div>
     </div>
   );
