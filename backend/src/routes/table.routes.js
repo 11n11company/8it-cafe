@@ -9,6 +9,7 @@ const express = require('express');
 const {
   TableError,
   createTable,
+  updateTable,
   deleteTable,
   releaseEmptyTableSession,
   listTables,
@@ -398,6 +399,26 @@ function createTableRouter(dependencies = {}) {
   );
 
   /**
+   * PATCH /api/v1/tables/:id
+   * Admin: update table number, name, and/or billingGroupCount.
+   */
+  router.patch(
+    '/:id',
+    authenticate,
+    authorizeRoles('ADMIN'),
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+      try {
+        const updated = await updateTable(req.tenant.companyId, req.user.id, req.params.id, req.body || {}, dbPool);
+        return res.status(200).json({ success: true, data: updated, meta: { timestamp, requestId } });
+      } catch (err) {
+        return handleError(err, req, res, next);
+      }
+    }
+  );
+
+  /**
    * DELETE /api/v1/tables/:id
    * Admin: remove a restaurant table (deactivates it; history is kept).
    */
@@ -457,8 +478,9 @@ function createTableRouter(dependencies = {}) {
       try {
         const companyId = req.tenant.companyId;
         const tableId = req.params.id;
+        const billingGroupId = req.query?.billingGroupId || req.query?.groupId || null;
 
-        const table = await getTableById(companyId, tableId, dbPool);
+        const table = await getTableById(companyId, tableId, dbPool, { billingGroupId });
 
         return res.status(200).json({
           success: true,
@@ -486,13 +508,13 @@ function createTableRouter(dependencies = {}) {
         const companyId = req.tenant.companyId;
         const tableId = req.params.id;
         const waiterId = req.user.id;
-        const { guestCount, notes } = req.body || {};
+        const { guestCount, notes, billingGroupId } = req.body || {};
 
         const session = await openTableSession(
           companyId,
           tableId,
           waiterId,
-          { guestCount, notes },
+          { guestCount, notes, billingGroupId },
           dbPool
         );
 

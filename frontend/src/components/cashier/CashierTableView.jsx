@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../../services/api';
 import { useRealtime } from '../../context/RealtimeContext';
 import { TableGrid } from '../tables/TableGrid';
+import { BillingGroupModal } from '../tables/BillingGroupModal';
 import { CheckoutModal } from '../pos/CheckoutModal';
 import { ReceiptModal } from '../pos/ReceiptModal';
 
@@ -11,8 +12,10 @@ export function CashierTableView({ company, onOpenPos = null }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  // Selected table for settlement / details drawer
+  // Selected table & billing group for settlement / details drawer
   const [selectedTable, setSelectedTable] = useState(null);
+  const [selectedBillingGroupId, setSelectedBillingGroupId] = useState(null);
+  const [groupSelectorTable, setGroupSelectorTable] = useState(null);
   const [sessionDetails, setSessionDetails] = useState(null);
   const pendingRefreshRef = useRef(false);
   const [kotsList, setKotsList] = useState([]);
@@ -41,6 +44,9 @@ export function CashierTableView({ company, onOpenPos = null }) {
   const selectedTableRef = useRef(selectedTable);
   selectedTableRef.current = selectedTable;
 
+  const selectedBillingGroupIdRef = useRef(selectedBillingGroupId);
+  selectedBillingGroupIdRef.current = selectedBillingGroupId;
+
   const checkoutModalOpenRef = useRef(checkoutModalOpen);
   checkoutModalOpenRef.current = checkoutModalOpen;
 
@@ -65,16 +71,27 @@ export function CashierTableView({ company, onOpenPos = null }) {
       if (selectedTableRef.current) {
         const matching = updatedList.find((t) => t.id === selectedTableRef.current.id);
         if (matching) {
-          // If the table became AVAILABLE (e.g. closed elsewhere), close the drawer
-          if (matching.status === 'AVAILABLE' || !matching.activeSession) {
+          const isMulti = Number(matching.billingGroupCount || 1) > 1;
+          const activeGroupId = selectedBillingGroupIdRef.current;
+          const matchingGroup = isMulti && activeGroupId
+            ? (matching.billingGroups || []).find((g) => g.id === activeGroupId)
+            : null;
+          const stillOccupied = isMulti
+            ? Boolean(matchingGroup?.activeSession)
+            : (matching.status !== 'AVAILABLE' && Boolean(matching.activeSession));
+
+          if (!stillOccupied) {
             setSelectedTable(null);
+            setSelectedBillingGroupId(null);
             setSessionDetails(null);
             setKotsList([]);
             setCalcPreview(null);
             lastItemsFingerprintRef.current = '';
-          } else if (matching.status !== selectedTableRef.current.status) {
-            // Update table status without resetting details
-            setSelectedTable((prev) => (prev ? { ...prev, status: matching.status } : null));
+          } else {
+            const nextStatus = isMulti ? matchingGroup.status : matching.status;
+            if (nextStatus !== selectedTableRef.current.status) {
+              setSelectedTable((prev) => (prev ? { ...prev, status: nextStatus } : null));
+            }
           }
         }
       }
@@ -86,11 +103,19 @@ export function CashierTableView({ company, onOpenPos = null }) {
     }
   }, []);
 
-  // Load detailed session data & tax preview when table selected
-  const loadTableDetails = useCallback(async (table, isBackground = false) => {
+  // Load detailed session data & tax preview when table/group selected
+  const loadTableDetails = useCallback(async (table, isBackground = false, billingGroupIdOverride = null) => {
     if (!table) return;
 
-    if (!table.activeSession) {
+    const targetGroupId = billingGroupIdOverride !== null
+      ? billingGroupIdOverride
+      : (selectedBillingGroupIdRef.current || table.selectedBillingGroupId || null);
+    const targetGroup = targetGroupId
+      ? (table.billingGroups || []).find((g) => g.id === targetGroupId)
+      : null;
+    const targetSession = targetGroup ? targetGroup.activeSession : table.activeSession;
+
+    if (!targetSession) {
       setSelectedTable(table);
       setSessionDetails(null);
       setKotsList([]);
@@ -105,10 +130,13 @@ export function CashierTableView({ company, onOpenPos = null }) {
     }
 
     try {
-      const reqOpts = isBackground ? { noRetry: true } : {};
+      const reqOpts = {
+        ...(isBackground ? { noRetry: true } : {}),
+        ...(targetGroupId ? { billingGroupId: targetGroupId } : {})
+      };
       const [tableRes, kotRes] = await Promise.all([
         api.tables.get(table.id, reqOpts),
-        api.tables.listKots(table.activeSession.id).catch(() => ({ data: [] }))
+        api.tables.listKots(targetSession.id).catch(() => ({ data: [] }))
       ]);
 
       const detailedTable = tableRes.data;
@@ -243,13 +271,34 @@ export function CashierTableView({ company, onOpenPos = null }) {
 
   // Handle table click from grid
   const handleSelectTable = (table) => {
+    if (Number(table.billingGroupCount || 1) > 1) {
+      setGroupSelectorTable(table);
+      return;
+    }
     if (selectedTable?.id === table.id && sessionDetails) {
-      loadTableDetails(table, true);
+      loadTableDetails(table, true, null);
       return;
     }
     lastItemsFingerprintRef.current = '';
+    setSelectedBillingGroupId(null);
     setSelectedTable(table);
-    loadTableDetails(table, false);
+    loadTableDetails(table, false, null);
+  };
+
+  const handleSelectBillingGroup = (group) => {
+    const latestTable = tables.find((t) => t.id === groupSelectorTable?.id) || groupSelectorTable;
+    if (!latestTable) return;
+    setGroupSelectorTable(null);
+    lastItemsFingerprintRef.current = '';
+    setSelectedBillingGroupId(group.id);
+    const enriched = {
+      ...latestTable,
+      selectedBillingGroupId: group.id,
+      selectedGroupLabel: group.displayLabel,
+      status: group.status || 'AVAILABLE'
+    };
+    setSelectedTable(enriched);
+    loadTableDetails(enriched, false, group.id);
   };
 
   // Release an occupied table that has no items (nothing to bill)
@@ -355,7 +404,9 @@ export function CashierTableView({ company, onOpenPos = null }) {
               {/* Drawer Header */}
               <div className="drawer-header">
                 <div className="drawer-title-wrap">
-                  <span className="drawer-table-badge">Table {selectedTable.tableNumber}</span>
+                  <span className="drawer-table-badge">
+                    {selectedTable.selectedGroupLabel || `Table ${selectedTable.tableNumber}`}
+                  </span>
                   <span className={`drawer-status-pill ${selectedTable.status.toLowerCase()}`}>
                     {selectedTable.status === 'BILL_REQUESTED'
                       ? 'Bill Requested'
@@ -363,11 +414,32 @@ export function CashierTableView({ company, onOpenPos = null }) {
                       ? 'KOT Pending'
                       : selectedTable.status}
                   </span>
+                  {Number(selectedTable.billingGroupCount || 1) > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setGroupSelectorTable(tables.find((t) => t.id === selectedTable.id) || selectedTable)}
+                      style={{
+                        background: 'var(--color-surface)',
+                        border: '1px solid var(--color-border-strong)',
+                        borderRadius: '6px',
+                        padding: '3px 8px',
+                        fontSize: '0.75rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        color: 'var(--color-heading)'
+                      }}
+                    >
+                      Switch Group
+                    </button>
+                  )}
                 </div>
                 <button
                   type="button"
                   className="drawer-close-btn"
-                  onClick={() => setSelectedTable(null)}
+                  onClick={() => {
+                    setSelectedTable(null);
+                    setSelectedBillingGroupId(null);
+                  }}
                 >
                   ✕
                 </button>
@@ -628,6 +700,15 @@ export function CashierTableView({ company, onOpenPos = null }) {
           </div>
         </div>
       )}
+
+      {/* BILLING GROUP SELECTOR MODAL FOR MULTI-GROUP TABLES */}
+      <BillingGroupModal
+        isOpen={Boolean(groupSelectorTable)}
+        table={tables.find((t) => t.id === groupSelectorTable?.id) || groupSelectorTable}
+        role="CASHIER"
+        onClose={() => setGroupSelectorTable(null)}
+        onSelectGroup={handleSelectBillingGroup}
+      />
 
       {/* RECEIPT MODAL FOR PRINTING THERMAL TAX INVOICE */}
       {receiptModalOpen && settledInvoice && (

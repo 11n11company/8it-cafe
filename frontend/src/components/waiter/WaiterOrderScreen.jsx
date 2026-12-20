@@ -116,9 +116,11 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
   };
 
   // 1. Fetch fresh table & session state
+  const activeBillingGroupId = currentTable?.selectedBillingGroupId || table?.selectedBillingGroupId || session?.billingGroupId || null;
+
   const refreshTableDetails = useCallback(async () => {
     try {
-      const res = await api.tables.get(table.id);
+      const res = await api.tables.get(table.id, activeBillingGroupId ? { billingGroupId: activeBillingGroupId } : {});
       if (res?.data) {
         setCurrentTable(res.data);
         setSession(res.data.activeSession);
@@ -133,7 +135,7 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
     } catch (err) {
       setError(err.message || 'Failed to refresh table session');
     }
-  }, [table.id, onTableUpdated]);
+  }, [table.id, activeBillingGroupId, onTableUpdated]);
 
   useEffect(() => {
     if (table?.activeSession?.id) {
@@ -333,7 +335,12 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
   const waiterDisplayName = session?.waiterName || user?.fullName || user?.username || 'Waiter';
 
   // Header Title logic
-  const displayTableNum = currentTable?.tableNumber ?? currentTable?.table_number ?? table?.tableNumber ?? table?.table_number ?? '';
+  const rawTableNum = currentTable?.tableNumber ?? currentTable?.table_number ?? table?.tableNumber ?? table?.table_number ?? '';
+  const groupLabelText = currentTable?.selectedGroupLabel || table?.selectedGroupLabel || session?.groupLabel || '';
+  const groupShortLabel = groupLabelText.replace(/^Table\s+/i, '').trim();
+  const displayTableNum = (Number(currentTable?.billingGroupCount || table?.billingGroupCount || 1) > 1 && groupShortLabel)
+    ? groupShortLabel
+    : rawTableNum;
   const headerOrderStateTitle = !isAdditionalOrder && kotsList.length === 0
     ? `TABLE ${displayTableNum} — NEW ORDER`
     : `TABLE ${displayTableNum} — IN SERVICE`;
@@ -801,7 +808,7 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
           {/* Header: table, item count, KOT status */}
           <div className="wop-header">
             <div className="wop-header__title">
-              <h3>Table {currentTable.tableNumber}</h3>
+              <h3>Table {displayTableNum}</h3>
               <span className="wop-header__count">
                 {totalItemsCount} {totalItemsCount === 1 ? 'item' : 'items'}
               </span>

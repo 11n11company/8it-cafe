@@ -2002,4 +2002,34 @@ describe('Frontend POS & Administration Interface Tests', () => {
       client.disconnect();
     });
   });
+
+  // ==========================================================================
+  // SUITE 36: CONFIGURABLE MULTI-SESSION TABLE BILLING UI
+  // ==========================================================================
+  describe('Suite 36: Configurable Multi-Session Table Billing UI', () => {
+    it('36.1 AdminDashboard Add & Edit Table modals include Billing groups stepper, helper text, and dynamic label preview', () => {
+      const adminCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/AdminDashboard.jsx'), 'utf8');
+      assert.ok(adminCode.includes('Billing groups'), 'Includes Billing groups label');
+      assert.ok(adminCode.includes('1 group = normal table billing'), 'Includes helper text for 1 group');
+      assert.ok(adminCode.includes('buildGroupPreviewLabels'), 'Generates dynamic group label preview');
+      assert.ok(adminCode.includes('api.tables.update'), 'Edit Table saves via api.tables.update');
+    });
+
+    it('36.2 WaiterView and CashierTableView open menu/drawer directly for single-group tables and BillingGroupModal for multi-group tables', () => {
+      const waiterCode = fs.readFileSync(path.join(__dirname, '../src/components/waiter/WaiterView.jsx'), 'utf8');
+      const cashierCode = fs.readFileSync(path.join(__dirname, '../src/components/cashier/CashierTableView.jsx'), 'utf8');
+      const modalCode = fs.readFileSync(path.join(__dirname, '../src/components/tables/BillingGroupModal.jsx'), 'utf8');
+      assert.ok(waiterCode.includes('Number(table.billingGroupCount || 1) > 1'), 'WaiterView branches on billingGroupCount > 1');
+      assert.ok(waiterCode.includes('<BillingGroupModal'), 'WaiterView renders BillingGroupModal');
+      assert.ok(cashierCode.includes('Number(table.billingGroupCount || 1) > 1'), 'CashierTableView branches on billingGroupCount > 1');
+      assert.ok(cashierCode.includes('<BillingGroupModal'), 'CashierTableView renders BillingGroupModal');
+      assert.ok(modalCode.includes('active groups'), 'BillingGroupModal displays active/total group summary');
+    });
+
+    it('36.3 TableGrid keeps one physical card per table and shows aggregated multi-group occupancy', () => {
+      const gridCode = fs.readFileSync(path.join(__dirname, '../src/components/tables/TableGrid.jsx'), 'utf8');
+      assert.ok(gridCode.includes('Partially Occupied'), 'Shows Partially Occupied status for multi-group tables');
+      assert.ok(gridCode.includes('{activeGroupCount}/{totalGroups} active'), 'Shows X/Y active groups count');
+    });
+  });
 });

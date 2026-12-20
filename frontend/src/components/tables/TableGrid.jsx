@@ -156,12 +156,22 @@ export function TableGrid({
       {!initialLoading && !(error && tables.length === 0) && (
         <div className="tables-cards-grid">
           {filteredTables.map((table) => {
-            const session = table.activeSession;
+            const isMultiGroup = Number(table.billingGroupCount || 1) > 1;
+            const activeGroupCount = Number(table.activeGroupCount || (table.activeSession ? 1 : 0));
+            const totalGroups = Number(table.billingGroupCount || 1);
+            const session = table.activeSession || (isMultiGroup && activeGroupCount > 0 ? { currentOrderAmount: table.totalOrderAmount } : null);
             const statusKey = (table.status || (session ? 'OCCUPIED' : 'AVAILABLE')).toUpperCase();
             const style = STATUS_STYLES[statusKey] || STATUS_STYLES.AVAILABLE;
             const isSelected = selectedTableId === table.id;
             const isBillRequested = statusKey === 'BILL_REQUESTED';
-            const hasUnsent = session?.hasUnsentKotItems;
+            const hasUnsent = isMultiGroup
+              ? (table.billingGroups || []).some((g) => g.activeSession?.hasUnsentKotItems)
+              : session?.hasUnsentKotItems;
+            const badgeLabel = isMultiGroup && activeGroupCount > 0 && activeGroupCount < totalGroups
+              ? `Partially Occupied (${activeGroupCount}/${totalGroups})`
+              : isMultiGroup && activeGroupCount === totalGroups
+              ? `Full (${activeGroupCount}/${totalGroups})`
+              : style.label;
 
             return (
               <div
@@ -198,7 +208,7 @@ export function TableGrid({
                     </span>
                   </div>
 
-                  {style.showBadge && style.label && (
+                  {style.showBadge && badgeLabel && (
                     <span
                       className="table-status-pill"
                       style={{
@@ -207,14 +217,36 @@ export function TableGrid({
                         borderColor: style.borderColor
                       }}
                     >
-                      {style.label}
+                      {badgeLabel}
                     </span>
                   )}
                 </div>
 
-                {/* Body: Session Details or Available prompt */}
+                {/* Body: Session Details or Multi-Group Occupancy */}
                 <div className="table-card-body">
-                  {session ? (
+                  {isMultiGroup ? (
+                    <div className="table-session-meta">
+                      <div className="table-meta-row">
+                        <span className="meta-label">Groups</span>
+                        <span className="meta-value" style={{ color: style.textColor, fontWeight: 700 }}>
+                          {activeGroupCount}/{totalGroups} active
+                        </span>
+                      </div>
+                      {activeGroupCount > 0 && (
+                        <div className="table-meta-row">
+                          <span className="meta-label">Items</span>
+                          <span className="meta-value items-badge" style={{ color: style.textColor }}>
+                            {table.totalOrderedItemsCount || 0} items
+                          </span>
+                        </div>
+                      )}
+                      {hasUnsent && (
+                        <div className="table-unsent-badge">
+                          Unsent Kitchen Items
+                        </div>
+                      )}
+                    </div>
+                  ) : session ? (
                     <div className="table-session-meta">
                       <div className="table-meta-row">
                         <span className="meta-label">Waiter</span>
@@ -253,7 +285,17 @@ export function TableGrid({
                     borderTop: session ? `1px dashed ${style.borderColor}` : 'none'
                   }}
                 >
-                  {session ? (
+                  {isMultiGroup && activeGroupCount > 0 ? (
+                    <div className="table-footer-amount">
+                      <span className="amount-label">Total Active</span>
+                      <span
+                        className="amount-val"
+                        style={{ color: style.amountColor || style.numberColor }}
+                      >
+                        ₹{table.totalOrderAmount || '0.00'}
+                      </span>
+                    </div>
+                  ) : session ? (
                     <div className="table-footer-amount">
                       <span className="amount-label">Current Bill</span>
                       <span
