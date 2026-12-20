@@ -453,6 +453,29 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
                  ) VALUES ($1, $2, $3, $4, 'KOT_CANCELLATION', 'PENDING', 0, clock_timestamp())`,
                 [cancelJobId, companyId, printer.id, JSON.stringify(cancelPayload)]
               );
+
+              await publishEventTx(dbClient, {
+                companyId,
+                eventType: 'print_job.available',
+                aggregateId: cancelJobId,
+                tableSessionId: sessionId,
+                payload: {
+                  jobId: cancelJobId,
+                  printerId: printer.id,
+                  jobType: 'KOT_CANCELLATION'
+                }
+              });
+              await publishEventTx(dbClient, {
+                companyId,
+                eventType: 'kot.cancelled',
+                aggregateId: existing.id,
+                tableSessionId: sessionId,
+                payload: {
+                  sessionId,
+                  itemName: existing.product_name_snapshot,
+                  reducedQuantity: reducedQty
+                }
+              });
             }
 
             await recordAuditEvent({

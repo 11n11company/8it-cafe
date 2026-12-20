@@ -1121,7 +1121,7 @@ async function cancelKot(companyId, userId, kotId, { reason, itemIds = null } = 
         companyId,
         eventType: 'print_job.available',
         aggregateId: printJobId,
-        payload: { jobId: printJobId, jobType: 'KOT' }
+        payload: { jobId: printJobId, printerId: printer?.id || null, jobType: 'KOT_CANCELLATION' }
       });
     }
 
@@ -1436,10 +1436,13 @@ async function dispatchCancellationKot(client, {
         }))
       };
 
+      const printerLockHash = crypto.createHash('sha256').update(`${companyId}:printer_enqueue:${targetPrinterId}`).digest().readInt32BE(0);
+      await client.query('SELECT pg_advisory_xact_lock($1)', [printerLockHash]);
+
       await client.query(
         `INSERT INTO print_jobs (
-           id, company_id, kot_id, printer_id, payload, job_type, status, attempts_count
-         ) VALUES ($1, $2, $3, $4, $5, 'KOT_CANCELLATION', 'PENDING', 0)`,
+           id, company_id, kot_id, printer_id, payload, job_type, status, attempts_count, created_at
+         ) VALUES ($1, $2, $3, $4, $5, 'KOT_CANCELLATION', 'PENDING', 0, clock_timestamp())`,
         [printJobId, companyId, originalKotId || null, targetPrinterId, JSON.stringify(cancelPayload)]
       );
 
@@ -1450,6 +1453,32 @@ async function dispatchCancellationKot(client, {
         itemCount: pItems.length
       });
     }
+
+    for (const job of createdJobs) {
+      await publishEventTx(client, {
+        companyId,
+        eventType: 'print_job.available',
+        aggregateId: job.printJobId,
+        tableSessionId: tableSessionId || null,
+        payload: {
+          jobId: job.printJobId,
+          printerId: job.printerId,
+          jobType: 'KOT_CANCELLATION'
+        }
+      });
+    }
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'kot.cancelled',
+      aggregateId: originalKotId || parcelOrderId || tableSessionId || null,
+      tableSessionId: tableSessionId || null,
+      payload: {
+        orderType,
+        orderReference,
+        cancellationScope,
+        cancelledItemCount: cancelledItems.length
+      }
+    });
   }
 
   // 2. Append-only order_cancellations record (with savepoint so pre-038 schemas still dispatch cancellation KOT)

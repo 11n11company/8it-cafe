@@ -405,6 +405,7 @@ class EscPosBuilder(
 
         alignCenter()
         line("Thank you for visiting! Have a wonderful day.")
+        line("Please consume food within 2 hours of preparation.")
 
         cut()
         return toByteArray()

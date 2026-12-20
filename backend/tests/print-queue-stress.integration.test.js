@@ -161,6 +161,7 @@ describe('Phase C Print Queue Stress, Independence & Reliability Tests', () => {
     await pool.query('DELETE FROM print_agents WHERE company_id IN ($1, $2)', [companyAId, companyBId]);
     await pool.query('DELETE FROM ws_connection_tickets WHERE company_id IN ($1, $2)', [companyAId, companyBId]);
     await pool.query('DELETE FROM realtime_events WHERE company_id IN ($1, $2)', [companyAId, companyBId]);
+    await pool.query('DELETE FROM idempotency_keys WHERE company_id IN ($1, $2)', [companyAId, companyBId]);
     await pool.query('DELETE FROM users WHERE company_id IN ($1, $2)', [companyAId, companyBId]);
     await pool.query('DELETE FROM companies WHERE id IN ($1, $2)', [companyAId, companyBId]);
   });
@@ -515,6 +516,144 @@ describe('Phase C Print Queue Stress, Independence & Reliability Tests', () => {
     await pool.query('DELETE FROM payments WHERE company_id = $1', [companyAId]);
     await pool.query('DELETE FROM invoices WHERE company_id = $1', [companyAId]);
     await pool.query('DELETE FROM invoice_sequences WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM parcel_orders WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM products WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM tax_rates WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM categories WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM brands WHERE company_id = $1', [companyAId]);
+  });
+
+  it('wakes kitchen printer agent immediately (<1s) for parcel, waiter order, item reduction, and KOT cancellations', async () => {
+    const brandId = crypto.randomUUID();
+    const catId = crypto.randomUUID();
+    const prodId = crypto.randomUUID();
+    await pool.query(`INSERT INTO brands (id, company_id, name, code, is_active) VALUES ($1, $2, '8itcafe', '8C', TRUE)`, [brandId, companyAId]);
+    await pool.query(`INSERT INTO categories (id, company_id, brand_id, name, is_active) VALUES ($1, $2, $3, 'Snacks', TRUE)`, [catId, companyAId, brandId]);
+    const taxRes = await pool.query(
+      `INSERT INTO tax_rates (company_id, name, rate_percentage, cgst_rate, sgst_rate, igst_rate, is_active)
+       VALUES ($1, 'GST 5%', 5.00, 2.50, 2.50, 5.00, TRUE) RETURNING id`,
+      [companyAId]
+    );
+    await pool.query(
+      `INSERT INTO products (id, company_id, brand_id, category_id, tax_rate_id, sku, name, base_price, is_kitchen_item, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, 'Loaded Fries', 120.00, TRUE, TRUE)`,
+      [prodId, companyAId, brandId, catId, taxRes.rows[0].id, `FRS-${crypto.randomBytes(2).toString('hex')}`]
+    );
+    const tblRes = await pool.query(
+      `INSERT INTO restaurant_tables (company_id, table_number, name, is_active) VALUES ($1, 2, 'Table 2', TRUE) RETURNING id`,
+      [companyAId]
+    );
+    const tableId = tblRes.rows[0].id;
+
+    // Connect agent WebSocket
+    const ws = await new Promise((resolve, reject) => {
+      const s = new WebSocket(`${wsBaseUrl}/ws`, { headers: { Authorization: `Bearer ${agentA1Token}` } });
+      s.once('open', () => resolve(s));
+      s.once('error', reject);
+    });
+    const wsMsgs = [];
+    ws.on('message', (raw) => {
+      try { wsMsgs.push(JSON.parse(raw.toString())); } catch {}
+    });
+
+    async function waitCancelWakeupAndClaim(tStart) {
+      const deadline = Date.now() + 2000;
+      let wakeupEvt = null;
+      while (Date.now() < deadline) {
+        wakeupEvt = wsMsgs.find(
+          (m) => m.kind === 'event' && m.data?.type === 'print_job.available' && m.data?.payload?.jobType === 'KOT_CANCELLATION'
+        );
+        if (wakeupEvt) break;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      assert.ok(wakeupEvt, 'Agent WS must receive print_job.available for KOT_CANCELLATION');
+      const wsWakeupMs = Number((performance.now() - tStart).toFixed(2));
+      // Clear handled message
+      wsMsgs.length = 0;
+
+      const claimRes = await reqJson(baseUrl, 'GET', '/api/v1/printers/agents/jobs?limit=5&printerRole=KITCHEN_KOT', agentA1Token);
+      assert.equal(claimRes.status, 200);
+      const cancelJob = claimRes.body.data.jobs.find((j) => j.job_type === 'KOT_CANCELLATION');
+      assert.ok(cancelJob, 'KOT_CANCELLATION job must be claimed');
+      const dispatchMs = Number((performance.now() - tStart).toFixed(2));
+      await reqJson(baseUrl, 'POST', `/api/v1/printers/agents/jobs/${cancelJob.id}/complete`, agentA1Token, {
+        claimToken: cancelJob.claimToken,
+        statusDetail: 'PRINTER_STATUS_CONFIRMED',
+        durationMs: 2
+      });
+      return { wsWakeupMs, dispatchMs };
+    }
+
+    // Drain helper for normal KOTs before each cancellation check
+    async function drainNormalKots() {
+      const c = await reqJson(baseUrl, 'GET', '/api/v1/printers/agents/jobs?limit=5&printerRole=KITCHEN_KOT', agentA1Token);
+      for (const j of c.body.data.jobs) {
+        await reqJson(baseUrl, 'POST', `/api/v1/printers/agents/jobs/${j.id}/complete`, agentA1Token, {
+          claimToken: j.claimToken,
+          statusDetail: 'PRINTER_STATUS_CONFIRMED',
+          durationMs: 2
+        });
+      }
+      wsMsgs.length = 0;
+    }
+
+    // A. Cashier Parcel Cancellation
+    const parcelKot = await reqJson(baseUrl, 'POST', '/api/v1/kot/parcel', adminAToken, {
+      items: [{ productId: prodId, quantity: 2 }]
+    });
+    assert.equal(parcelKot.status, 201);
+    let parcelOrderId = parcelKot.body.data.parcelOrder?.id || parcelKot.body.data.parcelOrderId;
+    if (!parcelOrderId) {
+      const poRes = await pool.query(`SELECT id FROM parcel_orders WHERE company_id = $1 ORDER BY created_at DESC LIMIT 1`, [companyAId]);
+      parcelOrderId = poRes.rows[0]?.id;
+    }
+    assert.ok(parcelOrderId, 'Parcel order ID must exist');
+    await drainNormalKots();
+
+    const tParcel0 = performance.now();
+    const cancelParcel = await reqJson(baseUrl, 'POST', `/api/v1/parcel-orders/${parcelOrderId}/cancel`, adminAToken, {
+      reason: 'Customer changed mind'
+    });
+    assert.equal(cancelParcel.status, 200);
+    const parcelTiming = await waitCancelWakeupAndClaim(tParcel0);
+    assert.ok(parcelTiming.dispatchMs < 1000, `Parcel cancel dispatch too slow: ${parcelTiming.dispatchMs}ms`);
+
+    // B. Waiter Individual Item Reduction + Full Order Cancellation
+    const openTbl = await reqJson(baseUrl, 'POST', `/api/v1/tables/${tableId}/open`, adminAToken, { guestCount: 2 });
+    const sessionId = openTbl.body.data.sessionId;
+    await reqJson(baseUrl, 'POST', `/api/v1/tables/sessions/${sessionId}/items`, adminAToken, {
+      items: [{ productId: prodId, quantity: 3 }]
+    });
+    const kotSent = await reqJson(baseUrl, 'POST', `/api/v1/tables/sessions/${sessionId}/send-kot`, adminAToken, {});
+    assert.equal(kotSent.status, 201);
+    await drainNormalKots();
+
+    // B1. Individual item quantity reduction (3 -> 1)
+    const tItem0 = performance.now();
+    const reduceRes = await reqJson(baseUrl, 'POST', `/api/v1/tables/sessions/${sessionId}/items`, adminAToken, {
+      items: [{ productId: prodId, quantity: 1, replaceQuantity: true, reason: 'Guest reduced qty' }]
+    });
+    assert.equal(reduceRes.status, 200);
+    const itemTiming = await waitCancelWakeupAndClaim(tItem0);
+    assert.ok(itemTiming.dispatchMs < 1000, `Item reduction cancel dispatch too slow: ${itemTiming.dispatchMs}ms`);
+
+    // B2. Full table order cancellation
+    const tOrder0 = performance.now();
+    const cancelOrder = await reqJson(baseUrl, 'POST', `/api/v1/tables/sessions/${sessionId}/cancel`, adminAToken, {
+      reason: 'Table left before preparation'
+    });
+    assert.equal(cancelOrder.status, 200);
+    const orderTiming = await waitCancelWakeupAndClaim(tOrder0);
+    assert.ok(orderTiming.dispatchMs < 1000, `Full order cancel dispatch too slow: ${orderTiming.dispatchMs}ms`);
+
+    console.log('CANCELLATION_DISPATCH_LATENCY:', JSON.stringify({ parcelTiming, itemTiming, orderTiming }));
+
+    ws.close();
+    await pool.query('DELETE FROM order_cancellations WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM kot_items WHERE kot_id IN (SELECT id FROM kots WHERE company_id = $1)', [companyAId]);
+    await pool.query('DELETE FROM kots WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM table_sessions WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM restaurant_tables WHERE company_id = $1', [companyAId]);
     await pool.query('DELETE FROM parcel_orders WHERE company_id = $1', [companyAId]);
     await pool.query('DELETE FROM products WHERE company_id = $1', [companyAId]);
     await pool.query('DELETE FROM tax_rates WHERE company_id = $1', [companyAId]);
