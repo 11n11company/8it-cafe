@@ -25,7 +25,9 @@ const { createRealtimeHub } = require('../src/realtime/ws-hub');
 const { signAccessToken, signAgentToken } = require('../src/utils/jwt');
 const {
   publishEventTx,
-  issueConnectionTicket
+  issueConnectionTicket,
+  fetchEventsSince,
+  cleanupRealtimeRetention
 } = require('../src/services/realtime-events.service');
 
 async function reqJson(baseUrl, method, path, token = null, body = null, headers = {}) {
@@ -105,7 +107,11 @@ describe('Phase A Real-Time WebSocket & PG LISTEN/NOTIFY Integration Tests', () 
   let adminBToken;
   let agentAToken;
 
+  let prevRealtimeEnv;
+
   before(async () => {
+    prevRealtimeEnv = process.env.ENABLE_REALTIME_WS;
+    process.env.ENABLE_REALTIME_WS = 'true';
     const runSuffix = crypto.randomBytes(3).toString('hex').toUpperCase();
     companyAId = crypto.randomUUID();
     companyBId = crypto.randomUUID();
@@ -198,6 +204,11 @@ describe('Phase A Real-Time WebSocket & PG LISTEN/NOTIFY Integration Tests', () 
   });
 
   after(async () => {
+    if (prevRealtimeEnv === undefined) {
+      delete process.env.ENABLE_REALTIME_WS;
+    } else {
+      process.env.ENABLE_REALTIME_WS = prevRealtimeEnv;
+    }
     await hub1?.close();
     await hub2?.close();
     await new Promise((r) => (server1 ? server1.close(r) : r()));
@@ -478,7 +489,7 @@ describe('Phase A Real-Time WebSocket & PG LISTEN/NOTIFY Integration Tests', () 
 
     const dupMatches = messages.filter((m) => m.kind === 'event' && m.data?.id === dupId);
     assert.equal(dupMatches.length, 1);
-    assert.equal(messages.some((m) => m.kind === 'event' && m.data?.payload?.status === 'STALE'), false);
+    assert.equal(messages.some((m) => m.kind === 'event' && m.data?.payload?.status === 'STALE'), true);
 
     // Coalesce repeated reports.invalidate within 1000ms
     for (let i = 0; i < 5; i += 1) {
@@ -504,5 +515,113 @@ describe('Phase A Real-Time WebSocket & PG LISTEN/NOTIFY Integration Tests', () 
     assert.ok(Number.isFinite(memAfter - memBefore));
 
     ws.close();
+  });
+
+  it('delivers out-of-order concurrent commits (Tx A seq 101 commits after Tx B seq 102) on live WS and replay', async () => {
+    const tAdminA = await reqJson(baseUrl1, 'POST', '/api/v1/realtime/ticket', adminAToken, {}, { Origin: 'http://localhost:5173' });
+    const { ws, messages } = await connectWs(`${wsBaseUrl1}/ws?ticket=${tAdminA.body.data.ticket}`, {
+      headers: { Origin: 'http://localhost:5173' }
+    });
+    await waitForMessage(messages, (m) => m.kind === 'connected');
+
+    const clientA = await pool.connect();
+    const clientB = await pool.connect();
+    const idA = crypto.randomUUID();
+    const idB = crypto.randomUUID();
+    let seqA;
+    let seqB;
+
+    try {
+      await clientA.query('BEGIN');
+      const evtA = await publishEventTx(clientA, {
+        companyId: companyAId,
+        eventType: 'table.updated',
+        aggregateId: idA,
+        payload: { tx: 'A' }
+      });
+      seqA = evtA.seq;
+
+      await clientB.query('BEGIN');
+      const evtB = await publishEventTx(clientB, {
+        companyId: companyAId,
+        eventType: 'table.updated',
+        aggregateId: idB,
+        payload: { tx: 'B' }
+      });
+      seqB = evtB.seq;
+
+      assert.ok(seqA < seqB, `Expected seqA (${seqA}) < seqB (${seqB})`);
+
+      // Commit B first, then A later
+      await clientB.query('COMMIT');
+      const msgB = await waitForMessage(messages, (m) => m.kind === 'event' && m.data?.aggregateId === idB);
+      assert.equal(msgB.data.seq, seqB);
+
+      await clientA.query('COMMIT');
+      const msgA = await waitForMessage(messages, (m) => m.kind === 'event' && m.data?.aggregateId === idA);
+      assert.equal(msgA.data.seq, seqA);
+
+      // Replay from seqB must still recover seqA via lookback window
+      const replay = await fetchEventsSince(pool, {
+        companyId: companyAId,
+        sinceSeq: seqB,
+        principalType: 'STAFF',
+        roleCode: 'ADMIN'
+      });
+      assert.equal(replay.events.some((e) => e.aggregateId === idA), true);
+    } finally {
+      clientA.release();
+      clientB.release();
+      ws.close();
+    }
+  });
+
+  it('rejects concurrent ticket replay attempts atomically and respects ENABLE_REALTIME_WS opt-in', async () => {
+    const ticketRes = await reqJson(baseUrl1, 'POST', '/api/v1/realtime/ticket', adminAToken, {}, {
+      Origin: 'http://localhost:5173'
+    });
+    assert.equal(ticketRes.status, 200);
+    const ticket = ticketRes.body.data.ticket;
+
+    const results = await Promise.allSettled(
+      Array.from({ length: 5 }, () =>
+        connectWs(`${wsBaseUrl1}/ws?ticket=${ticket}`, {
+          headers: { Origin: 'http://localhost:5173' }
+        })
+      )
+    );
+    const succeeded = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected');
+    assert.equal(succeeded.length, 1, 'Exactly one connection must succeed for single-use ticket');
+    assert.equal(rejected.length, 4, 'All 4 concurrent replays must be rejected');
+    succeeded[0].value.ws.close();
+
+    // Test opt-in disabled state
+    process.env.ENABLE_REALTIME_WS = 'false';
+    try {
+      const disabledTicket = await reqJson(baseUrl1, 'POST', '/api/v1/realtime/ticket', adminAToken, {}, {
+        Origin: 'http://localhost:5173'
+      });
+      assert.equal(disabledTicket.status, 503);
+      assert.equal(disabledTicket.body.error.code, 'REALTIME_DISABLED');
+
+      const healthRes = await reqJson(baseUrl1, 'GET', '/api/v1/health');
+      assert.equal(healthRes.status, 200);
+    } finally {
+      process.env.ENABLE_REALTIME_WS = 'true';
+    }
+
+    // Test retention cleanup & requiresFullResync
+    const cleanupRes = await cleanupRealtimeRetention(pool, { eventRetentionHours: 24 });
+    assert.ok(typeof cleanupRes.deletedTickets === 'number');
+    assert.ok(typeof cleanupRes.deletedEvents === 'number');
+
+    const resyncCheck = await fetchEventsSince(pool, {
+      companyId: companyAId,
+      sinceSeq: 1,
+      principalType: 'STAFF',
+      roleCode: 'ADMIN'
+    });
+    assert.equal(typeof resyncCheck.requiresFullResync, 'boolean');
   });
 });

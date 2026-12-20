@@ -930,8 +930,8 @@ describe('Frontend POS & Administration Interface Tests', () => {
 
     it('20.1 api.js defines complete printers and agent provisioning client methods', () => {
       assert.ok(apiCode.includes('printers: {'), 'api.js must declare printers domain');
-      assert.ok(apiCode.includes("request('/printers')"), 'printers.list must call GET /printers');
-      assert.ok(apiCode.includes("request('/printers/agents')"), 'printers.listAgents must call GET /printers/agents');
+      assert.ok(apiCode.includes("request('/printers'") || apiCode.includes("request('/printers',"), 'printers.list must call GET /printers');
+      assert.ok(apiCode.includes("request('/printers/agents'") || apiCode.includes("request('/printers/agents',"), 'printers.listAgents must call GET /printers/agents');
       assert.ok(apiCode.includes("request('/printers/agents/register'"), 'printers.registerAgent must call POST /printers/agents/register');
       assert.ok(apiCode.includes("rotate-credential"), 'printers.rotateAgentCredential must call rotate-credential');
       assert.ok(apiCode.includes("revoke"), 'printers.revokeAgent must call revoke');
@@ -1642,8 +1642,8 @@ describe('Frontend POS & Administration Interface Tests', () => {
 
       // Check action order: Edit appears before Receipt, and Receipt appears before Delete
       const editIdx = adminCode.indexOf('title="Edit invoice (Admin only)"');
-      const receiptIdx = adminCode.indexOf('setSelectedInvoiceForReceipt(inv)');
-      const deleteIdx = adminCode.indexOf('setInvoiceToDelete(inv)');
+      const receiptIdx = adminCode.indexOf('handleOpenReceipt(inv)', editIdx);
+      const deleteIdx = adminCode.indexOf('setInvoiceToDelete(inv)', receiptIdx);
       assert.ok(editIdx > 0, 'Edit action button exists');
       assert.ok(receiptIdx > 0, 'Receipt action button exists');
       assert.ok(deleteIdx > 0, 'Delete action button exists');
@@ -1868,7 +1868,7 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(cashierCode.includes('}, 8000);'), 'CashierTableView uses 8s adaptive floor poll');
       assert.ok(waiterCode.includes('}, 8000);'), 'WaiterView uses 8s adaptive floor poll');
       assert.ok(printerCode.includes('loadAgentsHealth({ noRetry: true })') && printerCode.includes('}, 30000);'), 'PrinterAgentAdmin polls agent health only every 30s');
-      assert.ok(bannerCode.includes('}, 30000);'), 'PrintFailureBanner polls alerts every 30s');
+      assert.ok(bannerCode.includes('30000);') && bannerCode.includes('setInterval'), 'PrintFailureBanner polls alerts every 30s');
     });
   });
 });

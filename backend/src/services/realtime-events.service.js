@@ -5,6 +5,8 @@ const logger = require('../utils/logger');
 const EVENT_VERSION = 1;
 const REALTIME_CHANNEL = 'cafe_realtime_events';
 const DEFAULT_TICKET_TTL_SECONDS = 30;
+const REPLAY_LOOKBACK_SEQ = 50;
+const DEFAULT_EVENT_RETENTION_HOURS = 24;
 
 const EVENT_CONTRACTS = Object.freeze({
   'table.updated': { version: EVENT_VERSION, aggregateType: 'TABLE', minRole: 'STAFF' },
@@ -143,23 +145,39 @@ async function publishEventBestEffort(dbPool, eventInput) {
 
 /**
  * Fetches missed durable events after `sinceSeq` for an authenticated principal.
+ * Includes a small lookback window (REPLAY_LOOKBACK_SEQ) so out-of-order commits
+ * (e.g. seq 101 committing after seq 102) are never missed; callers deduplicate by event.id.
  */
 async function fetchEventsSince(
   dbPool,
   { companyId, sinceSeq = 0, limit = 200, principalType, roleCode, tableSessionId = null }
 ) {
+  const db = dbPool || pool;
   const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 500);
   const safeSeq = Math.max(parseInt(sinceSeq, 10) || 0, 0);
+  const effectiveFromSeq = safeSeq > 0 ? Math.max(0, safeSeq - REPLAY_LOOKBACK_SEQ) : 0;
 
-  const res = await (dbPool || pool).query(
-    `SELECT id, event_seq, company_id, event_type, event_version,
-            aggregate_type, aggregate_id, min_role, table_session_id, payload, created_at
-     FROM realtime_events
-     WHERE company_id = $1 AND event_seq > $2
-     ORDER BY event_seq ASC
-     LIMIT $3`,
-    [companyId, safeSeq, safeLimit]
-  );
+  const [res, minRes] = await Promise.all([
+    db.query(
+      `SELECT id, event_seq, company_id, event_type, event_version,
+              aggregate_type, aggregate_id, min_role, table_session_id, payload, created_at
+       FROM realtime_events
+       WHERE company_id = $1 AND event_seq > $2
+       ORDER BY event_seq ASC
+       LIMIT $3`,
+      [companyId, effectiveFromSeq, safeLimit]
+    ),
+    safeSeq > 0
+      ? db.query(
+          `SELECT MIN(event_seq) AS min_seq FROM realtime_events WHERE company_id = $1`,
+          [companyId]
+        )
+      : Promise.resolve({ rows: [{ min_seq: null }] })
+  ]);
+
+  const minSeqRaw = minRes.rows[0]?.min_seq;
+  const minSeq = minSeqRaw !== null && minSeqRaw !== undefined ? Number(minSeqRaw) : null;
+  const requiresFullResync = Boolean(safeSeq > 0 && minSeq !== null && safeSeq < (minSeq - 1));
 
   const principal = { companyId, principalType, roleCode, tableSessionId };
   const events = [];
@@ -186,7 +204,7 @@ async function fetchEventsSince(
     }
   }
 
-  return { events, latestSeq };
+  return { events, latestSeq, requiresFullResync };
 }
 
 function hashTicket(rawTicket) {
@@ -311,6 +329,37 @@ async function consumeConnectionTicket(dbPool, rawTicket, requestOrigin = null) 
   };
 }
 
+/**
+ * Cleans up expired/consumed WebSocket connection tickets and expired realtime_events rows.
+ * Never touches invoices, retained_invoices, print_jobs, or audit_logs.
+ */
+async function cleanupRealtimeRetention(dbPool, { eventRetentionHours } = {}) {
+  const db = dbPool || pool;
+  const parsedHours = parseInt(
+    eventRetentionHours !== undefined ? eventRetentionHours : (process.env.REALTIME_EVENT_RETENTION_HOURS || DEFAULT_EVENT_RETENTION_HOURS),
+    10
+  );
+  const safeHours = Number.isFinite(parsedHours) ? Math.min(Math.max(parsedHours, 1), 720) : DEFAULT_EVENT_RETENTION_HOURS;
+
+  const ticketRes = await db.query(
+    `DELETE FROM ws_connection_tickets
+     WHERE expires_at < clock_timestamp() - INTERVAL '1 hour'
+        OR (consumed_at IS NOT NULL AND consumed_at < clock_timestamp() - INTERVAL '1 hour')`
+  );
+
+  const eventRes = await db.query(
+    `DELETE FROM realtime_events
+     WHERE created_at < clock_timestamp() - ($1 || ' hours')::interval`,
+    [safeHours]
+  );
+
+  return {
+    deletedTickets: ticketRes.rowCount || 0,
+    deletedEvents: eventRes.rowCount || 0,
+    retentionHours: safeHours
+  };
+}
+
 module.exports = {
   EVENT_VERSION,
   REALTIME_CHANNEL,
@@ -320,5 +369,6 @@ module.exports = {
   publishEventBestEffort,
   fetchEventsSince,
   issueConnectionTicket,
-  consumeConnectionTicket
+  consumeConnectionTicket,
+  cleanupRealtimeRetention
 };

@@ -8,19 +8,23 @@ const logger = require('../utils/logger');
 const {
   REALTIME_CHANNEL,
   isPrincipalAuthorizedForEvent,
-  consumeConnectionTicket
+  consumeConnectionTicket,
+  cleanupRealtimeRetention
 } = require('../services/realtime-events.service');
 
 const MAX_MESSAGE_BYTES = 16 * 1024;
 const MAX_BUFFERED_BYTES = 256 * 1024;
 const HEARTBEAT_INTERVAL_MS = 25000;
 const SESSION_CHECK_INTERVAL_MS = 60000;
+const RETENTION_CLEANUP_INTERVAL_MS = 3600000;
 const UPGRADE_RATE_WINDOW_MS = 60000;
 const UPGRADE_RATE_MAX_PER_IP = 60;
+const MAX_TOTAL_CONNECTIONS = 1000;
+const MAX_CONNECTIONS_PER_COMPANY = 200;
 const REPORT_COALESCE_MS = 1000;
 
 function isRealtimeEnabled() {
-  return process.env.ENABLE_REALTIME_WS !== 'false';
+  return process.env.ENABLE_REALTIME_WS === 'true';
 }
 
 function isOriginAllowed(origin) {
@@ -32,7 +36,7 @@ function isOriginAllowed(origin) {
   });
 }
 
-function createRealtimeHub({ httpServer, dbPool = pool, dbConfigOverride = null } = {}) {
+function createRealtimeHub({ httpServer, dbPool = pool, dbConfigOverride = null, upgradeRateMaxPerIp = UPGRADE_RATE_MAX_PER_IP } = {}) {
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: MAX_MESSAGE_BYTES
@@ -48,6 +52,7 @@ function createRealtimeHub({ httpServer, dbPool = pool, dbConfigOverride = null 
   let listenerReconnectTimer = null;
   let heartbeatTimer = null;
   let sessionCheckTimer = null;
+  let retentionCleanupTimer = null;
   let isShuttingDown = false;
 
   const metrics = {
@@ -66,7 +71,7 @@ function createRealtimeHub({ httpServer, dbPool = pool, dbConfigOverride = null 
       return true;
     }
     entry.count += 1;
-    return entry.count <= UPGRADE_RATE_MAX_PER_IP;
+    return entry.count <= upgradeRateMaxPerIp;
   }
 
   function addClient(ws, principal) {
@@ -116,14 +121,15 @@ function createRealtimeHub({ httpServer, dbPool = pool, dbConfigOverride = null 
     for (const ws of Array.from(companyClients)) {
       if (!isPrincipalAuthorizedForEvent(ws.principal, event)) continue;
       if (ws.seenEventIds.has(event.id)) continue;
-      if (event.seq && ws.lastDeliveredSeq && event.seq <= ws.lastDeliveredSeq) continue;
 
       ws.seenEventIds.add(event.id);
-      if (ws.seenEventIds.size > 500) {
+      if (ws.seenEventIds.size > 2000) {
         const oldest = ws.seenEventIds.values().next().value;
         ws.seenEventIds.delete(oldest);
       }
-      if (event.seq) ws.lastDeliveredSeq = event.seq;
+      if (event.seq && (!ws.lastDeliveredSeq || event.seq > ws.lastDeliveredSeq)) {
+        ws.lastDeliveredSeq = event.seq;
+      }
 
       if (sendJson(ws, { kind: 'event', data: event })) {
         metrics.eventsDelivered += 1;
@@ -208,6 +214,15 @@ function createRealtimeHub({ httpServer, dbPool = pool, dbConfigOverride = null 
     listenerReconnectTimer = setTimeout(() => {
       listenerReconnectTimer = null;
       startPgListener();
+
+  if (isRealtimeEnabled()) {
+    retentionCleanupTimer = setInterval(() => {
+      cleanupRealtimeRetention(dbPool).catch((err) => {
+        logger.warn('Realtime retention cleanup failed', { error: err.message });
+      });
+    }, RETENTION_CLEANUP_INTERVAL_MS);
+    retentionCleanupTimer.unref();
+  }
     }, base + jitter);
     listenerReconnectTimer.unref();
   }
@@ -231,8 +246,16 @@ function createRealtimeHub({ httpServer, dbPool = pool, dbConfigOverride = null 
     const ticket = reqUrl.searchParams.get('ticket');
     if (ticket) {
       const principal = await consumeConnectionTicket(dbPool, ticket, origin);
-      if (!principal) {
+      if (!principal || (principal.principalType === 'CUSTOMER' && !principal.tableSessionId)) {
         return { ok: false, code: 401, message: 'Invalid or Expired Ticket' };
+      }
+      const totalClients = Array.from(clientsByCompany.values()).reduce((sum, s) => sum + s.size, 0);
+      if (totalClients >= MAX_TOTAL_CONNECTIONS) {
+        return { ok: false, code: 503, message: 'WebSocket connection limit reached' };
+      }
+      const companyCount = clientsByCompany.get(principal.companyId)?.size || 0;
+      if (companyCount >= MAX_CONNECTIONS_PER_COMPANY) {
+        return { ok: false, code: 429, message: 'Tenant WebSocket connection limit reached' };
       }
       return { ok: true, principal };
     }
@@ -380,6 +403,15 @@ function createRealtimeHub({ httpServer, dbPool = pool, dbConfigOverride = null 
 
   startPgListener();
 
+  if (isRealtimeEnabled()) {
+    retentionCleanupTimer = setInterval(() => {
+      cleanupRealtimeRetention(dbPool).catch((err) => {
+        logger.warn('Realtime retention cleanup failed', { error: err.message });
+      });
+    }, RETENTION_CLEANUP_INTERVAL_MS);
+    retentionCleanupTimer.unref();
+  }
+
   function getMetrics() {
     let connectedClients = 0;
     const activeByCompany = {};
@@ -401,6 +433,7 @@ function createRealtimeHub({ httpServer, dbPool = pool, dbConfigOverride = null 
     isShuttingDown = true;
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     if (sessionCheckTimer) clearInterval(sessionCheckTimer);
+    if (retentionCleanupTimer) clearInterval(retentionCleanupTimer);
     if (listenerReconnectTimer) clearTimeout(listenerReconnectTimer);
     for (const entry of pendingCoalescedReports.values()) {
       clearTimeout(entry.timer);
