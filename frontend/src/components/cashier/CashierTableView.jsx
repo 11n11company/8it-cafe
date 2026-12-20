@@ -44,16 +44,6 @@ export function CashierTableView({ company, onOpenPos = null }) {
   const checkoutModalOpenRef = useRef(checkoutModalOpen);
   checkoutModalOpenRef.current = checkoutModalOpen;
 
-  useEffect(() => {
-    if (!checkoutModalOpen && pendingRefreshRef.current) {
-      pendingRefreshRef.current = false;
-      fetchTables({ noRetry: true });
-      if (selectedTableRef.current) {
-        loadTableDetails(selectedTableRef.current, true);
-      }
-    }
-  }, [checkoutModalOpen, fetchTables, loadTableDetails]);
-
   const sessionDetailsRef = useRef(sessionDetails);
   sessionDetailsRef.current = sessionDetails;
 
@@ -179,6 +169,17 @@ export function CashierTableView({ company, onOpenPos = null }) {
       setLoadingDetails(false);
     }
   }, []);
+
+  // Flush any deferred realtime refresh once the checkout modal closes
+  useEffect(() => {
+    if (!checkoutModalOpen && pendingRefreshRef.current) {
+      pendingRefreshRef.current = false;
+      fetchTables({ noRetry: true });
+      if (selectedTableRef.current) {
+        loadTableDetails(selectedTableRef.current, true);
+      }
+    }
+  }, [checkoutModalOpen, fetchTables, loadTableDetails]);
 
   // Event-driven realtime sync with 3s adaptive fallback polling when WS is disconnected
   useEffect(() => {
