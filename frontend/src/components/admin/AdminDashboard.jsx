@@ -266,8 +266,6 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
   useEffect(() => {
     if (activeTab === 'tables') {
       fetchAdminTables();
-      const interval = setInterval(fetchAdminTables, 6000);
-      return () => clearInterval(interval);
     }
   }, [activeTab, fetchAdminTables]);
 
@@ -313,30 +311,50 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
       ? new Date(value).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
       : '';
 
-  const loadOrdersAndInvoices = useCallback(async () => {
+  const opsInFlightRef = useRef(false);
+  const statsInFlightRef = useRef(false);
+  const lastStatsFetchRef = useRef(0);
+
+  const handleOpenReceipt = useCallback(async (inv) => {
+    if (!inv) return;
+    if (Array.isArray(inv.items) && inv.items.length > 0) {
+      setSelectedInvoiceForReceipt(inv);
+      return;
+    }
+    try {
+      const fullRes = await api.billing.getInvoice(inv.id);
+      setSelectedInvoiceForReceipt(fullRes?.data || inv);
+    } catch {
+      setSelectedInvoiceForReceipt(inv);
+    }
+  }, []);
+
+  const loadOrdersAndInvoices = useCallback(async (reqOpts = {}) => {
+    if (opsInFlightRef.current) return;
+    opsInFlightRef.current = true;
     if (!hasLoadedOrdersRef.current) {
       setLoadingOrders(true);
       setLoadingInvoices(true);
     }
     try {
       const [invRes, tablesRes] = await Promise.all([
-        api.billing.listInvoices({ limit: 100, includeItems: true, includeDeleted: true }),
-        api.tables.list().catch(() => null)
+        api.billing.listInvoices({ limit: 50, includeDeleted: true }, reqOpts),
+        api.tables.list(reqOpts).catch(() => null)
       ]);
       const invoiceList = Array.isArray(invRes?.data) ? invRes.data : (invRes?.data?.invoices || []);
       setInvoices(invoiceList);
 
-      // Open dine-in tables with items = live orders not yet billed
+      if (Array.isArray(tablesRes?.data)) {
+        setAdminTables(tablesRes.data);
+      }
+
+      // Open dine-in tables with items = live orders not yet billed (no N+1 tables/:id fetch)
       const openTables = (tablesRes?.data || []).filter(
         (t) => t.activeSession && Number(t.activeSession.orderedItemsCount || 0) > 0
       );
-      const tableDetails = await Promise.all(
-        openTables.map((t) => api.tables.get(t.id).then((r) => r?.data).catch(() => null))
-      );
 
-      const liveTableOrders = openTables.map((t, i) => {
-        const detail = tableDetails[i];
-        const session = detail?.activeSession || t.activeSession;
+      const liveTableOrders = openTables.map((t) => {
+        const session = t.activeSession;
         const billRequested = (session.status || t.status) === 'BILL_REQUESTED';
         return {
           id: `session-${session.id}`,
@@ -353,11 +371,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
           grandTotal: Number(session.totalAmount ?? session.currentOrderAmount ?? 0).toFixed(2),
           cashier: session.waiterName || '—',
           rawInvoice: null,
-          items: (session.items || []).map((it) => ({
-            name: it.productName || it.name,
-            quantity: it.quantity,
-            notes: it.notes || null
-          }))
+          items: []
         };
       });
 
@@ -406,14 +420,15 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
       // Keep the last good data on screen; surface the error instead of inventing data
       setOrdersError(err.message || 'Could not refresh orders.');
     } finally {
+      opsInFlightRef.current = false;
       setLoadingOrders(false);
       setLoadingInvoices(false);
     }
   }, []);
 
-  const loadKots = useCallback(async () => {
+  const loadKots = useCallback(async (reqOpts = {}) => {
     try {
-      const res = await api.kot.list({ limit: 60, sinceHours: 24 });
+      const res = await api.kot.list({ limit: 60, sinceHours: 24 }, reqOpts);
       setKots(res?.data || []);
     } catch {
       // keep previous tickets
@@ -423,14 +438,16 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
   }, []);
 
   // Load Executive Dashboard & Reports Stats
-  const loadStats = useCallback(async () => {
+  const loadStats = useCallback(async (reqOpts = {}) => {
+    if (statsInFlightRef.current) return;
+    statsInFlightRef.current = true;
     setLoadingStats(true);
     try {
       const [dashRes, brandRes, prodRes, payRes] = await Promise.allSettled([
-        api.reports.getDashboard({ preset: 'today', brandId: selectedBrandId || undefined }),
-        api.reports.getBrandWise({ preset: 'today' }),
-        api.reports.getProductWise({ preset: 'today', limit: 5, brandId: selectedBrandId || undefined }),
-        api.reports.getPayments({ preset: 'today', brandId: selectedBrandId || undefined })
+        api.reports.getDashboard({ preset: 'today', brandId: selectedBrandId || undefined }, reqOpts),
+        api.reports.getBrandWise({ preset: 'today' }, reqOpts),
+        api.reports.getProductWise({ preset: 'today', limit: 5, brandId: selectedBrandId || undefined }, reqOpts),
+        api.reports.getPayments({ preset: 'today', brandId: selectedBrandId || undefined }, reqOpts)
       ]);
 
       if (dashRes.status === 'fulfilled') {
@@ -462,6 +479,8 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
     } catch {
       // Fallback
     } finally {
+      statsInFlightRef.current = false;
+      lastStatsFetchRef.current = Date.now();
       setLoadingStats(false);
     }
   }, [selectedBrandId]);
@@ -470,20 +489,47 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
     loadOrdersAndInvoices();
     loadStats();
     loadKots();
-    const interval = setInterval(() => {
-      loadOrdersAndInvoices();
-      loadStats();
-      loadKots();
-    }, 6000);
+
+    // Operational refresh every 15s (visible tab only, noRetry)
+    const opsInterval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadOrdersAndInvoices({ noRetry: true });
+      loadKots({ noRetry: true });
+    }, 15000);
+
+    // Conservative financial stats fallback refresh every 60s (visible tab only, noRetry)
+    const statsInterval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadStats({ noRetry: true });
+    }, 60000);
+
     const handleSaleCompleted = () => {
       loadOrdersAndInvoices();
       loadStats();
       loadKots();
     };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        loadOrdersAndInvoices({ noRetry: true });
+        loadKots({ noRetry: true });
+        if (Date.now() - lastStatsFetchRef.current >= 15000) {
+          loadStats({ noRetry: true });
+        }
+      }
+    };
+
     window.addEventListener('sale_completed', handleSaleCompleted);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
     return () => {
-      clearInterval(interval);
+      clearInterval(opsInterval);
+      clearInterval(statsInterval);
       window.removeEventListener('sale_completed', handleSaleCompleted);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
   }, [loadOrdersAndInvoices, loadStats, loadKots]);
 
@@ -1032,7 +1078,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                             title="View Tax Invoice"
                             aria-label="View Tax Invoice"
                             onClick={() => {
-                              if (ord.rawInvoice) setSelectedInvoiceForReceipt(ord.rawInvoice);
+                              if (ord.rawInvoice) handleOpenReceipt(ord.rawInvoice);
                             }}
                           >
                             <ReceiptText className="ui-icon" aria-hidden="true" />
@@ -1365,7 +1411,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                                   type="button"
                                   className="saas-pill-btn"
                                   style={{ height: '34px', padding: '0 12px', fontSize: '0.78rem' }}
-                                  onClick={() => setSelectedInvoiceForReceipt(inv)}
+                                  onClick={() => handleOpenReceipt(inv)}
                                 >
                                   <Printer className="ui-icon" aria-hidden="true" />
                                   <span>Receipt</span>
@@ -1482,7 +1528,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                             type="button"
                             className="ui-btn ui-btn--outline ui-btn--sm"
                             style={{ flex: 1, minHeight: '40px' }}
-                            onClick={() => setSelectedInvoiceForReceipt(inv)}
+                            onClick={() => handleOpenReceipt(inv)}
                           >
                             <Printer className="ui-icon" aria-hidden="true" />
                             <span>Receipt</span>

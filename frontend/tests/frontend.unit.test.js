@@ -1767,10 +1767,108 @@ describe('Frontend POS & Administration Interface Tests', () => {
 
       assert.ok(apiCode.includes("method === 'GET' || method === 'HEAD' || hasIdempotencyKey"), 'api.js retries only safe GET/HEAD or idempotent mutations');
       assert.ok(apiCode.includes('cafe_network_status'), 'api.js emits network status events');
-      assert.ok(apiCode.includes("getAlerts: () => request('/printers/alerts')"), 'api.js exposes printers.getAlerts');
+      assert.ok(apiCode.includes("request('/printers/alerts'"), 'api.js exposes printers.getAlerts');
       assert.ok(netBanner.includes('cafe_network_status'), 'NetworkStatusBanner subscribes to retry/offline telemetry');
       assert.ok(printBanner.includes('api.printers.retryJob'), 'PrintFailureBanner provides 1-tap retry');
       assert.ok(appCode.includes('<NetworkStatusBanner />') && appCode.includes('<PrintFailureBanner />'), 'App.jsx mounts both resilience banners');
+    });
+  });
+
+  // ==========================================================================
+  // SUITE 34: PHASE 1 API REQUEST EFFICIENCY & POLLING OPTIMIZATIONS
+  // ==========================================================================
+  describe('34. API Request Deduplication, Visibility Polling & N+1 Removal', () => {
+    it('34.1 api.js deduplicates concurrent identical GET requests and never deduplicates POST mutations', async () => {
+      const { api } = await import('../src/services/api.js');
+      const originalFetch = globalThis.fetch;
+      let fetchCalls = 0;
+
+      globalThis.fetch = async (url) => {
+        fetchCalls += 1;
+        await new Promise((r) => setTimeout(r, 20));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: [{ url }] })
+        };
+      };
+
+      try {
+        // 5 concurrent identical GETs -> 1 network request
+        const results = await Promise.all([
+          api.tables.list({ noRetry: true }),
+          api.tables.list({ noRetry: true }),
+          api.tables.list({ noRetry: true }),
+          api.tables.list({ noRetry: true }),
+          api.tables.list({ noRetry: true })
+        ]);
+        assert.strictEqual(results.length, 5);
+        assert.strictEqual(fetchCalls, 1, '5 concurrent identical GETs must collapse to 1 fetch');
+
+        // 2 concurrent POSTs -> 2 network requests (mutations never deduplicated)
+        await Promise.all([
+          api.tables.create({ tableNumber: 91 }),
+          api.tables.create({ tableNumber: 92 })
+        ]);
+        assert.strictEqual(fetchCalls, 3, 'POST mutations must never be deduplicated');
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    });
+
+    it('34.2 api.js skips background retry storms when noRetry: true is passed', async () => {
+      const { api } = await import('../src/services/api.js');
+      const originalFetch = globalThis.fetch;
+      let fetchCalls = 0;
+
+      globalThis.fetch = async () => {
+        fetchCalls += 1;
+        return {
+          ok: false,
+          status: 503,
+          json: async () => ({ error: { message: 'Service unavailable' } })
+        };
+      };
+
+      try {
+        await assert.rejects(
+          () => api.tables.list({ noRetry: true }),
+          (err) => err.statusCode === 503
+        );
+        assert.strictEqual(fetchCalls, 1, 'noRetry: true must execute exactly 1 attempt without retry storm');
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    });
+
+    it('34.3 AdminDashboard, CashierTableView, WaiterView, PrinterAgentAdmin, and PrintFailureBanner enforce visibility-aware adaptive polling', () => {
+      const adminCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/AdminDashboard.jsx'), 'utf8');
+      const cashierCode = fs.readFileSync(path.join(__dirname, '../src/components/cashier/CashierTableView.jsx'), 'utf8');
+      const waiterCode = fs.readFileSync(path.join(__dirname, '../src/components/waiter/WaiterView.jsx'), 'utf8');
+      const printerCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/PrinterAgentAdmin.jsx'), 'utf8');
+      const bannerCode = fs.readFileSync(path.join(__dirname, '../src/components/common/PrintFailureBanner.jsx'), 'utf8');
+
+      // AdminDashboard: no duplicate tables interval, no N+1 tables.get loop, separated 15s ops vs 60s stats
+      assert.ok(!adminCode.includes('setInterval(fetchAdminTables'), 'Duplicate fetchAdminTables interval must be removed');
+      assert.ok(!adminCode.includes('openTables.map((t) => api.tables.get'), 'N+1 tables.get loop must be removed');
+      assert.ok(adminCode.includes('}, 15000);') && adminCode.includes('}, 60000);'), 'Ops (15s) and stats (60s) intervals must be separated');
+      assert.ok(adminCode.includes('document.hidden') && adminCode.includes('visibilitychange'), 'AdminDashboard must pause when hidden and refresh on visible');
+
+      // Cashier, Waiter, Printer, Banner: visibilitychange + adaptive intervals + noRetry
+      for (const [name, code] of [
+        ['CashierTableView', cashierCode],
+        ['WaiterView', waiterCode],
+        ['PrinterAgentAdmin', printerCode],
+        ['PrintFailureBanner', bannerCode]
+      ]) {
+        assert.ok(code.includes('document.hidden'), `${name} must check document.hidden`);
+        assert.ok(code.includes('visibilitychange'), `${name} must refresh on visibilitychange`);
+        assert.ok(code.includes('noRetry: true'), `${name} background polling must pass noRetry: true`);
+      }
+      assert.ok(cashierCode.includes('}, 8000);'), 'CashierTableView uses 8s adaptive floor poll');
+      assert.ok(waiterCode.includes('}, 8000);'), 'WaiterView uses 8s adaptive floor poll');
+      assert.ok(printerCode.includes('loadAgentsHealth({ noRetry: true })') && printerCode.includes('}, 30000);'), 'PrinterAgentAdmin polls agent health only every 30s');
+      assert.ok(bannerCode.includes('}, 30000);'), 'PrintFailureBanner polls alerts every 30s');
     });
   });
 });

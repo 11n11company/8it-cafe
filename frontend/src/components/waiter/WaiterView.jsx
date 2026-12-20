@@ -46,9 +46,9 @@ export function WaiterView() {
   }, []);
 
   // Fetch all 10 tables
-  const fetchTables = useCallback(async () => {
+  const fetchTables = useCallback(async (reqOpts = {}) => {
     try {
-      const res = await api.tables.list();
+      const res = await api.tables.list(reqOpts);
       setTables(res?.data || []);
       setError(null);
     } catch (err) {
@@ -58,17 +58,31 @@ export function WaiterView() {
     }
   }, []);
 
-  // Mount & poll table floor status every 4 seconds, plus reactive sale_completed listener
+  // Poll table floor status every 8s when visible, plus reactive sale_completed & visibilitychange listeners
   useEffect(() => {
     fetchTables();
-    const poller = setInterval(fetchTables, 4000);
+    const poller = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchTables({ noRetry: true });
+    }, 8000);
     const handleSaleCompleted = () => {
       fetchTables();
     };
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        fetchTables({ noRetry: true });
+      }
+    };
     window.addEventListener('sale_completed', handleSaleCompleted);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
     return () => {
       clearInterval(poller);
       window.removeEventListener('sale_completed', handleSaleCompleted);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
   }, [fetchTables]);
 

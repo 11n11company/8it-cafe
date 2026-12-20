@@ -208,33 +208,10 @@ async function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function request(endpoint, options = {}) {
-  const url = `${API_BASE}${endpoint}`;
-  const headers = {
-    'Content-Type': 'application/json',
-    ...(options.headers || {})
-  };
+const inFlightGetRequests = new Map();
 
-  const token = getToken();
-  const hasAuthHeader = Object.keys(headers).some(k => k.toLowerCase() === 'authorization');
-  if (token && !hasAuthHeader) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-
-  const config = {
-    ...options,
-    method: options.method || 'GET',
-    headers
-  };
-  const method = String(config.method).toUpperCase();
-
-  const isBinaryBody =
-    (typeof Blob !== 'undefined' && options.body instanceof Blob) ||
-    (typeof ArrayBuffer !== 'undefined' && options.body instanceof ArrayBuffer);
-  if (options.body && typeof options.body === 'object' && !isBinaryBody) {
-    config.body = JSON.stringify(options.body);
-  }
-
+async function executeRequest(endpoint, options = {}, url, config, method) {
+  const headers = config.headers;
   const hasIdempotencyKey = Object.keys(headers).some(
     (k) => k.toLowerCase() === 'x-idempotency-key' && Boolean(headers[k])
   );
@@ -275,9 +252,6 @@ async function request(endpoint, options = {}) {
   }
 
   if (!response.ok) {
-    // Handle Session Expiry or Invalid Token
-    // Only dispatch cafe_auth_expired when the authentication token itself is genuinely invalid/expired,
-    // or when calling /auth/me and receiving 401. Operational or business errors must NEVER log out the cashier.
     const isExplicitTokenError = response.status === 401 && (
       endpoint.includes('/auth/me') ||
       json?.error?.code === 'TOKEN_EXPIRED' ||
@@ -314,6 +288,51 @@ async function request(endpoint, options = {}) {
   }
 
   return json;
+}
+
+async function request(endpoint, options = {}) {
+  const url = `${API_BASE}${endpoint}`;
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(options.headers || {})
+  };
+
+  const token = getToken();
+  const hasAuthHeader = Object.keys(headers).some(k => k.toLowerCase() === 'authorization');
+  if (token && !hasAuthHeader) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const config = {
+    ...options,
+    method: options.method || 'GET',
+    headers
+  };
+  const method = String(config.method).toUpperCase();
+
+  const isBinaryBody =
+    (typeof Blob !== 'undefined' && options.body instanceof Blob) ||
+    (typeof ArrayBuffer !== 'undefined' && options.body instanceof ArrayBuffer);
+  if (options.body && typeof options.body === 'object' && !isBinaryBody) {
+    config.body = JSON.stringify(options.body);
+  }
+
+  if (method === 'GET' && !options.skipDedup) {
+    const authScope = headers['Authorization'] || headers['authorization'] || token || 'anon';
+    const tenantScope = options.companyId || '';
+    const dedupKey = `${authScope}|${tenantScope}|${url}`;
+    const existingPromise = inFlightGetRequests.get(dedupKey);
+    if (existingPromise) {
+      return existingPromise;
+    }
+    const promise = executeRequest(endpoint, options, url, config, method).finally(() => {
+      inFlightGetRequests.delete(dedupKey);
+    });
+    inFlightGetRequests.set(dedupKey, promise);
+    return promise;
+  }
+
+  return executeRequest(endpoint, options, url, config, method);
 }
 
 // ============================================================================
@@ -528,7 +547,7 @@ export const api = {
     },
 
     // List Invoices with Search & Filters
-    listInvoices: (params = {}) => {
+    listInvoices: (params = {}, reqOpts = {}) => {
       const q = new URLSearchParams();
       if (params.search) q.set('search', params.search);
       if (params.status) q.set('status', params.status);
@@ -538,7 +557,7 @@ export const api = {
       if (params.limit) q.set('limit', params.limit);
       if (params.offset) q.set('offset', params.offset);
       if (params.includeItems) q.set('includeItems', 'true');
-      return request(`/billing/invoices?${q.toString()}`);
+      return request(`/billing/invoices?${q.toString()}`, reqOpts);
     },
 
     // Retrieve Single Invoice with Snapshots
@@ -651,7 +670,7 @@ export const api = {
       })
   },
   kot: {
-    list: (params = {}) => request(`/kot?${qs(params)}`),
+    list: (params = {}, reqOpts = {}) => request(`/kot?${qs(params)}`, reqOpts),
     sendParcelKot: (payload, idempotencyKey = null) => {
       const headers = {};
       if (idempotencyKey) headers['X-Idempotency-Key'] = idempotencyKey;
@@ -718,10 +737,10 @@ export const api = {
 
   // Restaurant Tables & Floor Management
   tables: {
-    list: () => request('/tables'),
+    list: (reqOpts = {}) => request('/tables', reqOpts),
     create: (data = {}) => request('/tables', { method: 'POST', body: data }),
     remove: (id) => request(`/tables/${id}`, { method: 'DELETE' }),
-    get: (id) => request(`/tables/${id}`),
+    get: (id, reqOpts = {}) => request(`/tables/${id}`, reqOpts),
     open: (id, data = {}) => request(`/tables/${id}/open`, { method: 'POST', body: data }),
     updateItems: (sessionId, items) =>
       request(`/tables/sessions/${sessionId}/items`, { method: 'POST', body: { items } }),
@@ -837,15 +856,15 @@ export const api = {
       return getDetectedBackendBaseUrl();
     },
     storageKey: BACKEND_URL_STORAGE_KEY,
-    list: () => request('/printers'),
+    list: (reqOpts = {}) => request('/printers', reqOpts),
     create: (data) => request('/printers', { method: 'POST', body: data }),
     update: (id, data) => request(`/printers/${id}`, { method: 'PUT', body: data }),
     testPrint: (id) => request(`/printers/${id}/test-print`, { method: 'POST' }),
     testConnection: (id) => request(`/printers/${id}/test-connection`, { method: 'POST' }),
-    getMonitoring: () => request('/printers/monitoring'),
-    getAlerts: () => request('/printers/alerts'),
+    getMonitoring: (reqOpts = {}) => request('/printers/monitoring', reqOpts),
+    getAlerts: (reqOpts = {}) => request('/printers/alerts', reqOpts),
     retryJob: (jobId) => request(`/printers/jobs/${jobId}/retry`, { method: 'POST' }),
-    listAgents: () => request('/printers/agents'),
+    listAgents: (reqOpts = {}) => request('/printers/agents', reqOpts),
     registerAgent: (data) =>
       request('/printers/agents/register', {
         method: 'POST',
@@ -971,8 +990,8 @@ export const api = {
 
   // Business Analytics & Reports
   reports: {
-    getDashboard: (params = {}) => {
-      return request(`/reports/dashboard?${qs(params)}`);
+    getDashboard: (params = {}, reqOpts = {}) => {
+      return request(`/reports/dashboard?${qs(params)}`, reqOpts);
     },
     getDaily: (dateOrParams, brandId) => {
       if (dateOrParams && typeof dateOrParams === 'object') {
@@ -1006,8 +1025,8 @@ export const api = {
       if (brandId) q.set('brandId', brandId);
       return request(`/reports/sales/financial-year?${q.toString()}`);
     },
-    getBrandWise: (params = {}) => request(`/reports/sales/brand-wise?${qs(params)}`),
-    getProductWise: (params = {}) => request(`/reports/sales/product-wise?${qs(params)}`),
+    getBrandWise: (params = {}, reqOpts = {}) => request(`/reports/sales/brand-wise?${qs(params)}`, reqOpts),
+    getProductWise: (params = {}, reqOpts = {}) => request(`/reports/sales/product-wise?${qs(params)}`, reqOpts),
     getCategoryWise: (params = {}) => request(`/reports/sales/category-wise?${qs(params)}`),
     getHourly: (dateOrParams, brandId) => {
       if (dateOrParams && typeof dateOrParams === 'object') {
@@ -1020,7 +1039,7 @@ export const api = {
     getCashierWise: (params = {}) => request(`/reports/cashier-wise?${qs(params)}`),
     getCashierWiseDetail: (cashierId, params = {}) => request(`/reports/cashier-wise/${encodeURIComponent(cashierId)}?${qs(params)}`),
     getPaymentMethods: (params = {}) => request(`/reports/payments?${qs(params)}`),
-    getPayments: (params = {}) => request(`/reports/payments?${qs(params)}`),
+    getPayments: (params = {}, reqOpts = {}) => request(`/reports/payments?${qs(params)}`, reqOpts),
     getCashierReconciliation: (params = {}) => request(`/reports/cashier-reconciliation?${qs(params)}`),
     getRefunds: (params = {}) => request(`/reports/refunds?${qs(params)}`),
     getTaxSummary: (params = {}) => request(`/reports/tax-summary?${qs(params)}`),

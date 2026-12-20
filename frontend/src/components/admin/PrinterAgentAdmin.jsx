@@ -110,6 +110,18 @@ export function PrinterAgentAdmin() {
   const [testingPrinterId, setTestingPrinterId] = useState(null);
   const [testingConnPrinterId, setTestingConnPrinterId] = useState(null);
 
+  const loadAgentsHealth = useCallback(async (reqOpts = {}) => {
+    try {
+      const agentRes = await api.printers.listAgents(reqOpts).catch((err) => {
+        if (err.statusCode === 403) return { data: [] };
+        throw err;
+      });
+      setAgents(agentRes?.data || []);
+    } catch {
+      // Keep last known agent state on transient background poll failure
+    }
+  }, []);
+
   const loadData = useCallback(async () => {
     try {
       setError(null);
@@ -133,9 +145,26 @@ export function PrinterAgentAdmin() {
 
   useEffect(() => {
     loadData();
-    const interval = setInterval(loadData, 10000);
-    return () => clearInterval(interval);
-  }, [loadData]);
+    // Poll agent heartbeats only every 30s when visible (printer configs refresh on mount/mutation)
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadAgentsHealth({ noRetry: true });
+    }, 30000);
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        loadAgentsHealth({ noRetry: true });
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    return () => {
+      clearInterval(interval);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+  }, [loadData, loadAgentsHealth]);
 
   const handleRefresh = () => {
     setRefreshing(true);

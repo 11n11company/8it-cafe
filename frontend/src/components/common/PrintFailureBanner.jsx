@@ -12,11 +12,11 @@ export function PrintFailureBanner() {
   const [retryingId, setRetryingId] = useState(null);
   const [retryError, setRetryError] = useState(null);
 
-  const loadAlerts = useCallback(async () => {
+  const loadAlerts = useCallback(async (reqOpts = {}) => {
     if (typeof document !== 'undefined' && document.hidden) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     try {
-      const res = await api.printers.getAlerts();
+      const res = await api.printers.getAlerts(reqOpts);
       setAlerts(Array.isArray(res?.data) ? res.data : []);
       setRetryError(null);
     } catch {
@@ -25,9 +25,22 @@ export function PrintFailureBanner() {
   }, []);
 
   useEffect(() => {
-    loadAlerts();
-    const timer = setInterval(loadAlerts, 15000);
-    return () => clearInterval(timer);
+    loadAlerts({ noRetry: true });
+    const timer = setInterval(() => loadAlerts({ noRetry: true }), 30000);
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        loadAlerts({ noRetry: true });
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    return () => {
+      clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
   }, [loadAlerts]);
 
   const handleRetryOne = async (jobId) => {

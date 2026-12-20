@@ -46,10 +46,14 @@ export function CashierTableView({ company, onOpenPos = null }) {
 
   const lastItemsFingerprintRef = useRef('');
 
+  const floorInFlightRef = useRef(false);
+
   // Fetch tables list
-  const fetchTables = useCallback(async () => {
+  const fetchTables = useCallback(async (reqOpts = {}) => {
+    if (floorInFlightRef.current) return;
+    floorInFlightRef.current = true;
     try {
-      const res = await api.tables.list();
+      const res = await api.tables.list(reqOpts);
       const updatedList = res?.data || [];
       setTables(updatedList);
       setError(null);
@@ -74,6 +78,7 @@ export function CashierTableView({ company, onOpenPos = null }) {
     } catch (err) {
       setError(err.message || 'Failed to load restaurant floor tables');
     } finally {
+      floorInFlightRef.current = false;
       setLoading(false);
     }
   }, []);
@@ -97,8 +102,9 @@ export function CashierTableView({ company, onOpenPos = null }) {
     }
 
     try {
+      const reqOpts = isBackground ? { noRetry: true } : {};
       const [tableRes, kotRes] = await Promise.all([
-        api.tables.get(table.id),
+        api.tables.get(table.id, reqOpts),
         api.tables.listKots(table.activeSession.id).catch(() => ({ data: [] }))
       ]);
 
@@ -161,17 +167,18 @@ export function CashierTableView({ company, onOpenPos = null }) {
     }
   }, []);
 
-  // Poll tables status every 4 seconds for live cashier updates, plus reactive sale_completed listener
+  // Poll tables status every 8 seconds when visible, plus reactive sale_completed & visibilitychange listeners
   useEffect(() => {
     fetchTables();
     const interval = setInterval(() => {
-      fetchTables();
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchTables({ noRetry: true });
       const currentTable = selectedTableRef.current;
       // Do not poll drawer details if checkout modal is currently open or no table selected
       if (currentTable && !checkoutModalOpenRef.current) {
         loadTableDetails(currentTable, true);
       }
-    }, 4000);
+    }, 8000);
 
     const handleSaleCompleted = () => {
       fetchTables();
@@ -181,10 +188,26 @@ export function CashierTableView({ company, onOpenPos = null }) {
       }
     };
 
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        fetchTables({ noRetry: true });
+        const currentTable = selectedTableRef.current;
+        if (currentTable && !checkoutModalOpenRef.current) {
+          loadTableDetails(currentTable, true);
+        }
+      }
+    };
+
     window.addEventListener('sale_completed', handleSaleCompleted);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
     return () => {
       clearInterval(interval);
       window.removeEventListener('sale_completed', handleSaleCompleted);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
   }, [fetchTables, loadTableDetails]);
 
