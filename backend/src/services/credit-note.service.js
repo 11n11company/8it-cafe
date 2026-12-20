@@ -13,6 +13,7 @@
 const crypto = require('crypto');
 const { pool } = require('../config/database');
 const { recordAuditEventTx } = require('./audit.service');
+const { publishEventTx } = require('./realtime-events.service');
 const { resolveFinancialInvoiceParent } = require('./financial-retention.service');
 const { paiseToString, stringToPaise, roundDiv } = require('../utils/tax-decimal');
 
@@ -577,6 +578,22 @@ async function issueCreditNote(companyId, userId, invoiceId, payload, idempotenc
         [companyId, userId, idempotencyKey, payloadHash, JSON.stringify(responseData)]
       );
     }
+
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'invoice.refunded',
+      aggregateId: invoiceId,
+      payload: {
+        invoiceId,
+        creditNoteId: creditNote.id,
+        creditNoteNumber: creditNote.credit_note_number
+      }
+    });
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'reports.invalidate',
+      payload: { reason: 'credit_note.issued', invoiceId }
+    });
 
     await client.query('COMMIT');
     return responseData;

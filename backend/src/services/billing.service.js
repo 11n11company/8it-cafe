@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { pool } = require('../config/database');
 const logger = require('../utils/logger');
 const { recordAuditEventTx } = require('./audit.service');
+const { publishEventTx } = require('./realtime-events.service');
 const { calculateLineTax, resolvePlaceOfSupply } = require('./gst-calculation.service');
 const { stringToPaise, paiseToString, roundDiv } = require('../utils/tax-decimal');
 const { consumeStockForInvoiceTx, recordStockMovementTx } = require('./inventory.service');
@@ -490,6 +491,20 @@ async function createInvoice(companyId, userId, payload, idempotencyKey = null) 
         }
       }
 
+      if (!checkoutResult) {
+        await publishEventTx(client, {
+          companyId,
+          eventType: 'invoice.created',
+          aggregateId: invoice.id,
+          tableSessionId: invoice.table_session_id || null,
+          payload: {
+            invoiceId: invoice.id,
+            invoiceNumber: invoice.invoice_number,
+            paymentStatus: invoice.payment_status
+          }
+        });
+      }
+
       await client.query('COMMIT');
 
       // POST-COMMIT: Durable receipt queue dispatch (Finding 9)
@@ -937,6 +952,29 @@ async function checkoutInvoiceTx(client, { companyId, userId, invoiceId, idempot
     [companyId, userId, idempotencyKey, payloadHash, JSON.stringify(responsePayload)]
   );
 
+  await publishEventTx(client, {
+    companyId,
+    eventType: 'sale.completed',
+    aggregateId: invoiceId,
+    tableSessionId: invoice.table_session_id || null,
+    payload: {
+      invoiceId,
+      invoiceNumber: invoice.invoice_number,
+      paymentStatus: 'PAID'
+    }
+  });
+  await publishEventTx(client, {
+    companyId,
+    eventType: 'payment.updated',
+    aggregateId: invoiceId,
+    payload: { invoiceId, paymentStatus: 'PAID' }
+  });
+  await publishEventTx(client, {
+    companyId,
+    eventType: 'reports.invalidate',
+    payload: { reason: 'sale.completed', invoiceId }
+  });
+
   return {
     statusCode: 200,
     body: responsePayload,
@@ -1073,6 +1111,12 @@ async function voidInvoice(companyId, userId, invoiceId, payload) {
         invoice_number: inv.invoice_number,
         reason: reason.trim()
       }
+    });
+
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'reports.invalidate',
+      payload: { reason: 'invoice.voided', invoiceId }
     });
 
     await client.query('COMMIT');
@@ -1494,6 +1538,23 @@ async function deleteInvoice(companyId, userId, invoiceId, payload = {}) {
         deleted_by_user_id: userId,
         deleted_at: new Date().toISOString()
       }
+    });
+
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'invoice.deleted',
+      aggregateId: invoiceId,
+      tableSessionId: inv.table_session_id || null,
+      payload: {
+        invoiceId,
+        invoiceNumber: inv.invoice_number,
+        classification
+      }
+    });
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'reports.invalidate',
+      payload: { reason: 'invoice.deleted', invoiceId }
     });
 
     await client.query('COMMIT');
@@ -2098,6 +2159,28 @@ async function refundInvoice(companyId, userId, invoiceId, payload, idempotencyK
       );
     }
 
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'invoice.refunded',
+      aggregateId: invoiceId,
+      payload: {
+        invoiceId,
+        voucherId: voucher.id,
+        status: 'COMPLETED'
+      }
+    });
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'payment.updated',
+      aggregateId: invoiceId,
+      payload: { invoiceId, status: 'REFUNDED' }
+    });
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'reports.invalidate',
+      payload: { reason: 'invoice.refunded', invoiceId }
+    });
+
     await client.query('COMMIT');
     return responseData;
   } catch (err) {
@@ -2584,6 +2667,29 @@ async function recordPartialPayment({ companyId, userId, invoiceId, payment, ide
          )`,
         [companyId, userId, idempotencyKey, payloadHash, JSON.stringify(responsePayload)]
       );
+    }
+
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'payment.updated',
+      aggregateId: invoiceId,
+      payload: {
+        invoiceId,
+        paymentStatus: isFullyPaid ? 'PAID' : 'PARTIAL'
+      }
+    });
+    if (isFullyPaid) {
+      await publishEventTx(client, {
+        companyId,
+        eventType: 'sale.completed',
+        aggregateId: invoiceId,
+        payload: { invoiceId, paymentStatus: 'PAID' }
+      });
+      await publishEventTx(client, {
+        companyId,
+        eventType: 'reports.invalidate',
+        payload: { reason: 'sale.completed', invoiceId }
+      });
     }
 
     await client.query('COMMIT');

@@ -17,6 +17,7 @@ const crypto = require('crypto');
 const net = require('net');
 const { pool } = require('../config/database');
 const { signAgentToken, decodeToken } = require('../utils/jwt');
+const { publishEventTx, publishEventBestEffort } = require('./realtime-events.service');
 
 class PrinterError extends Error {
   constructor(message, code = 'PRINTER_ERROR', statusCode = 400) {
@@ -778,6 +779,13 @@ async function completePrintJob({ companyId, agentId, jobId, claimToken = null, 
       [crypto.randomUUID(), jobId, agentId, job.printer_id, job.attempts_count, Math.max(0, parseInt(durationMs, 10) || 0)]
     );
 
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'print_job.completed',
+      aggregateId: jobId,
+      payload: { jobId, printerId: job.printer_id, status: 'COMPLETED' }
+    });
+
     await client.query('COMMIT');
     return {
       jobId,
@@ -852,6 +860,18 @@ async function failPrintJob({ companyId, agentId, jobId, claimToken = null, erro
       ]
     );
 
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'print_job.failed',
+      aggregateId: jobId,
+      payload: {
+        jobId,
+        printerId: job.printer_id,
+        status: nextStatus,
+        errorCode: errorCode || null
+      }
+    });
+
     await client.query('COMMIT');
     return {
       jobId,
@@ -918,6 +938,18 @@ async function reportUncertainPrintJob({ companyId, agentId, jobId, claimToken =
         Math.max(0, parseInt(durationMs, 10) || 0)
       ]
     );
+
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'print_job.failed',
+      aggregateId: jobId,
+      payload: {
+        jobId,
+        printerId: job.printer_id,
+        status: nextStatus,
+        errorCode: errorCode || null
+      }
+    });
 
     await client.query('COMMIT');
     return {
@@ -1159,6 +1191,13 @@ async function enqueueReceiptPrintJob(dbClientOrPool, { companyId, invoiceId, us
      ) VALUES ($1, $2, $3, $4, $5, 'RECEIPT', 'PENDING', 0, clock_timestamp())`,
     [printJobId, companyId, invoiceId, printer.id, JSON.stringify(receiptPayload)]
   );
+
+  await publishEventTx(db, {
+    companyId,
+    eventType: 'print_job.available',
+    aggregateId: printJobId,
+    payload: { jobId: printJobId, printerId: printer.id, jobType: 'RECEIPT' }
+  });
 
   return {
     printJobId,
@@ -1567,6 +1606,17 @@ async function updatePrinterConfig(companyId, printerId, { ipAddress, port, pape
     throw new PrinterError('Printer not found.', 'PRINTER_NOT_FOUND', 404);
   }
 
+  await publishEventBestEffort(pool, {
+    companyId,
+    eventType: 'printer.status_changed',
+    aggregateId: printerId,
+    payload: {
+      printerId,
+      isActive: res.rows[0].is_active,
+      printerRole: res.rows[0].printer_role
+    }
+  });
+
   return res.rows[0];
 }
 
@@ -1805,6 +1855,17 @@ async function retryPrintJob(companyId, jobId, userId = null, { isWaiter = false
         JSON.stringify({ previousStatus: job.status, retriedAt: new Date().toISOString() })
       ]
     );
+
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'print_job.available',
+      aggregateId: jobId,
+      payload: {
+        jobId,
+        printerId: updatedRes.rows[0]?.printer_id || null,
+        jobType: updatedRes.rows[0]?.job_type || null
+      }
+    });
 
     await client.query('COMMIT');
     return updatedRes.rows[0];

@@ -6,6 +6,7 @@
 
 const crypto = require('crypto');
 const { pool } = require('../config/database');
+const { publishEventTx } = require('./realtime-events.service');
 
 class KotError extends Error {
   constructor(message, code = 'KOT_ERROR', statusCode = 400) {
@@ -190,6 +191,19 @@ async function dispatchKotToKitchenPrinters(client, {
       printerId: targetPrinterId,
       printerName: targetPrinter.printer_name,
       itemCount: printerItems.length
+    });
+  }
+
+  for (const job of createdJobs) {
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'print_job.available',
+      aggregateId: job.printJobId,
+      payload: {
+        jobId: job.printJobId,
+        printerId: job.printerId,
+        jobType: 'KOT'
+      }
     });
   }
 
@@ -390,6 +404,17 @@ async function createKotForInvoice(companyId, cashierId, invoiceId, idempotencyK
         ]
       );
     }
+
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'kot.created',
+      aggregateId: responsePayload.kotId || invoiceId,
+      payload: {
+        kotId: responsePayload.kotId || null,
+        kotNumber: responsePayload.kotNumber || null,
+        invoiceId
+      }
+    });
 
     await client.query('COMMIT');
     return responsePayload;
@@ -911,6 +936,17 @@ async function createParcelKot(companyId, cashierId, payload = {}, idempotencyKe
       );
     }
 
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'kot.created',
+      aggregateId: responsePayload.kotId || null,
+      payload: {
+        kotId: responsePayload.kotId || null,
+        kotNumber: responsePayload.kotNumber || null,
+        orderType: 'PARCEL'
+      }
+    });
+
     await client.query('COMMIT');
     return responsePayload;
   } catch (err) {
@@ -1069,6 +1105,25 @@ async function cancelKot(companyId, userId, kotId, { reason, itemIds = null } = 
         })
       ]
     );
+
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'kot.cancelled',
+      aggregateId: kot.id,
+      payload: {
+        kotId: kot.id,
+        kotNumber: kot.kot_number,
+        status: newStatus
+      }
+    });
+    if (printJobId) {
+      await publishEventTx(client, {
+        companyId,
+        eventType: 'print_job.available',
+        aggregateId: printJobId,
+        payload: { jobId: printJobId, jobType: 'KOT' }
+      });
+    }
 
     await client.query('COMMIT');
 
