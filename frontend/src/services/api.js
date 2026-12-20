@@ -3,7 +3,20 @@
  * Manages JWT tokens, standardized envelopes, idempotency keys, and domain endpoints.
  */
 
-const API_BASE = '/api/v1';
+function resolveApiBase() {
+  const env = (typeof import.meta !== 'undefined' && import.meta.env) ? import.meta.env : {};
+  const explicitBase = (env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (explicitBase) {
+    return explicitBase.endsWith('/api/v1') ? explicitBase : `${explicitBase}/api/v1`;
+  }
+  const backendUrl = (env.VITE_BACKEND_URL || env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+  if (backendUrl) {
+    return `${backendUrl}/api/v1`;
+  }
+  return '/api/v1';
+}
+
+const API_BASE = resolveApiBase();
 const TOKEN_KEY = 'cafe_access_token';
 const LEGACY_TOKEN_KEY = 'cafe_pos_token';
 

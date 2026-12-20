@@ -1,5 +1,6 @@
 package com.eightitcafe.printagent.network
 
+import com.eightitcafe.printagent.BuildConfig
 import com.eightitcafe.printagent.data.ClaimedPrintJob
 import com.eightitcafe.printagent.data.PrinterConfig
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +35,8 @@ class ApiClient(private val baseUrlProvider: () -> String) {
 
         if (protocol == "http") {
             val host = (parsed.host ?: "").lowercase()
-            val isLocal = host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2"
+            val isLanDebug = BuildConfig.DEBUG && (host.startsWith("192.168.") || host.startsWith("10."))
+            val isLocal = host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" || isLanDebug
             if (!isLocal) {
                 throw ApiException(
                     0,
