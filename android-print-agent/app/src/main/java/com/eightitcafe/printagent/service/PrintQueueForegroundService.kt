@@ -456,16 +456,32 @@ class PrintQueueForegroundService : Service() {
 
         // Renew lease periodically if physical printing exceeds 50% of lease duration
         val renewIntervalMs = ((job.leaseDurationSeconds.coerceAtLeast(30) * 1000L) / 2L)
+        @Volatile var leaseSuperseded = false
         val leaseRenewalJob = serviceScope.launch {
             while (isActive) {
                 delay(renewIntervalMs)
-                agentSession.call { token ->
+                val renewRes = agentSession.call { token ->
                     apiClient.renewLease(
                         jobId = job.id,
                         token = token,
                         extendSeconds = 30,
                         claimToken = job.claimToken
                     )
+                }
+                when (renewRes) {
+                    is SessionResult.Ok -> {
+                        broadcastLog("↻ Renewed lease for [Job ${job.id.take(8)}] (+30s).")
+                    }
+                    is SessionResult.CredentialsRejected -> {
+                        leaseSuperseded = true
+                        haltForCredentials(renewRes.message)
+                        break
+                    }
+                    is SessionResult.Unavailable -> {
+                        leaseSuperseded = true
+                        broadcastLog("⚠️ Lease renewal failed for [Job ${job.id.take(8)}]: ${renewRes.message}. Halting subsequent batch jobs.")
+                        break
+                    }
                 }
             }
         }
@@ -477,6 +493,9 @@ class PrintQueueForegroundService : Service() {
             leaseRenewalJob.cancel()
         }
         val durationMs = System.currentTimeMillis() - startTime
+        if (leaseSuperseded && printResult !is PrintTransmissionResult.Success) {
+            broadcastLog("⚠️ Aborting batch continuation after lease renewal failure on [Job ${job.id.take(8)}].")
+        }
 
         return when (printResult) {
             is PrintTransmissionResult.Success -> {
@@ -503,7 +522,7 @@ class PrintQueueForegroundService : Service() {
                 when (ack) {
                     is SessionResult.Ok -> {
                         printJobStore.recordAcknowledged(job.id)
-                        true
+                        !leaseSuperseded
                     }
                     is SessionResult.CredentialsRejected -> {
                         haltForCredentials(ack.message)
@@ -511,7 +530,7 @@ class PrintQueueForegroundService : Service() {
                     }
                     is SessionResult.Unavailable -> {
                         broadcastLog("Could not report completion for [Job ${job.id.take(8)}]: ${ack.message}. Saved locally for recovery.")
-                        true
+                        !leaseSuperseded
                     }
                 }
             }

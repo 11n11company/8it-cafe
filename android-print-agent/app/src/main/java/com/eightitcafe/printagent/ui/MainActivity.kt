@@ -117,6 +117,8 @@ class MainActivity : AppCompatActivity() {
         binding.etKitchenPort.setText(prefs.kitchenPrinterPort.toString())
         binding.etCashierIp.setText(prefs.cashierPrinterIp)
         binding.etCashierPort.setText(prefs.cashierPrinterPort.toString())
+        binding.switchRealtimeWakeup.isChecked = prefs.enableRealtimeWakeup
+        binding.switchTcpPooling.isChecked = prefs.enableTcpPooling
 
         if (prefs.isWaiterDevice) {
             binding.cardCashierPrinter.visibility = View.GONE
@@ -153,6 +155,9 @@ class MainActivity : AppCompatActivity() {
         prefs.kitchenPrinterPort = binding.etKitchenPort.text.toString().toIntOrNull() ?: 9100
         prefs.cashierPrinterIp = binding.etCashierIp.text.toString().trim()
         prefs.cashierPrinterPort = binding.etCashierPort.text.toString().toIntOrNull() ?: 9100
+        prefs.enableRealtimeWakeup = binding.switchRealtimeWakeup.isChecked
+        prefs.enableTcpPooling = binding.switchTcpPooling.isChecked
+        (application as PrintAgentApp).tcpPrinterClient.setConnectionPoolEnabled(prefs.enableTcpPooling)
 
         Toast.makeText(this, "Settings saved successfully", Toast.LENGTH_SHORT).show()
         appendLog("Settings saved to persistent preferences.")

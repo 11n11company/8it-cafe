@@ -54,7 +54,7 @@ class TcpPrinterClient(
     private val connectTimeoutMs: Int = 3000,
     private val writeTimeoutMs: Int = 5000,
     private val statusTimeoutMs: Int = 1500,
-    private val enableConnectionPool: Boolean = true,
+    @Volatile var enableConnectionPool: Boolean = false,
     private val idleTimeoutMs: Long = 15_000L
 ) {
     private data class PooledSocket(
@@ -67,6 +67,13 @@ class TcpPrinterClient(
 
     private fun lockFor(ip: String, port: Int): Mutex =
         endpointLocks.computeIfAbsent("$ip:$port") { Mutex() }
+
+    fun setConnectionPoolEnabled(enabled: Boolean) {
+        enableConnectionPool = enabled
+        if (!enabled) {
+            closeAllConnections()
+        }
+    }
 
     fun closeAllConnections() {
         for ((key, pooled) in socketPool.entries) {
