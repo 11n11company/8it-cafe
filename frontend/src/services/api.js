@@ -572,9 +572,14 @@ export const api = {
     updateInvoice: (id, data) =>
       request(`/billing/invoices/${id}`, { method: 'PATCH', body: data }),
 
-    // Soft-Delete Invoice (Admin Only - Preserves Financial & Audit Records)
-    deleteInvoice: (id, reason) =>
-      request(`/billing/invoices/${id}/delete`, { method: 'POST', body: { reason } }),
+    // Permanently Delete Operational Invoice (Admin Only - Transactional Retention/Correction)
+    deleteInvoice: (id, reason) => {
+      const body =
+        typeof reason === 'string'
+          ? { reason }
+          : (reason || {});
+      return request(`/billing/invoices/${id}/delete`, { method: 'POST', body });
+    },
 
     // Restore Soft-Deleted Invoice (Admin Recovery Path)
     restoreInvoice: (id, reason) =>

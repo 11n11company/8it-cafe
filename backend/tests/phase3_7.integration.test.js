@@ -97,6 +97,7 @@ describe('Phase 3.7 — Billing & Invoice Management Integration Tests', () => {
       await pool.query('DELETE FROM audit_logs WHERE company_id = ANY($1::uuid[]);', [ids]);
       await pool.query('DELETE FROM users WHERE company_id = ANY($1::uuid[]);', [ids]);
       await pool.query('DELETE FROM brands WHERE company_id = ANY($1::uuid[]);', [ids]);
+      await pool.query('DELETE FROM invoice_sequences WHERE company_id = ANY($1::uuid[]);', [ids]);
       await pool.query('DELETE FROM companies WHERE id = ANY($1::uuid[]);', [ids]);
     }
   }

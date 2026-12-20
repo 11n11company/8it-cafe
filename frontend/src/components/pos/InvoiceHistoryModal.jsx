@@ -32,6 +32,9 @@ export function InvoiceHistoryModal({
   // Deletion state (Admin only)
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleteReason, setDeleteReason] = useState('');
+  const [deleteClassification, setDeleteClassification] = useState('GENUINE_COMPLETED');
+  const [confirmPermanentDelete, setConfirmPermanentDelete] = useState(false);
+  const [reverseInventoryOnDelete, setReverseInventoryOnDelete] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
 
   // Refunding state
@@ -141,18 +144,30 @@ export function InvoiceHistoryModal({
   };
 
   const handleDeleteInvoice = async () => {
+    if (actionLoading) return;
     if (!deleteReason.trim()) {
       alert('Please provide a reason for deleting this invoice.');
       return;
     }
+    if (!confirmPermanentDelete) {
+      alert('Please confirm that this permanent operational deletion is irreversible.');
+      return;
+    }
     setActionLoading(true);
     try {
-      await api.billing.deleteInvoice(selectedInvoice.id, deleteReason.trim());
+      await api.billing.deleteInvoice(selectedInvoice.id, {
+        reason: deleteReason.trim(),
+        classification: deleteClassification,
+        confirmPermanent: true,
+        reverseInventory: deleteClassification === 'ACCIDENTAL_ENTRY' ? reverseInventoryOnDelete : false
+      });
       setInvoices((prev) => prev.filter((inv) => inv.id !== selectedInvoice.id));
       setSelectedInvoice(null);
       setDeleteModalOpen(false);
       setDeleteReason('');
-      setActionFeedback({ type: 'success', message: `Invoice ${selectedInvoice.invoice_number} successfully deleted.` });
+      setConfirmPermanentDelete(false);
+      setReverseInventoryOnDelete(false);
+      setActionFeedback({ type: 'success', message: `Invoice ${selectedInvoice.invoice_number} permanently deleted.` });
       fetchInvoices();
     } catch (err) {
       alert(err.message || 'Failed to delete invoice');
@@ -763,20 +778,54 @@ export function InvoiceHistoryModal({
             title={`Delete Invoice: ${selectedInvoice.invoice_number}`}
             footer={
               <>
-                <Button variant="outline" onClick={() => setDeleteModalOpen(false)} disabled={actionLoading}>
+                <Button variant="outline" onClick={() => { setDeleteModalOpen(false); setConfirmPermanentDelete(false); }} disabled={actionLoading}>
                   Cancel
                 </Button>
                 <Button
                   variant="danger"
                   onClick={handleDeleteInvoice}
-                  disabled={actionLoading || !deleteReason.trim()}
+                  disabled={actionLoading || !deleteReason.trim() || !confirmPermanentDelete}
                 >
-                  {actionLoading ? 'Deleting...' : 'Delete Invoice'}
+                  {actionLoading ? 'Deleting...' : 'Permanently Delete Invoice'}
                 </Button>
               </>
             }
           >
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div>
+                <label className="text-xs font-bold" style={{ display: 'block', marginBottom: '6px' }}>
+                  Deletion Classification *
+                </label>
+                <select
+                  className="input"
+                  style={{ width: '100%', padding: '8px' }}
+                  value={deleteClassification}
+                  onChange={(e) => {
+                    setDeleteClassification(e.target.value);
+                    if (e.target.value !== 'ACCIDENTAL_ENTRY') setReverseInventoryOnDelete(false);
+                  }}
+                  disabled={actionLoading}
+                >
+                  <option value="GENUINE_COMPLETED">Genuine Completed Bill (Retain Financial &amp; GST Records)</option>
+                  <option value="ACCIDENTAL_ENTRY">Accidental / Erroneous Entry (Correct Entry &amp; Unprepared Stock)</option>
+                </select>
+                <p className="text-xs text-muted" style={{ marginTop: '6px' }}>
+                  {deleteClassification === 'GENUINE_COMPLETED'
+                    ? 'Removes operational invoice from active POS tables while preserving genuine payments, GST records, and consumed inventory.'
+                    : 'Removes erroneous entry and non-gateway payment records; stock is preserved unless explicit reversal is checked below.'}
+                </p>
+                {deleteClassification === 'ACCIDENTAL_ENTRY' && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.82rem', marginTop: '8px', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={reverseInventoryOnDelete}
+                      onChange={(e) => setReverseInventoryOnDelete(e.target.checked)}
+                      disabled={actionLoading}
+                    />
+                    <span>Reverse unprepared inventory stock deductions (only if ingredients were not consumed)</span>
+                  </label>
+                )}
+              </div>
               <div>
                 <label className="text-xs font-bold" style={{ display: 'block', marginBottom: '6px' }}>
                   Reason for Deletion *
@@ -790,6 +839,15 @@ export function InvoiceHistoryModal({
                   disabled={actionLoading}
                 />
               </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.85rem', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={confirmPermanentDelete}
+                  onChange={(e) => setConfirmPermanentDelete(e.target.checked)}
+                  disabled={actionLoading}
+                />
+                <span>I understand this permanently removes the operational invoice and cannot be restored.</span>
+              </label>
             </div>
           </Modal>
         )}

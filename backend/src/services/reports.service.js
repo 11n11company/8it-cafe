@@ -226,12 +226,12 @@ async function getDashboardSummary(companyId, options = {}) {
           COALESCE(SUM(ii.igst_amount), 0.00)::numeric(14,2) as igst,
           COALESCE(SUM(ii.cess_amount), 0.00)::numeric(14,2) as cess,
           COALESCE(SUM(ii.line_total), 0.00)::numeric(14,2) as net_sales
-        FROM invoice_items ii
-        JOIN invoices i ON ii.invoice_id = i.id
+        FROM v_financial_invoice_items ii
+        JOIN v_financial_invoices i ON ii.financial_record_id = i.financial_record_id
         WHERE i.company_id = $1
           AND ii.brand_id = $2
           AND i.payment_status NOT IN ('VOIDED', 'PENDING')
-          AND (i.is_deleted IS FALSE OR i.is_deleted IS NULL)
+          AND i.is_deleted IS FALSE
           AND i.created_at >= $3
           AND i.created_at < $4;
       `;
@@ -259,14 +259,14 @@ async function getDashboardSummary(companyId, options = {}) {
       // Consolidated company-wide sales from invoices
       const q = `
         SELECT
-          COUNT(id)::int as invoice_count,
+          COUNT(financial_record_id)::int as invoice_count,
           COALESCE((
             SELECT SUM(ii.quantity)::int
-            FROM invoice_items ii
-            JOIN invoices inv ON ii.invoice_id = inv.id
+            FROM v_financial_invoice_items ii
+            JOIN v_financial_invoices inv ON ii.financial_record_id = inv.financial_record_id
             WHERE inv.company_id = $1
               AND inv.payment_status NOT IN ('VOIDED', 'PENDING')
-              AND (inv.is_deleted IS FALSE OR inv.is_deleted IS NULL)
+              AND inv.is_deleted IS FALSE
               AND inv.created_at >= $2
               AND inv.created_at < $3
           ), 0)::int as items_sold,
@@ -279,10 +279,10 @@ async function getDashboardSummary(companyId, options = {}) {
           COALESCE(SUM(total_igst_amount), 0.00)::numeric(14,2) as igst,
           COALESCE(SUM(total_cess_amount), 0.00)::numeric(14,2) as cess,
           COALESCE(SUM(grand_total), 0.00)::numeric(14,2) as net_sales
-        FROM invoices
+        FROM v_financial_invoices
         WHERE company_id = $1
           AND payment_status NOT IN ('VOIDED', 'PENDING')
-          AND (is_deleted IS FALSE OR is_deleted IS NULL)
+          AND is_deleted IS FALSE
           AND created_at >= $2
           AND created_at < $3;
       `;
@@ -357,13 +357,13 @@ async function getDashboardSummary(companyId, options = {}) {
           ROUND((brand_lines.brand_line_total / NULLIF(i.grand_total, 0)) * rv.amount, 2)
         ), 0.00)::numeric(14,2) as total_refunds
       FROM refund_vouchers rv
-      JOIN invoices i ON rv.invoice_id = i.id
+      JOIN v_financial_invoices i ON COALESCE(rv.retained_record_id, rv.invoice_id) = i.financial_record_id
       JOIN (
-        SELECT invoice_id, SUM(line_total) as brand_line_total
-        FROM invoice_items
+        SELECT financial_record_id, SUM(line_total) as brand_line_total
+        FROM v_financial_invoice_items
         WHERE brand_id = $4
-        GROUP BY invoice_id
-      ) brand_lines ON i.id = brand_lines.invoice_id
+        GROUP BY financial_record_id
+      ) brand_lines ON i.financial_record_id = brand_lines.financial_record_id
       WHERE rv.company_id = $1
         AND rv.status = 'COMPLETED'
         AND rv.created_at >= $2
@@ -455,8 +455,8 @@ async function getDashboardSummary(companyId, options = {}) {
       ii.brand_name_snapshot as brand_name,
       SUM(ii.quantity)::int as total_quantity,
       SUM(ii.line_total)::numeric(14,2) as total_revenue
-    FROM invoice_items ii
-    JOIN invoices i ON ii.invoice_id = i.id
+    FROM v_financial_invoice_items ii
+    JOIN v_financial_invoices i ON ii.financial_record_id = i.financial_record_id
     WHERE i.company_id = $1
       ${brandId ? 'AND ii.brand_id = $4' : ''}
       AND i.payment_status NOT IN ('VOIDED', 'PENDING')
@@ -492,11 +492,11 @@ async function getDashboardSummary(companyId, options = {}) {
       COALESCE(SUM(ii.taxable_value), 0.00)::numeric(14,2) as taxable_amount,
       COALESCE(SUM(ii.cgst_amount + ii.sgst_amount + ii.igst_amount + ii.cess_amount), 0.00)::numeric(14,2) as total_tax,
       COALESCE(SUM(ii.line_total), 0.00)::numeric(14,2) as net_sales
-    FROM invoice_items ii
+    FROM v_financial_invoice_items ii
     JOIN products p ON ii.product_id = p.id
     JOIN categories c ON p.category_id = c.id
     LEFT JOIN brands b ON ii.brand_id = b.id
-    JOIN invoices i ON ii.invoice_id = i.id
+    JOIN v_financial_invoices i ON ii.financial_record_id = i.financial_record_id
     WHERE i.company_id = $1
       ${brandId ? 'AND ii.brand_id = $4' : ''}
       AND i.payment_status NOT IN ('VOIDED', 'PENDING')
@@ -536,8 +536,8 @@ async function getDashboardSummary(companyId, options = {}) {
       COALESCE(SUM(ii.cess_amount), 0.00)::numeric(14,2) as cess,
       COALESCE(SUM(ii.cgst_amount + ii.sgst_amount + ii.igst_amount + ii.cess_amount), 0.00)::numeric(14,2) as total_tax,
       COALESCE(SUM(ii.line_total), 0.00)::numeric(14,2) as net_sales
-    FROM invoice_items ii
-    JOIN invoices i ON ii.invoice_id = i.id
+    FROM v_financial_invoice_items ii
+    JOIN v_financial_invoices i ON ii.financial_record_id = i.financial_record_id
     WHERE i.company_id = $1
       ${brandId ? 'AND ii.brand_id = $4' : ''}
       AND i.payment_status NOT IN ('VOIDED', 'PENDING')
@@ -578,8 +578,8 @@ async function getDashboardSummary(companyId, options = {}) {
       COALESCE(SUM(ii.cgst_amount + ii.sgst_amount + ii.igst_amount + ii.cess_amount), 0.00)::numeric(14,2) as taxes,
       COALESCE(SUM(ii.line_total), 0.00)::numeric(14,2) as net_sales
     FROM brands b
-    LEFT JOIN invoice_items ii ON b.id = ii.brand_id
-    LEFT JOIN invoices i ON ii.invoice_id = i.id
+    LEFT JOIN v_financial_invoice_items ii ON b.id = ii.brand_id
+    LEFT JOIN v_financial_invoices i ON ii.financial_record_id = i.financial_record_id
       AND i.payment_status NOT IN ('VOIDED', 'PENDING')
       AND i.created_at >= $2
       AND i.created_at < $3
@@ -605,12 +605,12 @@ async function getDashboardSummary(companyId, options = {}) {
   const orderTypeQuery = `
     SELECT
       COALESCE(i.order_type, 'PARCEL') as order_type,
-      COUNT(DISTINCT i.id)::int as invoice_count,
+      COUNT(DISTINCT i.financial_record_id)::int as invoice_count,
       COALESCE(SUM(i.grand_total), 0.00)::numeric(14,2) as net_sales,
       COALESCE(SUM(i.total_taxable_amount), 0.00)::numeric(14,2) as taxable_amount,
       COALESCE(SUM(i.total_cgst_amount + i.total_sgst_amount + i.total_igst_amount + i.total_cess_amount), 0.00)::numeric(14,2) as total_tax
-    FROM invoices i
-    ${brandId ? 'JOIN invoice_items ii ON i.id = ii.invoice_id AND ii.brand_id = $4' : ''}
+    FROM v_financial_invoices i
+    ${brandId ? 'JOIN v_financial_invoice_items ii ON i.financial_record_id = ii.financial_record_id AND ii.brand_id = $4' : ''}
     WHERE i.company_id = $1
       AND i.payment_status NOT IN ('VOIDED', 'PENDING')
       AND i.created_at >= $2
@@ -702,12 +702,12 @@ async function getDashboardSummary(companyId, options = {}) {
   const hourlyTrendQuery = `
     SELECT
       EXTRACT(HOUR FROM (i.created_at AT TIME ZONE 'Asia/Kolkata'))::int as hour,
-      COUNT(DISTINCT i.id)::int as invoice_count,
+      COUNT(DISTINCT i.financial_record_id)::int as invoice_count,
       ${brandId
         ? 'COALESCE(SUM(ii.line_total), 0.00)::numeric(14,2) as sales'
         : 'COALESCE(SUM(i.grand_total), 0.00)::numeric(14,2) as sales'}
-    FROM invoices i
-    ${brandId ? 'JOIN invoice_items ii ON i.id = ii.invoice_id AND ii.brand_id = $4' : ''}
+    FROM v_financial_invoices i
+    ${brandId ? 'JOIN v_financial_invoice_items ii ON i.financial_record_id = ii.financial_record_id AND ii.brand_id = $4' : ''}
     WHERE i.company_id = $1
       AND i.payment_status NOT IN ('VOIDED', 'PENDING')
       AND i.created_at >= $2
@@ -788,7 +788,7 @@ async function getDailySalesReport(companyId, options = {}) {
     ? `
       SELECT
         TO_CHAR(i.created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') as report_date,
-        COUNT(DISTINCT i.id)::int as invoice_count,
+        COUNT(DISTINCT i.financial_record_id)::int as invoice_count,
         COALESCE(SUM(ii.gross_amount), 0.00)::numeric(14,2) as gross_sales,
         COALESCE(SUM(ii.discount_amount), 0.00)::numeric(14,2) as discounts,
         COALESCE(SUM(ii.taxable_value), 0.00)::numeric(14,2) as taxable_amount,
@@ -797,8 +797,8 @@ async function getDailySalesReport(companyId, options = {}) {
         COALESCE(SUM(ii.igst_amount), 0.00)::numeric(14,2) as igst,
         COALESCE(SUM(ii.cess_amount), 0.00)::numeric(14,2) as cess,
         COALESCE(SUM(ii.line_total), 0.00)::numeric(14,2) as net_sales
-      FROM invoice_items ii
-      JOIN invoices i ON ii.invoice_id = i.id
+      FROM v_financial_invoice_items ii
+      JOIN v_financial_invoices i ON ii.financial_record_id = i.financial_record_id
       WHERE i.company_id = $1
         AND ii.brand_id = $4
         AND i.payment_status != 'VOIDED'
@@ -810,7 +810,7 @@ async function getDailySalesReport(companyId, options = {}) {
     : `
       SELECT
         TO_CHAR(i.created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') as report_date,
-        COUNT(i.id)::int as invoice_count,
+        COUNT(i.financial_record_id)::int as invoice_count,
         COALESCE(SUM(i.subtotal_gross), 0.00)::numeric(14,2) as gross_sales,
         COALESCE(SUM(i.total_discount_amount), 0.00)::numeric(14,2) as discounts,
         COALESCE(SUM(i.total_taxable_amount), 0.00)::numeric(14,2) as taxable_amount,
@@ -820,7 +820,7 @@ async function getDailySalesReport(companyId, options = {}) {
         COALESCE(SUM(i.total_cess_amount), 0.00)::numeric(14,2) as cess,
         COALESCE(SUM(i.rounding_adjustment), 0.00)::numeric(14,2) as rounding,
         COALESCE(SUM(i.grand_total), 0.00)::numeric(14,2) as net_sales
-      FROM invoices i
+      FROM v_financial_invoices i
       WHERE i.company_id = $1
         AND i.payment_status != 'VOIDED'
         AND i.created_at >= $2
@@ -842,13 +842,13 @@ async function getDailySalesReport(companyId, options = {}) {
           ROUND((brand_lines.brand_line_total / NULLIF(i.grand_total, 0)) * rv.amount, 2)
         ), 0.00)::numeric(14,2) as refund_amount
       FROM refund_vouchers rv
-      JOIN invoices i ON rv.invoice_id = i.id
+      JOIN v_financial_invoices i ON COALESCE(rv.retained_record_id, rv.invoice_id) = i.financial_record_id
       JOIN (
-        SELECT invoice_id, SUM(line_total) as brand_line_total
-        FROM invoice_items
+        SELECT financial_record_id, SUM(line_total) as brand_line_total
+        FROM v_financial_invoice_items
         WHERE brand_id = $4
-        GROUP BY invoice_id
-      ) brand_lines ON i.id = brand_lines.invoice_id
+        GROUP BY financial_record_id
+      ) brand_lines ON i.financial_record_id = brand_lines.financial_record_id
       WHERE rv.company_id = $1
         AND rv.status = 'COMPLETED'
         AND rv.created_at >= $2
@@ -972,13 +972,13 @@ async function getWeeklySalesReport(companyId, options = {}) {
     ? `
       SELECT
         TO_CHAR(DATE_TRUNC('week', i.created_at AT TIME ZONE 'Asia/Kolkata'), 'YYYY-MM-DD') as week_start,
-        COUNT(DISTINCT i.id)::int as invoice_count,
+        COUNT(DISTINCT i.financial_record_id)::int as invoice_count,
         COALESCE(SUM(ii.gross_amount), 0.00)::numeric(14,2) as gross_sales,
         COALESCE(SUM(ii.taxable_value), 0.00)::numeric(14,2) as taxable_amount,
         COALESCE(SUM(ii.cgst_amount + ii.sgst_amount + ii.igst_amount + ii.cess_amount), 0.00)::numeric(14,2) as total_tax,
         COALESCE(SUM(ii.line_total), 0.00)::numeric(14,2) as net_sales
-      FROM invoice_items ii
-      JOIN invoices i ON ii.invoice_id = i.id
+      FROM v_financial_invoice_items ii
+      JOIN v_financial_invoices i ON ii.financial_record_id = i.financial_record_id
       WHERE i.company_id = $1
         AND ii.brand_id = $4
         AND i.payment_status != 'VOIDED'
@@ -990,12 +990,12 @@ async function getWeeklySalesReport(companyId, options = {}) {
     : `
       SELECT
         TO_CHAR(DATE_TRUNC('week', i.created_at AT TIME ZONE 'Asia/Kolkata'), 'YYYY-MM-DD') as week_start,
-        COUNT(i.id)::int as invoice_count,
+        COUNT(i.financial_record_id)::int as invoice_count,
         COALESCE(SUM(i.subtotal_gross), 0.00)::numeric(14,2) as gross_sales,
         COALESCE(SUM(i.total_taxable_amount), 0.00)::numeric(14,2) as taxable_amount,
         COALESCE(SUM(i.total_cgst_amount + i.total_sgst_amount + i.total_igst_amount + i.total_cess_amount), 0.00)::numeric(14,2) as total_tax,
         COALESCE(SUM(i.grand_total), 0.00)::numeric(14,2) as net_sales
-      FROM invoices i
+      FROM v_financial_invoices i
       WHERE i.company_id = $1
         AND i.payment_status != 'VOIDED'
         AND i.created_at >= $2
@@ -1032,14 +1032,14 @@ async function getMonthlySalesReport(companyId, options = {}) {
     ? `
       SELECT
         TO_CHAR(i.created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM') as month,
-        COUNT(DISTINCT i.id)::int as invoice_count,
+        COUNT(DISTINCT i.financial_record_id)::int as invoice_count,
         COALESCE(SUM(ii.gross_amount), 0.00)::numeric(14,2) as gross_sales,
         COALESCE(SUM(ii.discount_amount), 0.00)::numeric(14,2) as discounts,
         COALESCE(SUM(ii.taxable_value), 0.00)::numeric(14,2) as taxable_amount,
         COALESCE(SUM(ii.cgst_amount + ii.sgst_amount + ii.igst_amount + ii.cess_amount), 0.00)::numeric(14,2) as total_tax,
         COALESCE(SUM(ii.line_total), 0.00)::numeric(14,2) as net_sales
-      FROM invoice_items ii
-      JOIN invoices i ON ii.invoice_id = i.id
+      FROM v_financial_invoice_items ii
+      JOIN v_financial_invoices i ON ii.financial_record_id = i.financial_record_id
       WHERE i.company_id = $1
         AND ii.brand_id = $4
         AND i.payment_status != 'VOIDED'
@@ -1051,13 +1051,13 @@ async function getMonthlySalesReport(companyId, options = {}) {
     : `
       SELECT
         TO_CHAR(i.created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM') as month,
-        COUNT(i.id)::int as invoice_count,
+        COUNT(i.financial_record_id)::int as invoice_count,
         COALESCE(SUM(i.subtotal_gross), 0.00)::numeric(14,2) as gross_sales,
         COALESCE(SUM(i.total_discount_amount), 0.00)::numeric(14,2) as discounts,
         COALESCE(SUM(i.total_taxable_amount), 0.00)::numeric(14,2) as taxable_amount,
         COALESCE(SUM(i.total_cgst_amount + i.total_sgst_amount + i.total_igst_amount + i.total_cess_amount), 0.00)::numeric(14,2) as total_tax,
         COALESCE(SUM(i.grand_total), 0.00)::numeric(14,2) as net_sales
-      FROM invoices i
+      FROM v_financial_invoices i
       WHERE i.company_id = $1
         AND i.payment_status != 'VOIDED'
         AND i.created_at >= $2
@@ -1122,12 +1122,12 @@ async function getHourlySalesReport(companyId, options = {}) {
   const query = `
     SELECT
       EXTRACT(HOUR FROM (i.created_at AT TIME ZONE 'Asia/Kolkata'))::int as hour,
-      COUNT(DISTINCT i.id)::int as invoice_count,
+      COUNT(DISTINCT i.financial_record_id)::int as invoice_count,
       ${brandId
         ? 'COALESCE(SUM(ii.line_total), 0.00)::numeric(14,2) as net_sales'
         : 'COALESCE(SUM(i.grand_total), 0.00)::numeric(14,2) as net_sales'}
-    FROM invoices i
-    ${brandId ? 'JOIN invoice_items ii ON i.id = ii.invoice_id AND ii.brand_id = $4' : ''}
+    FROM v_financial_invoices i
+    ${brandId ? 'JOIN v_financial_invoice_items ii ON i.financial_record_id = ii.financial_record_id AND ii.brand_id = $4' : ''}
     WHERE i.company_id = $1
       AND i.payment_status NOT IN ('VOIDED', 'PENDING')
       AND i.created_at >= $2
@@ -1189,8 +1189,8 @@ async function getBrandWiseSalesReport(companyId, options = {}) {
       COALESCE(SUM(ii.cess_amount), 0.00)::numeric(14,2) as cess,
       COALESCE(SUM(ii.line_total), 0.00)::numeric(14,2) as net_sales
     FROM brands b
-    LEFT JOIN invoice_items ii ON b.id = ii.brand_id
-    LEFT JOIN invoices i ON ii.invoice_id = i.id
+    LEFT JOIN v_financial_invoice_items ii ON b.id = ii.brand_id
+    LEFT JOIN v_financial_invoices i ON ii.financial_record_id = i.financial_record_id
       AND i.payment_status NOT IN ('VOIDED', 'PENDING')
       AND i.created_at >= $2
       AND i.created_at < $3
@@ -1199,7 +1199,7 @@ async function getBrandWiseSalesReport(companyId, options = {}) {
     ORDER BY net_sales DESC;
   `;
 
-  const res = await dbPool.query(query, [companyId, range.start, range.end]);
+  const res = await pool.query(query, [companyId, range.start, range.end]);
 
   let totalCompanyNet = 0;
   for (const r of res.rows) {
@@ -1250,8 +1250,8 @@ async function getProductWiseSalesReport(companyId, options = {}) {
 
   const countQuery = `
     SELECT COUNT(DISTINCT ii.product_id)::int as total_count
-    FROM invoice_items ii
-    JOIN invoices i ON ii.invoice_id = i.id
+    FROM v_financial_invoice_items ii
+    JOIN v_financial_invoices i ON ii.financial_record_id = i.financial_record_id
     WHERE i.company_id = $1
       ${brandId ? 'AND ii.brand_id = $4' : ''}
       AND i.payment_status NOT IN ('VOIDED', 'PENDING')
@@ -1276,8 +1276,8 @@ async function getProductWiseSalesReport(companyId, options = {}) {
       SUM(ii.taxable_value)::numeric(14,2) as taxable_amount,
       SUM(ii.cgst_amount + ii.sgst_amount + ii.igst_amount + ii.cess_amount)::numeric(14,2) as total_tax,
       SUM(ii.line_total)::numeric(14,2) as total_sales
-    FROM invoice_items ii
-    JOIN invoices i ON ii.invoice_id = i.id
+    FROM v_financial_invoice_items ii
+    JOIN v_financial_invoices i ON ii.financial_record_id = i.financial_record_id
     WHERE i.company_id = $1
       ${brandId ? 'AND ii.brand_id = $4' : ''}
       AND i.payment_status NOT IN ('VOIDED', 'PENDING')
@@ -1339,8 +1339,8 @@ async function getCategoryWiseSalesReport(companyId, options = {}) {
       SUM(ii.taxable_value)::numeric(14,2) as taxable_amount,
       SUM(ii.cgst_amount + ii.sgst_amount + ii.igst_amount + ii.cess_amount)::numeric(14,2) as total_tax,
       SUM(ii.line_total)::numeric(14,2) as total_sales
-    FROM invoice_items ii
-    JOIN invoices i ON ii.invoice_id = i.id
+    FROM v_financial_invoice_items ii
+    JOIN v_financial_invoices i ON ii.financial_record_id = i.financial_record_id
     LEFT JOIN products p ON ii.product_id = p.id
     LEFT JOIN categories c ON p.category_id = c.id
     WHERE i.company_id = $1
@@ -1392,15 +1392,15 @@ async function getCashierWiseSalesReport(companyId, options = {}, dbPool = pool)
         i.cashier_id,
         COALESCE(u.full_name, i.cashier_name_snapshot) AS cashier_name,
         COALESCE(u.username, '') AS username,
-        COUNT(i.id)::int AS invoice_count,
+        COUNT(i.financial_record_id)::int AS invoice_count,
         COALESCE(SUM(i.subtotal_gross), 0.00)::numeric(14,2) AS subtotal_gross,
         COALESCE(SUM(i.total_discount_amount), 0.00)::numeric(14,2) AS discounts,
         COALESCE(SUM(i.total_taxable_amount), 0.00)::numeric(14,2) AS taxable_amount,
         COALESCE(SUM(i.grand_total), 0.00)::numeric(14,2) AS gross_invoice_total
-      FROM invoices i
+      FROM v_financial_invoices i
       LEFT JOIN users u ON u.id = i.cashier_id
       WHERE i.company_id = $1
-        AND COALESCE(i.is_deleted, FALSE) = FALSE
+        AND i.is_deleted IS FALSE
         AND i.payment_status NOT IN ('VOIDED', 'PENDING')
         AND i.created_at >= $2
         AND i.created_at < $3
@@ -1415,10 +1415,10 @@ async function getCashierWiseSalesReport(companyId, options = {}, dbPool = pool)
         COALESCE(SUM(CASE WHEN p.payment_method NOT IN ('CASH', 'UPI', 'CARD') THEN p.amount ELSE 0 END), 0.00)::numeric(14,2) AS other_collected,
         COALESCE(SUM(p.amount), 0.00)::numeric(14,2) AS total_collected
       FROM payments p
-      JOIN invoices i ON i.id = p.invoice_id
+      JOIN v_financial_invoices i ON COALESCE(p.retained_record_id, p.invoice_id) = i.financial_record_id
       WHERE p.company_id = $1
         AND p.status = 'SUCCESS'
-        AND COALESCE(i.is_deleted, FALSE) = FALSE
+        AND i.is_deleted IS FALSE
         AND i.payment_status NOT IN ('VOIDED', 'PENDING')
         AND i.created_at >= $2
         AND i.created_at < $3
@@ -1430,10 +1430,10 @@ async function getCashierWiseSalesReport(companyId, options = {}, dbPool = pool)
         COALESCE(SUM(rv.amount), 0.00)::numeric(14,2) AS refund_amount,
         COUNT(rv.id)::int AS refund_count
       FROM refund_vouchers rv
-      JOIN invoices i ON i.id = rv.invoice_id
+      JOIN v_financial_invoices i ON COALESCE(rv.retained_record_id, rv.invoice_id) = i.financial_record_id
       WHERE rv.company_id = $1
         AND rv.status = 'COMPLETED'
-        AND COALESCE(i.is_deleted, FALSE) = FALSE
+        AND i.is_deleted IS FALSE
         AND rv.created_at >= $2
         AND rv.created_at < $3
       GROUP BY i.cashier_id
@@ -1441,11 +1441,11 @@ async function getCashierWiseSalesReport(companyId, options = {}, dbPool = pool)
     void_agg AS (
       SELECT
         i.cashier_id,
-        COUNT(i.id)::int AS cancelled_count,
+        COUNT(i.financial_record_id)::int AS cancelled_count,
         COALESCE(SUM(i.grand_total), 0.00)::numeric(14,2) AS cancelled_amount
-      FROM invoices i
+      FROM v_financial_invoices i
       WHERE i.company_id = $1
-        AND COALESCE(i.is_deleted, FALSE) = FALSE
+        AND i.is_deleted IS FALSE
         AND i.payment_status = 'VOIDED'
         AND i.created_at >= $2
         AND i.created_at < $3
@@ -1459,11 +1459,11 @@ async function getCashierWiseSalesReport(companyId, options = {}, dbPool = pool)
         COALESCE(u.full_name, i.cashier_name_snapshot) AS cashier_name,
         COALESCE(u.username, '') AS username
       FROM refund_vouchers rv
-      JOIN invoices i ON i.id = rv.invoice_id
+      JOIN v_financial_invoices i ON COALESCE(rv.retained_record_id, rv.invoice_id) = i.financial_record_id
       LEFT JOIN users u ON u.id = i.cashier_id
       WHERE rv.company_id = $1
         AND rv.status = 'COMPLETED'
-        AND COALESCE(i.is_deleted, FALSE) = FALSE
+        AND i.is_deleted IS FALSE
         AND rv.created_at >= $2
         AND rv.created_at < $3
     )
@@ -1494,7 +1494,7 @@ async function getCashierWiseSalesReport(companyId, options = {}, dbPool = pool)
     ORDER BY net_sales DESC;
   `;
 
-  const res = await dbPool.query(query, [companyId, range.start, range.end]);
+  const res = await pool.query(query, [companyId, range.start, range.end]);
 
   let cashiers = res.rows.map((r) => {
     const grossRevenue = Number(r.gross_invoice_total);
@@ -1606,7 +1606,8 @@ async function getCashierDetailReport(companyId, cashierId, options = {}, dbPool
   const invRes = await dbPool.query(
     `WITH filtered_inv AS (
        SELECT
-         i.id,
+         i.financial_record_id,
+         i.invoice_id AS id,
          i.invoice_number,
          i.created_at,
          i.order_type,
@@ -1617,10 +1618,10 @@ async function getCashierDetailReport(companyId, cashierId, options = {}, dbPool
          i.subtotal_gross,
          i.total_discount_amount,
          i.cashier_name_snapshot
-       FROM invoices i
+       FROM v_financial_invoices i
        WHERE i.company_id = $1
          AND i.cashier_id = $2
-         AND COALESCE(i.is_deleted, FALSE) = FALSE
+         AND i.is_deleted IS FALSE
          AND i.created_at >= $3
          AND i.created_at < $4
      ),
@@ -1632,28 +1633,28 @@ async function getCashierDetailReport(companyId, cashierId, options = {}, dbPool
      ),
      pay_agg AS (
        SELECT
-         p.invoice_id,
+         COALESCE(p.retained_record_id, p.invoice_id) AS financial_record_id,
          string_agg(DISTINCT p.payment_method, ', ') AS payment_modes
        FROM payments p
-       WHERE p.invoice_id IN (SELECT id FROM inv_page)
+       WHERE COALESCE(p.retained_record_id, p.invoice_id) IN (SELECT financial_record_id FROM inv_page)
          AND p.status = 'SUCCESS'
-       GROUP BY p.invoice_id
+       GROUP BY COALESCE(p.retained_record_id, p.invoice_id)
      ),
      ref_agg AS (
        SELECT
-         rv.invoice_id,
+         COALESCE(rv.retained_record_id, rv.invoice_id) AS financial_record_id,
          COALESCE(SUM(rv.amount), 0.00)::numeric(14,2) AS refund_amount,
          COALESCE(json_agg(json_build_object(
            'id', rv.id,
-           'refundNumber', rv.refund_number,
+           'refundNumber', rv.id::text,
            'amount', rv.amount,
            'reason', rv.reason,
            'createdAt', rv.created_at
          ) ORDER BY rv.created_at DESC), '[]'::json) AS refund_details
        FROM refund_vouchers rv
-       WHERE rv.invoice_id IN (SELECT id FROM inv_page)
+       WHERE COALESCE(rv.retained_record_id, rv.invoice_id) IN (SELECT financial_record_id FROM inv_page)
          AND rv.status = 'COMPLETED'
-       GROUP BY rv.invoice_id
+       GROUP BY COALESCE(rv.retained_record_id, rv.invoice_id)
      ),
      period_totals AS (
        SELECT
@@ -1670,8 +1671,8 @@ async function getCashierDetailReport(companyId, cashierId, options = {}, dbPool
        pt.period_gross_sales
      FROM inv_page ip
      CROSS JOIN period_totals pt
-     LEFT JOIN pay_agg pa ON pa.invoice_id = ip.id
-     LEFT JOIN ref_agg ra ON ra.invoice_id = ip.id
+     LEFT JOIN pay_agg pa ON pa.financial_record_id = ip.financial_record_id
+     LEFT JOIN ref_agg ra ON ra.financial_record_id = ip.financial_record_id
      ORDER BY ip.created_at DESC, ip.id DESC`,
     [companyId, cashierId, range.start, range.end, safeLimit, safeOffset]
   );
@@ -1748,8 +1749,8 @@ async function getTaxSummaryReport(companyId, options = {}) {
       SUM(ii.igst_amount)::numeric(14,2) as igst,
       SUM(ii.cess_amount)::numeric(14,2) as cess,
       SUM(ii.cgst_amount + ii.sgst_amount + ii.igst_amount + ii.cess_amount)::numeric(14,2) as total_tax
-    FROM invoice_items ii
-    JOIN invoices i ON ii.invoice_id = i.id
+    FROM v_financial_invoice_items ii
+    JOIN v_financial_invoices i ON ii.financial_record_id = i.financial_record_id
     WHERE i.company_id = $1
       ${brandId ? 'AND ii.brand_id = $4' : ''}
       AND i.payment_status NOT IN ('VOIDED', 'PENDING')
@@ -1788,14 +1789,14 @@ async function getTaxSummaryReport(companyId, options = {}) {
       i.place_of_supply_state as state_code,
       COALESCE(sc.state_name, 'Unknown') as state_name,
       i.is_interstate,
-      COUNT(i.id)::int as invoice_count,
+      COUNT(i.financial_record_id)::int as invoice_count,
       SUM(i.total_taxable_amount)::numeric(14,2) as taxable_amount,
       SUM(i.total_cgst_amount)::numeric(14,2) as cgst,
       SUM(i.total_sgst_amount)::numeric(14,2) as sgst,
       SUM(i.total_igst_amount)::numeric(14,2) as igst,
       SUM(i.total_cess_amount)::numeric(14,2) as cess,
       SUM(i.grand_total)::numeric(14,2) as grand_total
-    FROM invoices i
+    FROM v_financial_invoices i
     LEFT JOIN statutory_gst_state_codes sc ON i.place_of_supply_state = sc.state_code
     WHERE i.company_id = $1
       AND i.payment_status NOT IN ('VOIDED', 'PENDING')
@@ -2086,35 +2087,35 @@ async function getPaymentMethodReport(companyId, options = {}) {
         COALESCE(SUM(
           ROUND(p.amount * (
             SELECT COALESCE(SUM(ii.line_total), 0) / NULLIF(inv.grand_total, 0)
-            FROM invoice_items ii
-            WHERE ii.invoice_id = p.invoice_id AND ii.brand_id = $4
+            FROM v_financial_invoice_items ii
+            WHERE ii.financial_record_id = inv.financial_record_id AND ii.brand_id = $4
           ), 2)
         ), 0.00)::numeric(14,2) as total_collected,
         COALESCE(SUM(
           ROUND(p.tendered_amount * (
             SELECT COALESCE(SUM(ii.line_total), 0) / NULLIF(inv.grand_total, 0)
-            FROM invoice_items ii
-            WHERE ii.invoice_id = p.invoice_id AND ii.brand_id = $4
+            FROM v_financial_invoice_items ii
+            WHERE ii.financial_record_id = inv.financial_record_id AND ii.brand_id = $4
           ), 2)
         ), 0.00)::numeric(14,2) as total_tendered,
         COALESCE(SUM(
           ROUND(p.change_returned * (
             SELECT COALESCE(SUM(ii.line_total), 0) / NULLIF(inv.grand_total, 0)
-            FROM invoice_items ii
-            WHERE ii.invoice_id = p.invoice_id AND ii.brand_id = $4
+            FROM v_financial_invoice_items ii
+            WHERE ii.financial_record_id = inv.financial_record_id AND ii.brand_id = $4
           ), 2)
         ), 0.00)::numeric(14,2) as total_change_returned
       FROM payments p
-      JOIN invoices inv ON p.invoice_id = inv.id
+      JOIN v_financial_invoices inv ON COALESCE(p.retained_record_id, p.invoice_id) = inv.financial_record_id
       WHERE p.company_id = $1
         AND inv.company_id = $1
         AND p.status = 'SUCCESS'
         AND inv.payment_status != 'VOIDED'
-        AND COALESCE(inv.is_deleted, FALSE) = FALSE
+        AND inv.is_deleted IS FALSE
         AND p.created_at >= $2
         AND p.created_at < $3
         AND EXISTS (
-          SELECT 1 FROM invoice_items ii WHERE ii.invoice_id = p.invoice_id AND ii.brand_id = $4
+          SELECT 1 FROM v_financial_invoice_items ii WHERE ii.financial_record_id = inv.financial_record_id AND ii.brand_id = $4
         )
       GROUP BY p.payment_method
       ORDER BY total_collected DESC;
@@ -2129,12 +2130,12 @@ async function getPaymentMethodReport(companyId, options = {}) {
         COALESCE(SUM(p.tendered_amount), 0.00)::numeric(14,2) as total_tendered,
         COALESCE(SUM(p.change_returned), 0.00)::numeric(14,2) as total_change_returned
       FROM payments p
-      JOIN invoices inv ON p.invoice_id = inv.id
+      JOIN v_financial_invoices inv ON COALESCE(p.retained_record_id, p.invoice_id) = inv.financial_record_id
       WHERE p.company_id = $1
         AND inv.company_id = $1
         AND p.status = 'SUCCESS'
         AND inv.payment_status != 'VOIDED'
-        AND COALESCE(inv.is_deleted, FALSE) = FALSE
+        AND inv.is_deleted IS FALSE
         AND p.created_at >= $2
         AND p.created_at < $3
       GROUP BY p.payment_method
@@ -2173,11 +2174,11 @@ async function getPaymentMethodReport(companyId, options = {}) {
       b.code as brand_code,
       COALESCE(SUM(ii.line_total), 0.00)::numeric(14,2) as total_sales
     FROM brands b
-    LEFT JOIN invoice_items ii ON ii.brand_id = b.id
-    LEFT JOIN invoices inv ON ii.invoice_id = inv.id
+    LEFT JOIN v_financial_invoice_items ii ON ii.brand_id = b.id
+    LEFT JOIN v_financial_invoices inv ON ii.financial_record_id = inv.financial_record_id
       AND inv.company_id = $1
       AND inv.payment_status = 'PAID'
-      AND COALESCE(inv.is_deleted, FALSE) = FALSE
+      AND inv.is_deleted IS FALSE
       AND inv.created_at >= $2
       AND inv.created_at < $3
     WHERE b.company_id = $1
@@ -2306,13 +2307,13 @@ async function getRefundReport(companyId, options = {}) {
           ROUND((brand_lines.brand_line_total / NULLIF(i.grand_total, 0)) * rv.amount, 2)
         ), 0.00)::numeric(14,2) as total_refund_amount
       FROM refund_vouchers rv
-      JOIN invoices i ON rv.invoice_id = i.id
+      JOIN v_financial_invoices i ON COALESCE(rv.retained_record_id, rv.invoice_id) = i.financial_record_id
       JOIN (
-        SELECT invoice_id, SUM(line_total) as brand_line_total
-        FROM invoice_items
+        SELECT financial_record_id, SUM(line_total) as brand_line_total
+        FROM v_financial_invoice_items
         WHERE brand_id = $4
-        GROUP BY invoice_id
-      ) brand_lines ON i.id = brand_lines.invoice_id
+        GROUP BY financial_record_id
+      ) brand_lines ON i.financial_record_id = brand_lines.financial_record_id
       WHERE rv.company_id = $1
         AND rv.status = 'COMPLETED'
         AND rv.created_at >= $2
@@ -2343,7 +2344,7 @@ async function getRefundReport(companyId, options = {}) {
     const listQuery = `
       SELECT
         rv.id,
-        rv.invoice_id,
+        COALESCE(rv.invoice_id, i.invoice_id) AS invoice_id,
         i.invoice_number,
         ROUND((brand_lines.brand_line_total / NULLIF(i.grand_total, 0)) * rv.amount, 2)::numeric(14,2) as brand_refund_amount,
         rv.amount as full_voucher_amount,
@@ -2351,13 +2352,13 @@ async function getRefundReport(companyId, options = {}) {
         rv.created_at,
         u.full_name as processed_by
       FROM refund_vouchers rv
-      JOIN invoices i ON rv.invoice_id = i.id
+      JOIN v_financial_invoices i ON COALESCE(rv.retained_record_id, rv.invoice_id) = i.financial_record_id
       JOIN (
-        SELECT invoice_id, SUM(line_total) as brand_line_total
-        FROM invoice_items
+        SELECT financial_record_id, SUM(line_total) as brand_line_total
+        FROM v_financial_invoice_items
         WHERE brand_id = $4
-        GROUP BY invoice_id
-      ) brand_lines ON i.id = brand_lines.invoice_id
+        GROUP BY financial_record_id
+      ) brand_lines ON i.financial_record_id = brand_lines.financial_record_id
       LEFT JOIN users u ON rv.created_by = u.id
       WHERE rv.company_id = $1
         AND rv.status = 'COMPLETED'
@@ -2381,14 +2382,14 @@ async function getRefundReport(companyId, options = {}) {
     const listQuery = `
       SELECT
         rv.id,
-        rv.invoice_id,
+        COALESCE(rv.invoice_id, i.invoice_id) AS invoice_id,
         i.invoice_number,
         rv.amount,
         rv.reason,
         rv.created_at,
         u.full_name as processed_by
       FROM refund_vouchers rv
-      JOIN invoices i ON rv.invoice_id = i.id
+      JOIN v_financial_invoices i ON COALESCE(rv.retained_record_id, rv.invoice_id) = i.financial_record_id
       LEFT JOIN users u ON rv.created_by = u.id
       WHERE rv.company_id = $1
         AND rv.status = 'COMPLETED'
@@ -2534,7 +2535,7 @@ async function getWastageReport(companyId, options = {}) {
     GROUP BY ii.id, ii.sku, ii.name, sa.reason, uom.code
     ORDER BY total_loss DESC;
   `;
-  const res = await dbPool.query(query, [companyId, range.start, range.end]);
+  const res = await pool.query(query, [companyId, range.start, range.end]);
 
   let totalLoss = 0;
   let totalWastedQty = 0;

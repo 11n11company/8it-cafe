@@ -122,12 +122,16 @@ async function processGatewayWebhook(payload) {
     // 2. Authoritative lookup: Ignore tenant IDs from webhook payload.
     // Match against stored payment records using gateway reference or ID.
     const payRes = await client.query(
-      `SELECT p.id, p.company_id, p.invoice_id, p.amount, p.status,
-              i.payment_status AS invoice_status, i.grand_total, i.invoice_number
+      `SELECT p.id, p.company_id, p.invoice_id, p.retained_record_id, p.amount, p.status,
+              COALESCE(p.invoice_id, r.original_invoice_id) AS effective_invoice_id,
+              COALESCE(i.payment_status, r.payment_status) AS invoice_status,
+              COALESCE(i.grand_total, r.grand_total) AS grand_total,
+              COALESCE(i.invoice_number, r.invoice_number) AS invoice_number
        FROM payments p
-       JOIN invoices i ON i.id = p.invoice_id
+       LEFT JOIN invoices i ON i.id = p.invoice_id
+       LEFT JOIN retained_financial_records r ON r.id = p.retained_record_id
        WHERE (p.gateway_transaction_ref = $1 OR p.id::text = $1)
-       FOR UPDATE OF p, i`,
+       FOR UPDATE OF p`,
       [gatewayRefId || gatewayPaymentId || '']
     );
 
@@ -168,16 +172,21 @@ async function processGatewayWebhook(payload) {
       await client.query(
         `INSERT INTO gateway_orphan_captures (
            company_id, payment_id, invoice_id, gateway_payment_id,
-           gateway_reference_id, amount, currency, status, reason
+           gateway_reference_id, amount, currency, status, reason, reconciliation_metadata
          ) VALUES (
-           $1, $2, $3, $4, $5, $6, $7, 'PENDING_REFUND', 'LATE_CAPTURE_INVOICE_ALREADY_PAID'
+           $1, $2, $3, $4, $5, $6, $7, 'PENDING_REFUND', 'LATE_CAPTURE_INVOICE_ALREADY_PAID', $8::jsonb
          )`,
         [
           payment.company_id, payment.id, payment.invoice_id,
           gatewayPaymentId ? String(gatewayPaymentId) : null,
           gatewayRefId ? String(gatewayRefId) : null,
           amount || payment.amount,
-          currency || 'INR'
+          currency || 'INR',
+          JSON.stringify({
+            original_invoice_id: payment.effective_invoice_id,
+            retained_record_id: payment.retained_record_id || null,
+            invoice_number: payment.invoice_number || null
+          })
         ]
       );
 

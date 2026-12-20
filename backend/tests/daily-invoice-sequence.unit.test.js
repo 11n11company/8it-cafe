@@ -8,7 +8,7 @@ const { generateInvoiceNumber } = require('../src/services/billing.service');
 
 const COMPANY_ID = '11111111-1111-4111-8111-111111111111';
 
-function makeMockClient(existingInvoices = []) {
+function makeMockClient(existingInvoices = [], sequenceStore = new Map()) {
   return {
     query: async (sql, params = []) => {
       const s = String(sql);
@@ -19,23 +19,34 @@ function makeMockClient(existingInvoices = []) {
           .sort((a, b) => b.localeCompare(a));
         return { rows: matching.length > 0 ? [{ invoice_number: matching[0] }] : [] };
       }
+      if (s.includes('INSERT INTO invoice_sequences')) {
+        const key = `${params[1]}:${params[2]}:INV`;
+        const prev = sequenceStore.get(key) || 0;
+        const next = Math.max(prev + 1, Number(params[3] || 1));
+        sequenceStore.set(key, next);
+        return { rows: [{ current_number: next }] };
+      }
       return { rows: [] };
     }
   };
 }
 
 describe('Daily Invoice Numbering (12:00 AM IST Reset)', () => {
-  it('increments sequentially within the same IST day', async () => {
+  it('increments sequentially within the same IST day and never reuses hard-deleted numbers', async () => {
     const dayTime = new Date('2026-12-15T12:22:00.000Z'); // 17:52 IST on 15 Dec 2026
-    const inv1 = await generateInvoiceNumber(makeMockClient([]), COMPANY_ID, dayTime);
-    assert.strictEqual(inv1, 'INV-20261215-00001');
+    const seqStore = new Map();
+    const existing = [];
 
-    const inv36 = await generateInvoiceNumber(
-      makeMockClient(['INV-20261215-00035']),
-      COMPANY_ID,
-      dayTime
-    );
-    assert.strictEqual(inv36, 'INV-20261215-00036');
+    const inv1 = await generateInvoiceNumber(makeMockClient(existing, seqStore), COMPANY_ID, dayTime);
+    assert.strictEqual(inv1, 'INV-20261215-00001');
+    existing.push(inv1);
+
+    const inv2 = await generateInvoiceNumber(makeMockClient(existing, seqStore), COMPANY_ID, dayTime);
+    assert.strictEqual(inv2, 'INV-20261215-00002');
+
+    // Simulate hard-deleting inv2 (not in invoices table), next number MUST be 00003, never 00002
+    const inv3 = await generateInvoiceNumber(makeMockClient(existing, seqStore), COMPANY_ID, dayTime);
+    assert.strictEqual(inv3, 'INV-20261215-00003');
   });
 
   it('resets back to 00001 at exactly 12:00 AM IST (18:30 UTC)', async () => {

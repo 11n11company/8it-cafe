@@ -740,7 +740,9 @@ describe('Dashboard & Business Reports Integration Tests', () => {
       const charlie = res.body.data.find(c => c.cashierName === 'Cashier Charlie');
       assert.ok(charlie);
       assert.strictEqual(charlie.invoiceCount, 3);
-      assert.strictEqual(Number(charlie.netSales), 1194.00);
+      assert.strictEqual(Number(charlie.grossSales), 1194.00);
+      assert.strictEqual(Number(charlie.refundAmount), 210.00);
+      assert.strictEqual(Number(charlie.netSales), 984.00);
     });
 
     it('6.4 Hourly report returns 24 hour slots with invoice count and revenue', async () => {

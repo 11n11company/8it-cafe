@@ -10,8 +10,13 @@ const logger = require('../utils/logger');
 const { recordAuditEventTx } = require('./audit.service');
 const { calculateLineTax, resolvePlaceOfSupply } = require('./gst-calculation.service');
 const { stringToPaise, paiseToString, roundDiv } = require('../utils/tax-decimal');
-const { consumeStockForInvoiceTx } = require('./inventory.service');
+const { consumeStockForInvoiceTx, recordStockMovementTx } = require('./inventory.service');
 const kotService = require('./kot.service');
+const {
+  archiveGenuineInvoiceTx,
+  resolveFinancialInvoiceParent,
+  getRetainedInvoiceByOriginalId
+} = require('./financial-retention.service');
 
 const ALLOWED_PAYMENT_METHODS = new Set(['CASH', 'UPI', 'CARD', 'OTHER']);
 
@@ -42,9 +47,10 @@ function getFinancialYear(date = new Date()) {
 }
 
 /**
- * Atomically generates sequence-safe daily invoice numbering per company,
+ * Atomically generates sequence-safe daily invoice numbering per company
+ * backed by persistent invoice_sequences (prevents reuse after hard deletion),
  * resetting at 12:00 AM (midnight) in the store timezone (default Asia/Kolkata).
- * Format: INV-YYYYMMDD-XXXXX (e.g. INV-20261215-00001).
+ * Format: INV-YYYYMMDD-XXXXX (e.g. INV-20261220-00001).
  */
 async function generateInvoiceNumber(client, companyId, date = new Date()) {
   const timeZone = process.env.STORE_TIMEZONE || 'Asia/Kolkata';
@@ -65,23 +71,41 @@ async function generateInvoiceNumber(client, companyId, date = new Date()) {
     `SELECT invoice_number
      FROM invoices
      WHERE company_id = $1 AND invoice_number LIKE $2
-     ORDER BY invoice_number DESC
+     ORDER BY LENGTH(invoice_number) DESC, invoice_number DESC
      LIMIT 1
      FOR UPDATE`,
     [companyId, `${periodPrefix}%`]
   );
 
-  let seq = 1;
+  let existingMax = 0;
   if (res.rows.length > 0) {
     const lastNum = res.rows[0].invoice_number;
     const parts = lastNum.split('-');
     const lastSeq = parseInt(parts[parts.length - 1], 10);
     if (!Number.isNaN(lastSeq)) {
-      seq = lastSeq + 1;
+      existingMax = lastSeq;
     }
   }
 
-  return `${periodPrefix}${String(seq).padStart(5, '0')}`;
+  const candidateNext = existingMax + 1;
+
+  // Persist monotonic counter in invoice_sequences so hard-deleted numbers are never reused
+  const seqRes = await client.query(
+    `INSERT INTO invoice_sequences (id, company_id, financial_year, prefix, current_number)
+     VALUES ($1, $2, $3, 'INV', $4)
+     ON CONFLICT (company_id, financial_year, prefix)
+     DO UPDATE SET
+       current_number = GREATEST(invoice_sequences.current_number + 1, EXCLUDED.current_number),
+       updated_at = clock_timestamp()
+     RETURNING current_number`,
+    [crypto.randomUUID(), companyId, yyyymmdd, candidateNext]
+  );
+
+  const nextSeq = seqRes.rows[0]?.current_number
+    ? Number(seqRes.rows[0].current_number)
+    : candidateNext;
+
+  return `${periodPrefix}${String(nextSeq).padStart(5, '0')}`;
 }
 
 /**
@@ -1000,6 +1024,20 @@ async function voidInvoice(companyId, userId, invoiceId, payload) {
     );
 
     if (invRes.rows.length === 0) {
+      const permCheck = await client.query(
+        `SELECT id FROM retained_financial_records WHERE original_invoice_id = $1 AND company_id = $2
+         UNION ALL
+         SELECT id FROM audit_logs WHERE entity_id = $1::text AND company_id = $2 AND action = 'INVOICE_PERMANENTLY_DELETED'
+         LIMIT 1`,
+        [invoiceId, companyId]
+      );
+      if (permCheck.rows.length > 0) {
+        throw new BillingError(
+          'Permanently deleted invoices cannot be restored.',
+          'PERMANENTLY_DELETED_CANNOT_RESTORE',
+          400
+        );
+      }
       throw new BillingError('Invoice not found.', 'INVOICE_NOT_FOUND', 404);
     }
 
@@ -1058,19 +1096,57 @@ async function voidInvoice(companyId, userId, invoiceId, payload) {
  * Strictly preserves historical invoice snapshots, payment records, line items, and financial ledger data.
  * Does NOT delete associated payment records, does NOT cancel KOTs, does NOT reverse payments automatically.
  */
+const ALLOWED_DELETE_CLASSIFICATIONS = new Set(['ACCIDENTAL_ENTRY', 'GENUINE_COMPLETED']);
+
+function isPermanentInvoiceDeleteEnabled() {
+  return process.env.NODE_ENV === 'test' || process.env.ALLOW_PERMANENT_INVOICE_DELETE === 'true';
+}
+
 async function deleteInvoice(companyId, userId, invoiceId, payload = {}) {
-  const { reason } = payload;
+  if (!isPermanentInvoiceDeleteEnabled()) {
+    throw new BillingError(
+      'Permanent invoice deletion is disabled pending owner production enablement approval.',
+      'HARD_DELETE_DISABLED_PENDING_APPROVAL',
+      503
+    );
+  }
+
+  const {
+    reason,
+    classification,
+    confirmPermanent,
+    confirm,
+    reverseInventory,
+    __testFailAfterStage
+  } = payload || {};
+
   if (!reason || typeof reason !== 'string' || reason.trim().length === 0) {
     throw new BillingError('Deletion reason is mandatory.', 'DELETE_REASON_REQUIRED', 400);
+  }
+
+  if (!classification || !ALLOWED_DELETE_CLASSIFICATIONS.has(classification)) {
+    throw new BillingError(
+      'Explicit deletion classification (ACCIDENTAL_ENTRY or GENUINE_COMPLETED) is required.',
+      'INVALID_DELETE_CLASSIFICATION',
+      400
+    );
+  }
+
+  if (confirmPermanent !== true && confirm !== true) {
+    throw new BillingError(
+      'Explicit irreversible-action confirmation (confirmPermanent: true) is required.',
+      'DELETE_CONFIRMATION_REQUIRED',
+      400
+    );
   }
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
 
-    // Row-lock target invoice
+    // 1. Lock operational invoice FIRST (canonical lock order)
     const invRes = await client.query(
-      `SELECT id, invoice_number, payment_status, grand_total, is_active, is_deleted, created_at
+      `SELECT *
        FROM invoices
        WHERE id = $1 AND company_id = $2
        FOR UPDATE`,
@@ -1078,46 +1154,342 @@ async function deleteInvoice(companyId, userId, invoiceId, payload = {}) {
     );
 
     if (invRes.rows.length === 0) {
+      const alreadyRetained = await client.query(
+        `SELECT id FROM retained_financial_records WHERE original_invoice_id = $1 AND company_id = $2`,
+        [invoiceId, companyId]
+      );
+      if (alreadyRetained.rows.length > 0) {
+        throw new BillingError(
+          'Invoice has already been permanently deleted and retained.',
+          'INVOICE_ALREADY_PERMANENTLY_DELETED',
+          409
+        );
+      }
       throw new BillingError('Invoice not found.', 'INVOICE_NOT_FOUND', 404);
     }
 
     const inv = invRes.rows[0];
-    if (inv.is_deleted) {
-      throw new BillingError('Invoice is already deleted.', 'INVOICE_ALREADY_DELETED', 400);
-    }
 
-    // Soft delete: flag is_deleted = TRUE, set timestamps and reason, deactivate
-    // All original snapshot columns, items, payments, and sequence numbers remain completely intact.
-    await client.query(
-      `UPDATE invoices
-       SET is_deleted = TRUE,
-           deleted_at = clock_timestamp(),
-           deleted_by_user_id = $1,
-           delete_reason = $2,
-           is_active = FALSE,
-           updated_at = clock_timestamp()
-       WHERE id = $3`,
-      [userId, reason.trim(), invoiceId]
+    // 2. Lock operational invoice items and payments in deterministic order
+    const itemsRes = await client.query(
+      `SELECT id, product_id, brand_id, item_name_snapshot, quantity, unit_price,
+              taxable_value, cgst_amount, sgst_amount, igst_amount, line_total
+       FROM invoice_items
+       WHERE invoice_id = $1 AND company_id = $2
+       ORDER BY id ASC
+       FOR UPDATE`,
+      [invoiceId, companyId]
     );
 
-    // Record audit event
+    const payRes = await client.query(
+      `SELECT id, payment_method, amount, status, verification_status,
+              transaction_reference, gateway_payment_id, gateway_transaction_ref
+       FROM payments
+       WHERE invoice_id = $1 AND company_id = $2
+       ORDER BY created_at ASC, id ASC
+       FOR UPDATE`,
+      [invoiceId, companyId]
+    );
+
+    const kotsRes = await client.query(
+      `SELECT id, kot_number, status
+       FROM kots
+       WHERE company_id = $1
+         AND (invoice_id = $2 OR ($3::uuid IS NOT NULL AND table_session_id = $3))
+       ORDER BY id ASC
+       FOR UPDATE`,
+      [companyId, invoiceId, inv.table_session_id || null]
+    );
+
+    const parcelPrepRes = await client.query(
+      `SELECT id, status, kot_status
+       FROM parcel_orders
+       WHERE invoice_id = $1 AND company_id = $2`,
+      [invoiceId, companyId]
+    );
+
+    const refundsRes = await client.query(
+      `SELECT id, amount, status
+       FROM refund_vouchers
+       WHERE invoice_id = $1 AND company_id = $2 AND status = 'COMPLETED'`,
+      [invoiceId, companyId]
+    );
+
+    const cnRes = await client.query(
+      `SELECT id, credit_note_number, status
+       FROM gst_credit_notes
+       WHERE invoice_id = $1 AND company_id = $2 AND status = 'ISSUED'`,
+      [invoiceId, companyId]
+    );
+
+    // 3. Server-side eligibility validation (do not trust client classification blindly)
+    let retainedRecordId = null;
+    let inventoryTreatment = 'PRESERVED_NO_REVERSAL';
+    const reversedMovementIds = [];
+
+    if (classification === 'ACCIDENTAL_ENTRY') {
+      const hasCapturedGatewayPayment = payRes.rows.some(
+        (p) =>
+          p.status === 'SUCCESS' &&
+          (Boolean(p.gateway_payment_id) ||
+            Boolean(p.gateway_transaction_ref) ||
+            Boolean(p.transaction_reference) ||
+            p.verification_status === 'VERIFIED')
+      );
+      if (hasCapturedGatewayPayment) {
+        throw new BillingError(
+          'Invoices with captured gateway payments cannot be classified as ACCIDENTAL_ENTRY; use GENUINE_COMPLETED.',
+          'ACCIDENTAL_CLASSIFICATION_FORBIDDEN_GATEWAY_PAYMENT',
+          409
+        );
+      }
+      if (cnRes.rows.length > 0) {
+        throw new BillingError(
+          'Invoices with issued GST credit notes cannot be classified as ACCIDENTAL_ENTRY; use GENUINE_COMPLETED.',
+          'ACCIDENTAL_CLASSIFICATION_FORBIDDEN_CREDIT_NOTE',
+          409
+        );
+      }
+      if (refundsRes.rows.length > 0 || inv.payment_status === 'REFUNDED') {
+        throw new BillingError(
+          'Invoices with completed refunds cannot be classified as ACCIDENTAL_ENTRY; use GENUINE_COMPLETED.',
+          'ACCIDENTAL_CLASSIFICATION_FORBIDDEN_REFUND',
+          409
+        );
+      }
+
+      // Prevent erasing cash payments from an already closed & reconciled cashier shift
+      const hasCashPayment = payRes.rows.some((p) => p.status === 'SUCCESS' && p.payment_method === 'CASH');
+      if (hasCashPayment && inv.cashier_id) {
+        const closedShiftRes = await client.query(
+          `SELECT id FROM cashier_shifts
+           WHERE company_id = $1 AND cashier_id = $2 AND status = 'CLOSED'
+             AND opened_at <= $3 AND closed_at >= $3
+           LIMIT 1`,
+          [companyId, inv.cashier_id, inv.created_at]
+        );
+        if (closedShiftRes.rows.length > 0) {
+          throw new BillingError(
+            'Invoices settled in a closed/reconciled cashier shift cannot be classified as ACCIDENTAL_ENTRY; use GENUINE_COMPLETED.',
+            'ACCIDENTAL_CLASSIFICATION_FORBIDDEN_CLOSED_SHIFT',
+            409
+          );
+        }
+      }
+
+      // Check stock deductions for this invoice
+      const stockRes = await client.query(
+        `SELECT id, inventory_item_id, location_id, quantity, unit_cost
+         FROM stock_movement_ledger
+         WHERE company_id = $1
+           AND source_type = 'INVOICE'
+           AND source_id = $2
+           AND movement_type = 'SALE'
+         ORDER BY id ASC`,
+        [companyId, invoiceId]
+      );
+
+      const hasPreparedKot =
+        kotsRes.rows.some((k) =>
+          ['ACTIVE', 'PARTIALLY_CANCELLED'].includes(String(k.status || '').toUpperCase())
+        ) ||
+        parcelPrepRes.rows.some(
+          (po) =>
+            ['KOT_SENT', 'ADDITIONAL_KOT_SENT'].includes(String(po.kot_status || '').toUpperCase()) ||
+            ['KOT_SENT', 'PREPARING', 'READY', 'COMPLETED'].includes(String(po.status || '').toUpperCase())
+        );
+
+      if (stockRes.rows.length > 0) {
+        if (reverseInventory === true && !hasPreparedKot) {
+          // Idempotent compensating restock entries (only on explicit documented correction)
+          const existingReversal = await client.query(
+            `SELECT id FROM stock_movement_ledger
+             WHERE company_id = $1 AND source_type = 'INVOICE_DELETE_REVERSAL' AND source_id = $2
+             LIMIT 1`,
+            [companyId, invoiceId]
+          );
+          if (existingReversal.rows.length === 0) {
+            for (const mov of stockRes.rows) {
+              const restoreQty = Math.abs(Number(mov.quantity));
+              if (restoreQty > 0) {
+                const revMov = await recordStockMovementTx(client, {
+                  companyId,
+                  inventoryItemId: mov.inventory_item_id,
+                  locationId: mov.location_id,
+                  movementType: 'RETURN_RESTOCK',
+                  quantity: restoreQty,
+                  unitCost: Number(mov.unit_cost) || 0,
+                  sourceType: 'INVOICE_DELETE_REVERSAL',
+                  sourceId: invoiceId,
+                  sourceReference: inv.invoice_number,
+                  userId,
+                  reason: `Accidental invoice deleted: ${reason.trim()}`
+                });
+                if (revMov?.id) reversedMovementIds.push(revMov.id);
+              }
+            }
+            inventoryTreatment = 'REVERSED_COMPENSATING_RESTOCK';
+          } else {
+            inventoryTreatment = 'ALREADY_REVERSED';
+          }
+        } else {
+          inventoryTreatment = hasPreparedKot
+            ? 'PRESERVED_PREPARED_KOT_EXISTS'
+            : 'PRESERVED_REQUIRES_EXPLICIT_CORRECTION';
+        }
+      }
+
+      if (process.env.NODE_ENV === 'test' && __testFailAfterStage === 'AFTER_INVENTORY_REVERSAL') {
+        throw new Error('FORCED_TEST_FAILURE_AFTER_INVENTORY_REVERSAL');
+      }
+
+      // Remove erroneous non-gateway payment rows (documented in audit snapshot)
+      await client.query(
+        `UPDATE gateway_orphan_captures
+         SET invoice_id = NULL,
+             payment_id = NULL,
+             reconciliation_metadata = COALESCE(reconciliation_metadata, '{}'::jsonb) || $2::jsonb
+         WHERE (invoice_id = $1 OR payment_id IN (SELECT id FROM payments WHERE invoice_id = $1))
+           AND company_id = $3`,
+        [
+          invoiceId,
+          JSON.stringify({
+            original_invoice_id: invoiceId,
+            invoice_number: inv.invoice_number,
+            deletion_classification: classification
+          }),
+          companyId
+        ]
+      );
+
+      await client.query(
+        `DELETE FROM payments WHERE invoice_id = $1 AND company_id = $2`,
+        [invoiceId, companyId]
+      );
+    } else {
+      // Scenario B: GENUINE_COMPLETED
+      if (inv.payment_status === 'PENDING') {
+        throw new BillingError(
+          'Unsettled PENDING draft invoices cannot be classified as GENUINE_COMPLETED; use ACCIDENTAL_ENTRY.',
+          'GENUINE_CLASSIFICATION_REQUIRES_SETTLED_INVOICE',
+          400
+        );
+      }
+
+      const archiveRes = await archiveGenuineInvoiceTx(client, {
+        invoiceId,
+        companyId,
+        archivedByUserId: userId,
+        reason: reason.trim(),
+        retentionReason: 'GENUINE_OPERATIONAL_REMOVAL'
+      });
+      retainedRecordId = archiveRes.retainedRecordId;
+      inventoryTreatment = 'PRESERVED_GENUINE_CONSUMPTION';
+
+      if (process.env.NODE_ENV === 'test' && __testFailAfterStage === 'AFTER_ARCHIVE') {
+        throw new Error('FORCED_TEST_FAILURE_AFTER_ARCHIVE');
+      }
+
+      await client.query(
+        `UPDATE gateway_orphan_captures
+         SET invoice_id = NULL,
+             reconciliation_metadata = COALESCE(reconciliation_metadata, '{}'::jsonb) || $2::jsonb
+         WHERE invoice_id = $1 AND company_id = $3`,
+        [
+          invoiceId,
+          JSON.stringify({
+            original_invoice_id: invoiceId,
+            retained_record_id: retainedRecordId,
+            invoice_number: inv.invoice_number
+          }),
+          companyId
+        ]
+      );
+    }
+
+    // 4. Resolve operational dependencies safely (preserve KOTs, completed parcels, closed table sessions)
+    await client.query(
+      `UPDATE kot_items
+       SET invoice_item_id = NULL
+       WHERE invoice_item_id IN (
+         SELECT id FROM invoice_items WHERE invoice_id = $1 AND company_id = $2
+       )`,
+      [invoiceId, companyId]
+    );
+
+    await client.query(
+      `UPDATE kots
+       SET invoice_id = NULL
+       WHERE invoice_id = $1 AND company_id = $2`,
+      [invoiceId, companyId]
+    );
+
+    // Stop pending/claimed print workers & clear receipt outbox before operational invoice removal
+    await client.query(
+      `UPDATE print_jobs
+       SET status = 'FAILED',
+           last_error = 'INVOICE_PERMANENTLY_DELETED'
+       WHERE invoice_id = $1 AND status IN ('PENDING', 'CLAIMED')`,
+      [invoiceId]
+    );
+
+    await client.query(
+      `DELETE FROM receipt_outbox WHERE invoice_id = $1`,
+      [invoiceId]
+    );
+
+    if (process.env.NODE_ENV === 'test' && __testFailAfterStage === 'BEFORE_OPERATIONAL_DELETE') {
+      throw new Error('FORCED_TEST_FAILURE_BEFORE_OPERATIONAL_DELETE');
+    }
+
+    // 5. Physically delete operational invoice_items and invoices row
+    await client.query(
+      `DELETE FROM invoice_items WHERE invoice_id = $1 AND company_id = $2`,
+      [invoiceId, companyId]
+    );
+
+    await client.query(
+      `DELETE FROM invoices WHERE id = $1 AND company_id = $2`,
+      [invoiceId, companyId]
+    );
+
+    // 6. Immutable deletion audit event
     await recordAuditEventTx(client, {
       companyId,
       userId,
-      action: 'INVOICE_DELETED',
+      action: 'INVOICE_PERMANENTLY_DELETED',
       entityType: 'INVOICE',
       entityId: invoiceId,
       oldValues: {
+        invoice_id: inv.id,
         invoice_number: inv.invoice_number,
-        grand_total: inv.grand_total,
         payment_status: inv.payment_status,
-        is_deleted: false
+        subtotal_gross: inv.subtotal_gross,
+        total_discount_amount: inv.total_discount_amount,
+        total_taxable_amount: inv.total_taxable_amount,
+        total_cgst_amount: inv.total_cgst_amount,
+        total_sgst_amount: inv.total_sgst_amount,
+        total_igst_amount: inv.total_igst_amount,
+        grand_total: inv.grand_total,
+        order_type: inv.order_type,
+        table_session_id: inv.table_session_id,
+        parcel_order_number: inv.parcel_order_number,
+        items: itemsRes.rows,
+        payment_refs: payRes.rows.map((p) => ({
+          id: p.id,
+          method: p.payment_method,
+          amount: p.amount,
+          status: p.status,
+          gateway_payment_id: p.gateway_payment_id || null,
+          gateway_transaction_ref: p.gateway_transaction_ref || null
+        }))
       },
       newValues: {
-        invoice_number: inv.invoice_number,
-        grand_total: inv.grand_total,
-        payment_status: inv.payment_status,
-        is_deleted: true,
+        hard_deleted: true,
+        classification,
+        retained_record_id: retainedRecordId,
+        inventory_treatment: inventoryTreatment,
+        reversed_movement_ids: reversedMovementIds,
         delete_reason: reason.trim(),
         deleted_by_user_id: userId,
         deleted_at: new Date().toISOString()
@@ -1130,7 +1502,11 @@ async function deleteInvoice(companyId, userId, invoiceId, payload = {}) {
       invoiceId,
       invoiceNumber: inv.invoice_number,
       grandTotal: inv.grand_total,
-      isDeleted: true,
+      classification,
+      retainedRecordId,
+      inventoryTreatment,
+      reversedMovementIds,
+      hardDeleted: true,
       deleteReason: reason.trim(),
       deletedAt: new Date().toISOString()
     };
@@ -1160,6 +1536,20 @@ async function restoreInvoice(companyId, userId, invoiceId, payload = {}) {
     );
 
     if (invRes.rows.length === 0) {
+      const permCheck = await client.query(
+        `SELECT id FROM retained_financial_records WHERE original_invoice_id = $1 AND company_id = $2
+         UNION ALL
+         SELECT id FROM audit_logs WHERE entity_id = $1::text AND company_id = $2 AND action = 'INVOICE_PERMANENTLY_DELETED'
+         LIMIT 1`,
+        [invoiceId, companyId]
+      );
+      if (permCheck.rows.length > 0) {
+        throw new BillingError(
+          'Permanently deleted invoices cannot be restored.',
+          'PERMANENTLY_DELETED_CANNOT_RESTORE',
+          400
+        );
+      }
       throw new BillingError('Invoice not found.', 'INVOICE_NOT_FOUND', 404);
     }
 
@@ -1517,20 +1907,19 @@ async function refundInvoice(companyId, userId, invoiceId, payload, idempotencyK
       }
     }
 
-    // Row lock invoice
-    const invRes = await client.query(
-      `SELECT id, invoice_number, payment_status, grand_total
-       FROM invoices
-       WHERE id = $1 AND company_id = $2
-       FOR UPDATE`,
-      [invoiceId, companyId]
-    );
-
-    if (invRes.rows.length === 0) {
+    // Row lock invoice (operational or retained financial record)
+    const parent = await resolveFinancialInvoiceParent(client, invoiceId, companyId, { lock: true });
+    if (!parent) {
       throw new BillingError('Invoice not found.', 'INVOICE_NOT_FOUND', 404);
     }
 
-    const inv = invRes.rows[0];
+    const isRetainedParent = parent.source === 'RETAINED';
+    const effectiveInvoiceId = isRetainedParent ? null : parent.operationalInvoiceId;
+    const effectiveRetainedRecordId = isRetainedParent ? parent.retainedRecordId : null;
+    const parentFilterCol = isRetainedParent ? 'retained_record_id' : 'invoice_id';
+    const parentFilterVal = isRetainedParent ? effectiveRetainedRecordId : effectiveInvoiceId;
+
+    const inv = parent.record;
     if (inv.payment_status === 'REFUNDED') {
       throw new BillingError('Invoice is already fully refunded.', 'INVOICE_NOT_PAID', 400);
     }
@@ -1542,10 +1931,10 @@ async function refundInvoice(companyId, userId, invoiceId, payload, idempotencyK
     const payRes = await client.query(
       `SELECT p.id, p.payment_method, p.amount
        FROM payments p
-       WHERE p.invoice_id = $1 AND p.company_id = $2 AND p.status = 'SUCCESS'
+       WHERE p.${parentFilterCol} = $1 AND p.company_id = $2 AND p.status = 'SUCCESS'
        ORDER BY p.created_at ASC
        FOR UPDATE`,
-      [invoiceId, companyId]
+      [parentFilterVal, companyId]
     );
 
     if (payRes.rows.length === 0) {
@@ -1556,9 +1945,9 @@ async function refundInvoice(companyId, userId, invoiceId, payload, idempotencyK
     const allocRes = await client.query(
       `SELECT payment_id, COALESCE(SUM(amount), 0.00) AS refunded_amount
        FROM refund_allocations
-       WHERE invoice_id = $1 AND company_id = $2
+       WHERE ${parentFilterCol} = $1 AND company_id = $2
        GROUP BY payment_id`,
-      [invoiceId, companyId]
+      [parentFilterVal, companyId]
     );
     const refundMap = new Map();
     for (const row of allocRes.rows) {
@@ -1602,10 +1991,10 @@ async function refundInvoice(companyId, userId, invoiceId, payload, idempotencyK
 
     // 1. Insert refund voucher as PENDING
     const vRes = await client.query(
-      `INSERT INTO refund_vouchers (company_id, invoice_id, amount, status, reason, created_by)
-       VALUES ($1, $2, $3, 'PENDING', $4, $5)
+      `INSERT INTO refund_vouchers (company_id, invoice_id, retained_record_id, amount, status, reason, created_by)
+       VALUES ($1, $2, $3, $4, 'PENDING', $5, $6)
        RETURNING id, amount, status, reason, created_at`,
-      [companyId, invoiceId, paiseToString(refundTargetPaise), reason.trim(), userId]
+      [companyId, effectiveInvoiceId, effectiveRetainedRecordId, paiseToString(refundTargetPaise), reason.trim(), userId]
     );
     const voucher = vRes.rows[0];
 
@@ -1618,10 +2007,10 @@ async function refundInvoice(companyId, userId, invoiceId, payload, idempotencyK
       const allocPaise = remainingToAllocate < pb.remainingPaise ? remainingToAllocate : pb.remainingPaise;
 
       const aRes = await client.query(
-        `INSERT INTO refund_allocations (company_id, refund_voucher_id, payment_id, invoice_id, amount)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO refund_allocations (company_id, refund_voucher_id, payment_id, invoice_id, retained_record_id, amount)
+         VALUES ($1, $2, $3, $4, $5, $6)
          RETURNING id, payment_id, amount`,
-        [companyId, voucher.id, pb.id, invoiceId, paiseToString(allocPaise)]
+        [companyId, voucher.id, pb.id, effectiveInvoiceId, effectiveRetainedRecordId, paiseToString(allocPaise)]
       );
       allocations.push(aRes.rows[0]);
       remainingToAllocate -= allocPaise;
@@ -1640,20 +2029,22 @@ async function refundInvoice(companyId, userId, invoiceId, payload, idempotencyK
     const isFullyRefunded = (newRemainingPaise === 0n);
     const finalPaymentStatus = isFullyRefunded ? 'REFUNDED' : 'PAID';
 
-    if (isFullyRefunded) {
-      await client.query(
-        `UPDATE invoices
-         SET payment_status = 'REFUNDED', updated_at = clock_timestamp()
-         WHERE id = $1`,
-        [invoiceId]
-      );
-    } else {
-      await client.query(
-        `UPDATE invoices
-         SET updated_at = clock_timestamp()
-         WHERE id = $1`,
-        [invoiceId]
-      );
+    if (!isRetainedParent) {
+      if (isFullyRefunded) {
+        await client.query(
+          `UPDATE invoices
+           SET payment_status = 'REFUNDED', updated_at = clock_timestamp()
+           WHERE id = $1`,
+          [invoiceId]
+        );
+      } else {
+        await client.query(
+          `UPDATE invoices
+           SET updated_at = clock_timestamp()
+           WHERE id = $1`,
+          [invoiceId]
+        );
+      }
     }
 
     // 5. Audit log
@@ -1730,6 +2121,14 @@ async function getInvoiceById(companyId, invoiceId) {
   );
 
   if (invRes.rows.length === 0) {
+    const retained = await getRetainedInvoiceByOriginalId(pool, invoiceId, companyId);
+    if (retained) {
+      return {
+        ...retained,
+        id: retained.original_invoice_id,
+        refundVouchers: retained.refund_vouchers || []
+      };
+    }
     throw new BillingError('Invoice not found.', 'INVOICE_NOT_FOUND', 404);
   }
 
@@ -2224,8 +2623,8 @@ async function getCashierDailySummary({ companyId, cashierId, date = null }) {
 
   // Check for active open shift
   const shiftRes = await pool.query(
-    `SELECT id, company_id, cashier_id, opening_cash, closing_cash, expected_cash,
-            cash_variance, status, opened_at, closed_at, notes
+    `SELECT id, company_id, cashier_id, opening_float, actual_cash, expected_cash,
+            variance, status, opened_at, closed_at, notes
      FROM cashier_shifts
      WHERE company_id = $1 AND cashier_id = $2 AND status = 'OPEN'
      ORDER BY opened_at DESC
@@ -2554,6 +2953,20 @@ async function changePaymentMode(companyId, userId, invoiceId, payload = {}) {
     );
 
     if (invRes.rows.length === 0) {
+      const permCheck = await client.query(
+        `SELECT id FROM retained_financial_records WHERE original_invoice_id = $1 AND company_id = $2
+         UNION ALL
+         SELECT id FROM audit_logs WHERE entity_id = $1::text AND company_id = $2 AND action = 'INVOICE_PERMANENTLY_DELETED'
+         LIMIT 1`,
+        [invoiceId, companyId]
+      );
+      if (permCheck.rows.length > 0) {
+        throw new BillingError(
+          'Permanently deleted invoices cannot be restored.',
+          'PERMANENTLY_DELETED_CANNOT_RESTORE',
+          400
+        );
+      }
       throw new BillingError('Invoice not found.', 'INVOICE_NOT_FOUND', 404);
     }
 

@@ -335,7 +335,11 @@ describe('Invoice Soft Deletion & Financial Audit Preservation Tests', () => {
       const res = await apiRequest(`/api/v1/billing/invoices/${nonExistentId}/delete`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${adminToken}` },
-        body: { reason: 'Non-existent target' }
+        body: {
+          reason: 'Non-existent target',
+          classification: 'GENUINE_COMPLETED',
+          confirmPermanent: true
+        }
       });
 
       assert.equal(res.status, 404);
@@ -344,91 +348,103 @@ describe('Invoice Soft Deletion & Financial Audit Preservation Tests', () => {
     });
   });
 
-  describe('3. Successful Admin Soft Deletion & Audit Trail', () => {
-    it('Admin successfully soft-deletes invoice', async () => {
+  describe('3. Successful Admin Permanent Operational Deletion & Audit Trail', () => {
+    it('Admin successfully permanently deletes operational invoice while retaining financial records', async () => {
       const reason = 'Customer duplicate entry entered in error by cashier';
       const res = await apiRequest(`/api/v1/billing/invoices/${paidInvoiceId}/delete`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${adminToken}` },
-        body: { reason }
+        body: {
+          reason,
+          classification: 'GENUINE_COMPLETED',
+          confirmPermanent: true
+        }
       });
 
       assert.equal(res.status, 200);
       assert.equal(res.body.success, true);
-      assert.equal(res.body.data.isDeleted, true);
+      assert.equal(res.body.data.hardDeleted, true);
       assert.equal(res.body.data.deleteReason, reason);
       assert.equal(res.body.data.invoiceId, paidInvoiceId);
+      assert.ok(res.body.data.retainedRecordId);
 
-      // Verify DB record status
-      const dbRes = await pool.query(
-        `SELECT is_deleted, deleted_at, deleted_by_user_id, delete_reason, is_active, payment_status
-         FROM invoices WHERE id = $1`,
+      // Verify operational invoice is physically absent
+      const dbRes = await pool.query(`SELECT id FROM invoices WHERE id = $1`, [paidInvoiceId]);
+      assert.equal(dbRes.rows.length, 0);
+
+      // Verify retained financial record preserves original data
+      const retRes = await pool.query(
+        `SELECT original_invoice_id, payment_status, archived_reason FROM retained_financial_records WHERE original_invoice_id = $1`,
         [paidInvoiceId]
       );
-      const row = dbRes.rows[0];
-      assert.equal(row.is_deleted, true);
-      assert.ok(row.deleted_at !== null);
-      assert.equal(row.deleted_by_user_id, adminUser.id);
-      assert.equal(row.delete_reason, reason);
-      assert.equal(row.is_active, false);
-      // Payment status is preserved as original PAID, not overwritten to voided
-      assert.equal(row.payment_status, 'PAID');
+      assert.equal(retRes.rows.length, 1);
+      assert.equal(retRes.rows[0].payment_status, 'PAID');
+      assert.equal(retRes.rows[0].archived_reason, reason);
     });
 
-    it('Prevents duplicate deletion of already deleted invoice (400 INVOICE_ALREADY_DELETED)', async () => {
+    it('Prevents duplicate deletion of already permanently deleted invoice (409 INVOICE_ALREADY_PERMANENTLY_DELETED)', async () => {
       const res = await apiRequest(`/api/v1/billing/invoices/${paidInvoiceId}/delete`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${adminToken}` },
-        body: { reason: 'Second deletion attempt' }
+        body: {
+          reason: 'Second deletion attempt',
+          classification: 'GENUINE_COMPLETED',
+          confirmPermanent: true
+        }
       });
 
-      assert.equal(res.status, 400);
+      assert.equal(res.status, 409);
       assert.equal(res.body.success, false);
-      assert.equal(res.body.error.code, 'INVOICE_ALREADY_DELETED');
+      assert.equal(res.body.error.code, 'INVOICE_ALREADY_PERMANENTLY_DELETED');
     });
 
-    it('Preserves audit log record in audit_logs table', async () => {
+    it('Preserves immutable audit log record in audit_logs table', async () => {
       const auditRes = await pool.query(
         `SELECT action, entity_type, entity_id, user_id, old_values, new_values
          FROM audit_logs
-         WHERE entity_id = $1 AND action = 'INVOICE_DELETED'
+         WHERE entity_id = $1 AND action = 'INVOICE_PERMANENTLY_DELETED'
          ORDER BY created_at DESC LIMIT 1`,
         [paidInvoiceId]
       );
 
       assert.equal(auditRes.rows.length, 1, 'Audit log entry must exist for deleted invoice');
       const log = auditRes.rows[0];
-      assert.equal(log.action, 'INVOICE_DELETED');
+      assert.equal(log.action, 'INVOICE_PERMANENTLY_DELETED');
       assert.equal(log.entity_type, 'INVOICE');
       assert.equal(log.user_id, adminUser.id);
-      assert.equal(log.new_values.is_deleted, true);
+      assert.equal(log.new_values.hard_deleted, true);
       assert.ok(log.new_values.delete_reason.includes('duplicate entry'));
     });
   });
 
   describe('4. Financial Data & Historical Records Preservation', () => {
-    it('Payment records in payments table remain untouched and SUCCESS', async () => {
+    it('Payment records in payments table remain untouched, SUCCESS, and linked to retained record', async () => {
       const payRes = await pool.query(
-        `SELECT id, amount, payment_method, status
-         FROM payments WHERE invoice_id = $1`,
+        `SELECT p.id, p.amount, p.payment_method, p.status, p.invoice_id, p.retained_record_id
+         FROM payments p
+         JOIN retained_financial_records r ON r.id = p.retained_record_id
+         WHERE r.original_invoice_id = $1`,
         [paidInvoiceId]
       );
 
       assert.ok(payRes.rows.length >= 1, 'Payment records must NOT be deleted');
       const payment = payRes.rows[0];
       assert.equal(payment.status, 'SUCCESS', 'Payment status must remain SUCCESS');
+      assert.equal(payment.invoice_id, null);
       assert.equal(Number(payment.amount), paidInvoiceTotal);
       assert.equal(payment.payment_method, 'CASH');
     });
 
-    it('Invoice line items and GST tax snapshots remain completely preserved', async () => {
+    it('Invoice line items and GST tax snapshots remain preserved in retained_financial_items', async () => {
       const itemsRes = await pool.query(
-        `SELECT item_name_snapshot, quantity, unit_price, line_total, tax_rate_percentage, is_kitchen_item_snapshot
-         FROM invoice_items WHERE invoice_id = $1`,
+        `SELECT ri.item_name_snapshot, ri.quantity, ri.unit_price, ri.line_total, ri.tax_rate_percentage, ri.is_kitchen_item_snapshot
+         FROM retained_financial_items ri
+         JOIN retained_financial_records r ON r.id = ri.retained_record_id
+         WHERE r.original_invoice_id = $1`,
         [paidInvoiceId]
       );
 
-      assert.equal(itemsRes.rows.length, 1, 'Invoice items must NOT be deleted');
+      assert.equal(itemsRes.rows.length, 1, 'Retained items must be preserved');
       const item = itemsRes.rows[0];
       assert.equal(item.item_name_snapshot, 'Cold Coffee Delete Test');
       assert.equal(item.quantity, 1);
@@ -436,7 +452,7 @@ describe('Invoice Soft Deletion & Financial Audit Preservation Tests', () => {
       assert.equal(item.is_kitchen_item_snapshot, true);
     });
 
-    it('Invoice can still be fetched for receipt reprint and audit review', async () => {
+    it('Retained invoice can still be fetched for receipt reprint and audit review', async () => {
       const res = await apiRequest(`/api/v1/billing/invoices/${paidInvoiceId}`, {
         headers: { Authorization: `Bearer ${adminToken}` }
       });
@@ -444,33 +460,27 @@ describe('Invoice Soft Deletion & Financial Audit Preservation Tests', () => {
       assert.equal(res.status, 200);
       assert.equal(res.body.success, true);
       assert.equal(res.body.data.id, paidInvoiceId);
-      assert.equal(res.body.data.is_deleted, true);
-      assert.equal(res.body.data.delete_reason, 'Customer duplicate entry entered in error by cashier');
+      assert.equal(res.body.data.record_source, 'RETAINED');
       assert.ok(res.body.data.payments.length >= 1);
       assert.ok(res.body.data.items.length >= 1);
     });
   });
 
-  describe('5. Reports Distinction & Sales Calculation', () => {
-    it('Reports exclude deleted invoices from active sales but report deleted totals', async () => {
+  describe('5. Reports Parity & Genuine Revenue Preservation', () => {
+    it('Reports preserve genuine retained sales alongside active operational invoices', async () => {
       const summary = await reportsService.getDashboardSummary(companyId, {
         preset: 'today'
       });
 
-      // summary.summary.netSales should ONLY include active invoices (secondInvoiceId), excluding paidInvoiceId
       const netSales = Number(summary.summary.netSales);
-      assert.ok(netSales > 0, 'Sales must reflect remaining active invoice');
-
-      // The deleted invoice must be reported in deletedInvoices
-      assert.ok(summary.deletedInvoices, 'Executive summary must distinguish deleted invoices');
-      assert.equal(summary.deletedInvoices.count, 1, 'Exactly 1 invoice should be counted as deleted');
-      assert.equal(Number(summary.deletedInvoices.amount), paidInvoiceTotal);
+      assert.ok(netSales >= paidInvoiceTotal * 2, 'Sales must reflect both retained genuine invoice and active invoice');
+      assert.equal(summary.summary.invoiceCount, 2);
     });
   });
 
-  describe('6. Authorized Restoration / Recovery Path', () => {
+  describe('6. Authorized Restoration / Historical Soft-Delete Compatibility', () => {
     it('CASHIER cannot restore a deleted invoice (403 Forbidden)', async () => {
-      const res = await apiRequest(`/api/v1/billing/invoices/${paidInvoiceId}/restore`, {
+      const res = await apiRequest(`/api/v1/billing/invoices/${secondInvoiceId}/restore`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${cashierToken}` },
         body: { reason: 'Unauthorized cashier restore' }
@@ -479,11 +489,27 @@ describe('Invoice Soft Deletion & Financial Audit Preservation Tests', () => {
       assert.equal(res.status, 403);
     });
 
-    it('Admin successfully restores a soft-deleted invoice', async () => {
+    it('Permanently deleted invoice cannot be restored (400 PERMANENTLY_DELETED_CANNOT_RESTORE)', async () => {
       const res = await apiRequest(`/api/v1/billing/invoices/${paidInvoiceId}/restore`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${adminToken}` },
-        body: { reason: 'Restoring verified genuine bill' }
+        body: { reason: 'Attempt restore of permanently deleted invoice' }
+      });
+
+      assert.equal(res.status, 400);
+      assert.equal(res.body.error.code, 'PERMANENTLY_DELETED_CANNOT_RESTORE');
+    });
+
+    it('Admin successfully restores a historical soft-deleted invoice', async () => {
+      await pool.query(
+        `UPDATE invoices SET is_deleted = TRUE, deleted_at = NOW(), is_active = FALSE WHERE id = $1`,
+        [secondInvoiceId]
+      );
+
+      const res = await apiRequest(`/api/v1/billing/invoices/${secondInvoiceId}/restore`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: { reason: 'Restoring historical soft-deleted bill' }
       });
 
       assert.equal(res.status, 200);
@@ -492,23 +518,22 @@ describe('Invoice Soft Deletion & Financial Audit Preservation Tests', () => {
 
       const dbRes = await pool.query(
         `SELECT is_deleted, deleted_at, delete_reason, is_active FROM invoices WHERE id = $1`,
-        [paidInvoiceId]
+        [secondInvoiceId]
       );
       assert.equal(dbRes.rows[0].is_deleted, false);
       assert.equal(dbRes.rows[0].deleted_at, null);
       assert.equal(dbRes.rows[0].delete_reason, null);
       assert.equal(dbRes.rows[0].is_active, true);
 
-      // Verify audit trail for restoration
       const auditRes = await pool.query(
         `SELECT action FROM audit_logs WHERE entity_id = $1 AND action = 'INVOICE_RESTORED'`,
-        [paidInvoiceId]
+        [secondInvoiceId]
       );
       assert.equal(auditRes.rows.length, 1);
     });
 
     it('Attempting to restore an active invoice returns 400 INVOICE_NOT_DELETED', async () => {
-      const res = await apiRequest(`/api/v1/billing/invoices/${paidInvoiceId}/restore`, {
+      const res = await apiRequest(`/api/v1/billing/invoices/${secondInvoiceId}/restore`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${adminToken}` }
       });

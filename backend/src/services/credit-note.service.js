@@ -13,6 +13,7 @@
 const crypto = require('crypto');
 const { pool } = require('../config/database');
 const { recordAuditEventTx } = require('./audit.service');
+const { resolveFinancialInvoiceParent } = require('./financial-retention.service');
 const { paiseToString, stringToPaise, roundDiv } = require('../utils/tax-decimal');
 
 class CreditNoteError extends Error {
@@ -147,21 +148,16 @@ async function issueCreditNote(companyId, userId, invoiceId, payload, idempotenc
       }
     }
 
-    // 2. Row lock on original invoice
-    const invRes = await client.query(
-      `SELECT id, company_id, invoice_number, financial_year, place_of_supply_state,
-              is_interstate, customer_name, payment_status, is_active, created_at, grand_total
-       FROM invoices
-       WHERE id = $1 AND company_id = $2
-       FOR UPDATE`,
-      [invoiceId, companyId]
-    );
-
-    if (invRes.rows.length === 0) {
+    // 2. Row lock on original invoice (operational or retained financial record)
+    const parent = await resolveFinancialInvoiceParent(client, invoiceId, companyId, { lock: true });
+    if (!parent) {
       throw new CreditNoteError('Invoice not found under tenant company.', 'INVOICE_NOT_FOUND', 404);
     }
 
-    const invoice = invRes.rows[0];
+    const isRetainedParent = parent.source === 'RETAINED';
+    const effectiveInvoiceId = isRetainedParent ? null : parent.operationalInvoiceId;
+    const effectiveRetainedRecordId = isRetainedParent ? parent.retainedRecordId : null;
+    const invoice = parent.record;
     if (invoice.payment_status === 'VOIDED') {
       throw new CreditNoteError('Cannot issue credit note for voided invoice.', 'INVOICE_VOIDED', 400);
     }
@@ -170,12 +166,14 @@ async function issueCreditNote(companyId, userId, invoiceId, payload, idempotenc
     }
 
     // 3. Resolve and validate refund voucher link
+    const parentFilterCol = isRetainedParent ? 'retained_record_id' : 'invoice_id';
+    const parentFilterVal = isRetainedParent ? effectiveRetainedRecordId : effectiveInvoiceId;
     let linkedVoucherId = refundVoucherId || null;
     if (linkedVoucherId) {
       const vCheck = await client.query(
         `SELECT id, amount, status FROM refund_vouchers
-         WHERE id = $1 AND company_id = $2 AND invoice_id = $3`,
-        [linkedVoucherId, companyId, invoiceId]
+         WHERE id = $1 AND company_id = $2 AND ${parentFilterCol} = $3`,
+        [linkedVoucherId, companyId, parentFilterVal]
       );
       if (vCheck.rows.length === 0) {
         throw new CreditNoteError('Specified refund voucher does not belong to this invoice.', 'VOUCHER_NOT_FOUND', 404);
@@ -189,39 +187,56 @@ async function issueCreditNote(companyId, userId, invoiceId, payload, idempotenc
         `SELECT rv.id
          FROM refund_vouchers rv
          LEFT JOIN gst_credit_notes cn ON cn.refund_voucher_id = rv.id
-         WHERE rv.invoice_id = $1 AND rv.company_id = $2 AND rv.status = 'COMPLETED' AND cn.id IS NULL
+         WHERE rv.${parentFilterCol} = $1 AND rv.company_id = $2 AND rv.status = 'COMPLETED' AND cn.id IS NULL
          ORDER BY rv.created_at DESC
          LIMIT 1`,
-        [invoiceId, companyId]
+        [parentFilterVal, companyId]
       );
       if (autoVoucherRes.rows.length > 0) {
         linkedVoucherId = autoVoucherRes.rows[0].id;
       }
     }
 
-    // 4. Row lock on original invoice items
-    const itemsRes = await client.query(
-      `SELECT ii.id, ii.product_id, ii.brand_id, ii.quantity, ii.unit_price, ii.gross_amount,
-              ii.discount_amount, ii.taxable_value, ii.tax_rate_percentage, ii.cgst_rate, ii.cgst_amount,
-              ii.sgst_rate, ii.sgst_amount, ii.igst_rate, ii.igst_amount, ii.cess_rate, ii.cess_amount,
-              ii.line_total, ii.item_name_snapshot, ii.sku_snapshot, ii.hsn_sac_code_snapshot
-       FROM invoice_items ii
-       WHERE ii.invoice_id = $1 AND ii.company_id = $2
-       ORDER BY ii.id ASC
-       FOR UPDATE`,
-      [invoiceId, companyId]
-    );
+    // 4. Row lock on original invoice items (or retained financial items)
+    const itemsRes = isRetainedParent
+      ? await client.query(
+          `SELECT ri.id, ri.original_invoice_item_id, ri.product_id, ri.brand_id, ri.quantity, ri.unit_price, ri.gross_amount,
+                  ri.discount_amount, ri.taxable_value, ri.tax_rate_percentage, ri.cgst_rate, ri.cgst_amount,
+                  ri.sgst_rate, ri.sgst_amount, ri.igst_rate, ri.igst_amount, ri.cess_rate, ri.cess_amount,
+                  ri.line_total, ri.item_name_snapshot, ri.sku_snapshot, ri.hsn_sac_code_snapshot
+           FROM retained_financial_items ri
+           WHERE ri.retained_record_id = $1 AND ri.company_id = $2
+           ORDER BY ri.id ASC`,
+          [effectiveRetainedRecordId, companyId]
+        )
+      : await client.query(
+          `SELECT ii.id, ii.product_id, ii.brand_id, ii.quantity, ii.unit_price, ii.gross_amount,
+                  ii.discount_amount, ii.taxable_value, ii.tax_rate_percentage, ii.cgst_rate, ii.cgst_amount,
+                  ii.sgst_rate, ii.sgst_amount, ii.igst_rate, ii.igst_amount, ii.cess_rate, ii.cess_amount,
+                  ii.line_total, ii.item_name_snapshot, ii.sku_snapshot, ii.hsn_sac_code_snapshot
+           FROM invoice_items ii
+           WHERE ii.invoice_id = $1 AND ii.company_id = $2
+           ORDER BY ii.id ASC
+           FOR UPDATE`,
+          [effectiveInvoiceId, companyId]
+        );
 
     if (itemsRes.rows.length === 0) {
       throw new CreditNoteError('No invoice items found for this invoice.', 'NO_ITEMS_FOUND', 400);
     }
 
     const origItemsMap = new Map();
-    itemsRes.rows.forEach(item => origItemsMap.set(item.id, item));
+    itemsRes.rows.forEach(item => {
+      origItemsMap.set(item.id, item);
+      if (item.original_invoice_item_id) {
+        origItemsMap.set(item.original_invoice_item_id, item);
+      }
+    });
 
     // 5. Fetch prior credit note items for this invoice
+    const priorItemCol = isRetainedParent ? 'cni.retained_record_item_id' : 'cni.invoice_item_id';
     const priorCreditsRes = await client.query(
-      `SELECT cni.invoice_item_id,
+      `SELECT ${priorItemCol} AS item_key,
               COALESCE(SUM(cni.returned_quantity), 0) AS total_returned_qty,
               COALESCE(SUM(cni.gross_amount), 0.00) AS total_credited_gross,
               COALESCE(SUM(cni.discount_amount), 0.00) AS total_credited_discount,
@@ -233,13 +248,13 @@ async function issueCreditNote(companyId, userId, invoiceId, payload, idempotenc
               COALESCE(SUM(cni.line_total), 0.00) AS total_credited_line_total
        FROM gst_credit_note_items cni
        JOIN gst_credit_notes cn ON cni.credit_note_id = cn.id
-       WHERE cn.invoice_id = $1 AND cn.company_id = $2 AND cn.status = 'ISSUED'
-       GROUP BY cni.invoice_item_id`,
-      [invoiceId, companyId]
+       WHERE cn.${parentFilterCol} = $1 AND cn.company_id = $2 AND cn.status = 'ISSUED'
+       GROUP BY ${priorItemCol}`,
+      [parentFilterVal, companyId]
     );
 
     const priorCreditsMap = new Map();
-    priorCreditsRes.rows.forEach(p => priorCreditsMap.set(p.invoice_item_id, p));
+    priorCreditsRes.rows.forEach(p => priorCreditsMap.set(p.item_key, p));
 
     // 6. Determine return lines and validate quantities
     const returnPlan = [];
@@ -397,23 +412,24 @@ async function issueCreditNote(companyId, userId, invoiceId, payload, idempotenc
     // 9. Persist credit note header
     const cnRes = await client.query(
       `INSERT INTO gst_credit_notes (
-         company_id, invoice_id, refund_voucher_id, credit_note_number, financial_year,
+         company_id, invoice_id, retained_record_id, refund_voucher_id, credit_note_number, financial_year,
          issue_date, original_invoice_number, original_invoice_date, place_of_supply_state,
          is_interstate, recipient_name, reason, reason_code,
          subtotal_gross, total_discount_amount, total_taxable_amount, total_cgst_amount,
          total_sgst_amount, total_igst_amount, total_cess_amount, rounding_adjustment,
          grand_total, status, created_by
        ) VALUES (
-         $1, $2, $3, $4, $5,
-         CURRENT_DATE, $6, $7, $8,
-         $9, $10, $11, $12,
-         $13, $14, $15, $16,
-         $17, $18, $19, '0.00',
-         $20, 'ISSUED', $21
+         $1, $2, $3, $4, $5, $6,
+         CURRENT_DATE, $7, $8, $9,
+         $10, $11, $12, $13,
+         $14, $15, $16, $17,
+         $18, $19, $20, '0.00',
+         $21, 'ISSUED', $22
        ) RETURNING *`,
       [
         companyId,
-        invoiceId,
+        effectiveInvoiceId,
+        effectiveRetainedRecordId,
         linkedVoucherId,
         creditNoteNumber,
         financialYear,
@@ -444,24 +460,25 @@ async function issueCreditNote(companyId, userId, invoiceId, payload, idempotenc
       const { origItem } = line;
       const iRes = await client.query(
         `INSERT INTO gst_credit_note_items (
-           company_id, credit_note_id, invoice_item_id, product_id, brand_id,
+           company_id, credit_note_id, invoice_item_id, retained_record_item_id, product_id, brand_id,
            item_name_snapshot, sku_snapshot, hsn_sac_code_snapshot,
            returned_quantity, unit_price, gross_amount, discount_amount,
            taxable_value, tax_rate_percentage, cgst_rate, cgst_amount,
            sgst_rate, sgst_amount, igst_rate, igst_amount,
            cess_rate, cess_amount, line_total
          ) VALUES (
-           $1, $2, $3, $4, $5,
-           $6, $7, $8,
-           $9, $10, $11, $12,
-           $13, $14, $15, $16,
-           $17, $18, $19, $20,
-           $21, $22, $23
+           $1, $2, $3, $4, $5, $6,
+           $7, $8, $9,
+           $10, $11, $12, $13,
+           $14, $15, $16, $17,
+           $18, $19, $20, $21,
+           $22, $23, $24
          ) RETURNING *`,
         [
           companyId,
           creditNote.id,
-          origItem.id,
+          isRetainedParent ? null : origItem.id,
+          isRetainedParent ? origItem.id : null,
           origItem.product_id,
           origItem.brand_id,
           origItem.item_name_snapshot,
@@ -510,7 +527,7 @@ async function issueCreditNote(companyId, userId, invoiceId, payload, idempotenc
         creditNoteNumber: creditNote.credit_note_number,
         financialYear: creditNote.financial_year,
         issueDate: creditNote.issue_date,
-        originalInvoiceId: invoice.id,
+        originalInvoiceId: invoice.original_invoice_id || invoice.id,
         originalInvoiceNumber: creditNote.original_invoice_number,
         originalInvoiceDate: creditNote.original_invoice_date,
         refundVoucherId: creditNote.refund_voucher_id,

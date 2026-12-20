@@ -155,6 +155,9 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [invoiceToDelete, setInvoiceToDelete] = useState(null);
   const [deleteReason, setDeleteReason] = useState('');
+  const [deleteClassification, setDeleteClassification] = useState('GENUINE_COMPLETED');
+  const [confirmPermanentDelete, setConfirmPermanentDelete] = useState(false);
+  const [reverseInventoryOnDelete, setReverseInventoryOnDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteFeedback, setDeleteFeedback] = useState(null);
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -490,22 +493,33 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
     setTimeout(() => setRefreshing(false), 400);
   };
 
-  // Delete an invoice (Admin soft-delete: preserves legal & financial data for audit)
   const handleDeleteInvoice = async () => {
+    if (deleting) return;
     if (!invoiceToDelete || !deleteReason.trim()) {
       alert('Please enter a valid reason for deleting this invoice.');
+      return;
+    }
+    if (!confirmPermanentDelete) {
+      alert('Please confirm that this permanent operational deletion is irreversible.');
       return;
     }
     setDeleting(true);
     setDeleteFeedback(null);
     try {
-      await api.billing.deleteInvoice(invoiceToDelete.id, deleteReason.trim());
-      setInvoices((prev) => prev.map((inv) => (inv.id === invoiceToDelete.id ? { ...inv, is_deleted: true } : inv)));
-      setDeleteFeedback({ type: 'success', message: `Invoice ${invoiceToDelete.invoice_number} successfully deleted.` });
+      await api.billing.deleteInvoice(invoiceToDelete.id, {
+        reason: deleteReason.trim(),
+        classification: deleteClassification,
+        confirmPermanent: true,
+        reverseInventory: deleteClassification === 'ACCIDENTAL_ENTRY' ? reverseInventoryOnDelete : false
+      });
+      setInvoices((prev) => prev.filter((inv) => inv.id !== invoiceToDelete.id));
+      setDeleteFeedback({ type: 'success', message: `Invoice ${invoiceToDelete.invoice_number} permanently deleted.` });
       setDeleteModalOpen(false);
       setInvoiceToDelete(null);
       setDeleteReason('');
-      await loadOrdersAndInvoices();
+      setConfirmPermanentDelete(false);
+      setReverseInventoryOnDelete(false);
+      await Promise.all([loadStats(), loadOrdersAndInvoices()]);
     } catch (err) {
       setDeleteFeedback({ type: 'error', message: err.message || 'Failed to delete invoice' });
       alert(err.message || 'Failed to delete invoice');
@@ -2051,20 +2065,54 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
           title={`Delete Invoice: ${invoiceToDelete.invoice_number}`}
           footer={
             <>
-              <Button variant="outline" onClick={() => setDeleteModalOpen(false)} disabled={deleting}>
+              <Button variant="outline" onClick={() => { setDeleteModalOpen(false); setConfirmPermanentDelete(false); }} disabled={deleting}>
                 Cancel
               </Button>
               <Button
                 variant="danger"
                 onClick={handleDeleteInvoice}
-                disabled={deleting || !deleteReason.trim()}
+                disabled={deleting || !deleteReason.trim() || !confirmPermanentDelete}
               >
-                {deleting ? 'Deleting...' : 'Delete Invoice'}
+                {deleting ? 'Deleting...' : 'Permanently Delete Invoice'}
               </Button>
             </>
           }
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div>
+              <label className="text-xs font-bold" style={{ display: 'block', marginBottom: '6px' }}>
+                Deletion Classification *
+              </label>
+              <select
+                className="input"
+                style={{ width: '100%', padding: '8px' }}
+                value={deleteClassification}
+                onChange={(e) => {
+                  setDeleteClassification(e.target.value);
+                  if (e.target.value !== 'ACCIDENTAL_ENTRY') setReverseInventoryOnDelete(false);
+                }}
+                disabled={deleting}
+              >
+                <option value="GENUINE_COMPLETED">Genuine Completed Bill (Retain Financial &amp; GST Records)</option>
+                <option value="ACCIDENTAL_ENTRY">Accidental / Erroneous Entry (Correct Entry &amp; Unprepared Stock)</option>
+              </select>
+              <p className="text-xs text-muted" style={{ marginTop: '6px' }}>
+                {deleteClassification === 'GENUINE_COMPLETED'
+                  ? 'Removes operational invoice from active POS tables while preserving genuine payments, GST records, and consumed inventory.'
+                  : 'Removes erroneous entry and non-gateway payment records; stock is preserved unless explicit reversal is checked below.'}
+              </p>
+              {deleteClassification === 'ACCIDENTAL_ENTRY' && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.82rem', marginTop: '8px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={reverseInventoryOnDelete}
+                    onChange={(e) => setReverseInventoryOnDelete(e.target.checked)}
+                    disabled={deleting}
+                  />
+                  <span>Reverse unprepared inventory stock deductions (only if ingredients were not consumed)</span>
+                </label>
+              )}
+            </div>
             <div>
               <label className="text-xs font-bold" style={{ display: 'block', marginBottom: '6px' }}>
                 Reason for Deletion *
@@ -2078,6 +2126,15 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                 disabled={deleting}
               />
             </div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.85rem', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={confirmPermanentDelete}
+                onChange={(e) => setConfirmPermanentDelete(e.target.checked)}
+                disabled={deleting}
+              />
+              <span>I understand this permanently removes the operational invoice and cannot be restored.</span>
+            </label>
           </div>
         </Modal>
       )}
