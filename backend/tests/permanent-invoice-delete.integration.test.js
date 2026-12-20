@@ -649,4 +649,161 @@ describe('Phase 3 Real PostgreSQL Integration: Safe Transactional Permanent Invo
     const restRes = await billingService.restoreInvoice(companyAId, adminUserId, legacyInv.invoiceId, { reason: 'Legacy restore' });
     assert.strictEqual(restRes.isDeleted, false);
   });
+
+  it('reproduces and permits permanent deletion of a finalized PAID invoice for a real non-test company while blocking ad-hoc item deletes', async () => {
+    const prodLikeCompanyId = crypto.randomUUID();
+    const prodLikeUserId = crypto.randomUUID();
+    const prodLikeInvId = crypto.randomUUID();
+    const prodLikeItemId = crypto.randomUUID();
+    const prodLikePayId = crypto.randomUUID();
+    const prodLikePrinterId = crypto.randomUUID();
+    const prodLikePrintJobId = crypto.randomUUID();
+    const uid = crypto.randomBytes(3).toString('hex').toUpperCase();
+
+    const roleRes = await pool.query(`SELECT id FROM roles WHERE code = 'ADMIN' LIMIT 1`);
+    await pool.query(
+      `INSERT INTO companies (id, legal_name, trade_name, gstin, phone, email, address_line1, city, state_name, state_code, pincode, is_active)
+       VALUES ($1, 'Eightight Cafe Prod Repro', '8it Cafe', $2, '+919800000088', $3, 'Main Rd', 'Kottakkal', 'Kerala', '32', '676503', TRUE)`,
+      [prodLikeCompanyId, `32AAA${uid}A1Z0`, `prodrepro_${uid}@cafe.local`]
+    );
+    await pool.query(
+      `INSERT INTO users (id, company_id, role_id, username, full_name, password_hash, is_active, token_version)
+       VALUES ($1, $2, $3, $4, 'Prod Repro Admin', 'hash', TRUE, 1)`,
+      [prodLikeUserId, prodLikeCompanyId, roleRes.rows[0].id, `prod_repro_${uid}`]
+    );
+    await pool.query(
+      `INSERT INTO printers (id, company_id, printer_code, printer_name, printer_role, connection_type, ip_address, port, paper_width_mm, characters_per_line, is_active)
+       VALUES ($1, $2, $3, 'Counter', 'COUNTER_RECEIPT', 'TCP_IP', '192.168.1.51', 9100, 80, 48, TRUE)`,
+      [prodLikePrinterId, prodLikeCompanyId, `PRN-PR-${uid}`]
+    );
+    await pool.query(
+      `INSERT INTO invoices (
+         id, company_id, cashier_id, invoice_number, financial_year, counter_code,
+         company_legal_name_snapshot, company_trade_name_snapshot, company_gstin_snapshot,
+         company_address_snapshot, company_state_code_snapshot, cashier_name_snapshot,
+         subtotal_gross, total_discount_amount, total_taxable_amount,
+         total_cgst_amount, total_sgst_amount, total_igst_amount, total_cess_amount,
+         rounding_adjustment, grand_total, payment_status, settled_at, order_type
+       ) VALUES (
+         $1, $2, $3, $4, '2026-27', 'COUNTER-01',
+         'Eightight Cafe Prod Repro', '8it Cafe', '32AAACA0000A1Z0',
+         'Main Rd', '32', 'Prod Repro Admin',
+         '260.00', '0.00', '247.62',
+         '6.19', '6.19', '0.00', '0.00',
+         '0.00', '260.00', 'PENDING', NULL, 'PARCEL'
+       )`,
+      [prodLikeInvId, prodLikeCompanyId, prodLikeUserId, `INV-REPRO-${uid}`]
+    );
+    const prodLikeBrandId = crypto.randomUUID();
+    const prodLikeCatId = crypto.randomUUID();
+    const prodLikeProdId = crypto.randomUUID();
+    await pool.query(`INSERT INTO brands (id, company_id, name, code, is_active) VALUES ($1, $2, '8it Cafe', '8C', TRUE)`, [prodLikeBrandId, prodLikeCompanyId]);
+    await pool.query(`INSERT INTO categories (id, company_id, brand_id, name, is_active) VALUES ($1, $2, $3, 'Snacks', TRUE)`, [prodLikeCatId, prodLikeCompanyId, prodLikeBrandId]);
+    const prodLikeTaxRes = await pool.query(
+      `INSERT INTO tax_rates (company_id, name, rate_percentage, cgst_rate, sgst_rate, igst_rate, is_active)
+       VALUES ($1, 'GST 5%', 5.00, 2.50, 2.50, 5.00, TRUE) RETURNING id`,
+      [prodLikeCompanyId]
+    );
+    await pool.query(
+      `INSERT INTO products (id, company_id, brand_id, category_id, tax_rate_id, sku, name, base_price, is_kitchen_item, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, 'Loaded Fries', 260.00, TRUE, TRUE)`,
+      [prodLikeProdId, prodLikeCompanyId, prodLikeBrandId, prodLikeCatId, prodLikeTaxRes.rows[0].id, `FRS-${uid}`]
+    );
+    await pool.query(
+      `INSERT INTO invoice_items (
+         id, company_id, invoice_id, product_id, brand_id,
+         brand_name_snapshot, brand_code_snapshot, item_name_snapshot, hsn_sac_code_snapshot, is_kitchen_item_snapshot,
+         quantity, unit_price, gross_amount, discount_amount, taxable_value,
+         tax_rate_percentage, cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount, line_total
+       ) VALUES (
+         $1, $2, $3, $4, $5,
+         '8it Cafe', '8C', 'Loaded Fries', '996331', TRUE,
+         1, '260.00', '260.00', '0.00', '247.62',
+         '5.00', '2.50', '6.19', '2.50', '6.19', '5.00', '0.00', '260.00'
+       )`,
+      [prodLikeItemId, prodLikeCompanyId, prodLikeInvId, prodLikeProdId, prodLikeBrandId]
+    );
+    await pool.query(
+      `INSERT INTO payments (id, company_id, invoice_id, payment_method, amount, tendered_amount, status)
+       VALUES ($1, $2, $3, 'CASH', '260.00', '260.00', 'SUCCESS')`,
+      [prodLikePayId, prodLikeCompanyId, prodLikeInvId]
+    );
+    await pool.query(
+      `UPDATE invoices SET payment_status = 'PAID', settled_at = clock_timestamp() WHERE id = $1`,
+      [prodLikeInvId]
+    );
+    await pool.query(
+      `INSERT INTO print_jobs (id, company_id, invoice_id, printer_id, payload, job_type, status)
+       VALUES ($1, $2, $3, $4, '{"title":"RECEIPT"}'::jsonb, 'RECEIPT', 'COMPLETED')`,
+      [prodLikePrintJobId, prodLikeCompanyId, prodLikeInvId, prodLikePrinterId]
+    );
+
+    try {
+      // Ad-hoc direct INSERT, UPDATE, and DELETE on finalized invoice_items must still be rejected by fn_invoice_items_guard
+      await assert.rejects(
+        () => pool.query(`DELETE FROM invoice_items WHERE id = $1`, [prodLikeItemId]),
+        /Cannot modify items of finalized invoice/
+      );
+      await assert.rejects(
+        () => pool.query(`UPDATE invoice_items SET quantity = 2 WHERE id = $1`, [prodLikeItemId]),
+        /Cannot modify items of finalized invoice/
+      );
+      await assert.rejects(
+        () => pool.query(
+          `INSERT INTO invoice_items (
+             company_id, invoice_id, product_id, brand_id,
+             brand_name_snapshot, brand_code_snapshot, item_name_snapshot, hsn_sac_code_snapshot, is_kitchen_item_snapshot,
+             quantity, unit_price, gross_amount, discount_amount, taxable_value,
+             tax_rate_percentage, cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount, line_total
+           ) VALUES ($1, $2, $3, $4, '8it Cafe', '8C', 'Extra', '996331', TRUE, 1, '10.00', '10.00', '0.00', '9.52', '5.00', '2.50', '0.24', '2.50', '0.24', '5.00', '0.00', '10.00')`,
+          [prodLikeCompanyId, prodLikeInvId, prodLikeProdId, prodLikeBrandId]
+        ),
+        /Cannot add items to finalized invoice/
+      );
+
+      // Verify SET LOCAL resets on rollback and does not leak across pooled connections
+      const leakClient = await pool.connect();
+      try {
+        await leakClient.query('BEGIN');
+        await leakClient.query(`SET LOCAL cafe.allow_permanent_invoice_delete = 'on'`);
+        await leakClient.query('ROLLBACK');
+        const afterRb = await leakClient.query(`SELECT current_setting('cafe.allow_permanent_invoice_delete', true) AS val`);
+        assert.notStrictEqual(afterRb.rows[0].val, 'on');
+      } finally {
+        leakClient.release();
+      }
+
+      // Transactional deleteInvoice must succeed and retain financial records
+      const res = await billingService.deleteInvoice(prodLikeCompanyId, prodLikeUserId, prodLikeInvId, {
+        reason: 'Production non-test company PAID delete verification',
+        classification: 'GENUINE_COMPLETED',
+        confirmPermanent: true
+      });
+      assert.strictEqual(res.hardDeleted, true);
+
+      // Verify SET LOCAL did not leak onto pool after COMMIT
+      const afterCommit = await pool.query(`SELECT current_setting('cafe.allow_permanent_invoice_delete', true) AS val`);
+      assert.notStrictEqual(afterCommit.rows[0].val, 'on');
+
+      const invLeft = await pool.query(`SELECT id FROM invoices WHERE id = $1`, [prodLikeInvId]);
+      assert.strictEqual(invLeft.rows.length, 0);
+      const retRow = await pool.query(`SELECT invoice_number FROM retained_financial_records WHERE original_invoice_id = $1`, [prodLikeInvId]);
+      assert.strictEqual(retRow.rows.length, 1);
+    } finally {
+      await pool.query(`SET LOCAL cafe.allow_test_cleanup = 'on'`).catch(() => {});
+      await pool.query(`DELETE FROM payments WHERE company_id = $1`, [prodLikeCompanyId]).catch(() => {});
+      await pool.query(`DELETE FROM retained_financial_records WHERE company_id = $1`, [prodLikeCompanyId]).catch(() => {});
+      await pool.query(`DELETE FROM print_jobs WHERE company_id = $1`, [prodLikeCompanyId]).catch(() => {});
+      await pool.query(`DELETE FROM invoice_items WHERE company_id = $1`, [prodLikeCompanyId]).catch(() => {});
+      await pool.query(`DELETE FROM invoices WHERE company_id = $1`, [prodLikeCompanyId]).catch(() => {});
+      await pool.query(`DELETE FROM printers WHERE company_id = $1`, [prodLikeCompanyId]).catch(() => {});
+      await pool.query(`DELETE FROM products WHERE company_id = $1`, [prodLikeCompanyId]).catch(() => {});
+      await pool.query(`DELETE FROM tax_rates WHERE company_id = $1`, [prodLikeCompanyId]).catch(() => {});
+      await pool.query(`DELETE FROM categories WHERE company_id = $1`, [prodLikeCompanyId]).catch(() => {});
+      await pool.query(`DELETE FROM brands WHERE company_id = $1`, [prodLikeCompanyId]).catch(() => {});
+      await pool.query(`DELETE FROM audit_logs WHERE company_id = $1`, [prodLikeCompanyId]).catch(() => {});
+      await pool.query(`DELETE FROM users WHERE company_id = $1`, [prodLikeCompanyId]).catch(() => {});
+      await pool.query(`DELETE FROM companies WHERE id = $1`, [prodLikeCompanyId]).catch(() => {});
+    }
+  });
 });

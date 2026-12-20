@@ -1497,6 +1497,8 @@ async function deleteInvoice(companyId, userId, invoiceId, payload = {}) {
     }
 
     // 5. Physically delete operational invoice_items and invoices row
+    // Transaction-local GUC authorizes fn_invoice_items_guard() ONLY inside this validated transaction.
+    await client.query(`SET LOCAL cafe.allow_permanent_invoice_delete = 'on'`);
     await client.query(
       `DELETE FROM invoice_items WHERE invoice_id = $1 AND company_id = $2`,
       [invoiceId, companyId]
