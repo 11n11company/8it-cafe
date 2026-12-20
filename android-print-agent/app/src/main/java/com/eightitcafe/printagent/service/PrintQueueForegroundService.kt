@@ -23,6 +23,7 @@ import com.eightitcafe.printagent.network.AgentSession
 import com.eightitcafe.printagent.network.ApiClient
 import com.eightitcafe.printagent.network.NetworkConnectivityMonitor
 import com.eightitcafe.printagent.network.PrintTransmissionResult
+import com.eightitcafe.printagent.network.RealtimeWakeupClient
 import com.eightitcafe.printagent.network.SessionResult
 import com.eightitcafe.printagent.network.TcpPrinterClient
 import com.eightitcafe.printagent.transport.PrinterTransport
@@ -32,9 +33,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Reliable Android Foreground Service for Wi-Fi Thermal Print Queue Processing.
@@ -45,7 +48,12 @@ import kotlinx.coroutines.launch
 class PrintQueueForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var workerJob: Job? = null
+    private var heartbeatJob: Job? = null
+    private var kitchenWorkerJob: Job? = null
+    private var cashierWorkerJob: Job? = null
+    private var realtimeWakeupClient: RealtimeWakeupClient? = null
+    private val kitchenWakeupChannel = Channel<Unit>(Channel.CONFLATED)
+    private val cashierWakeupChannel = Channel<Unit>(Channel.CONFLATED)
     private var wakeLock: PowerManager.WakeLock? = null
 
     private lateinit var prefs: AppPreferences
@@ -131,11 +139,35 @@ class PrintQueueForegroundService : Service() {
 
         networkMonitor.startMonitoring()
 
-        workerJob = serviceScope.launch {
-            runQueueWorker()
+        if (!prefs.isAgentConfigured) {
+            haltForCredentials("Agent not configured: enter the company ID, agent code and the credential issued by your administrator.")
+            return
         }
 
-        broadcastLog("Print Agent Foreground Service started. Network status: ${if (isNetworkOnline) "ONLINE" else "OFFLINE"}.")
+        realtimeWakeupClient = RealtimeWakeupClient(
+            baseUrlProvider = { prefs.serverUrl },
+            agentSession = agentSession,
+            scope = serviceScope,
+            onWakeup = { roleHint ->
+                when (roleHint) {
+                    "KITCHEN_KOT" -> kitchenWakeupChannel.trySend(Unit)
+                    "COUNTER_RECEIPT" -> if (!prefs.isWaiterDevice) cashierWakeupChannel.trySend(Unit)
+                    else -> {
+                        kitchenWakeupChannel.trySend(Unit)
+                        if (!prefs.isWaiterDevice) cashierWakeupChannel.trySend(Unit)
+                    }
+                }
+            },
+            onLog = { msg -> broadcastLog(msg) }
+        ).also { it.start() }
+
+        heartbeatJob = serviceScope.launch { runHeartbeatAndRecoveryLoop() }
+        kitchenWorkerJob = serviceScope.launch { runRoleWorker("KITCHEN_KOT", kitchenWakeupChannel) }
+        if (!prefs.isWaiterDevice) {
+            cashierWorkerJob = serviceScope.launch { runRoleWorker("COUNTER_RECEIPT", cashierWakeupChannel) }
+        }
+
+        broadcastLog("Print Agent Foreground Service started (independent workers + WS wakeup). Network: ${if (isNetworkOnline) "ONLINE" else "OFFLINE"}.")
     }
 
     private fun stopForegroundService() {
@@ -144,9 +176,16 @@ class PrintQueueForegroundService : Service() {
         prefs.isServiceEnabled = false
 
         networkMonitor.stopMonitoring()
+        realtimeWakeupClient?.stop()
+        realtimeWakeupClient = null
 
-        workerJob?.cancel()
-        workerJob = null
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        kitchenWorkerJob?.cancel()
+        kitchenWorkerJob = null
+        cashierWorkerJob?.cancel()
+        cashierWorkerJob = null
+        tcpClient.closeAllConnections()
 
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
@@ -166,11 +205,15 @@ class PrintQueueForegroundService : Service() {
         if (connected) {
             broadcastLog("✓ Network reconnected: automatic cloud synchronization resumed.")
             updateNotification("Print Daemon: Online (Polling)")
+            realtimeWakeupClient?.onNetworkRestored()
+            kitchenWakeupChannel.trySend(Unit)
+            if (!prefs.isWaiterDevice) cashierWakeupChannel.trySend(Unit)
             serviceScope.launch {
                 recoverPendingAcknowledgements()
             }
         } else {
             isHeartbeatHealthy = false
+            tcpClient.closeAllConnections()
             broadcastLog("⚠️ Network connection lost: paused queue polling until Wi-Fi reconnects.")
             updateNotification("Print Daemon: Offline (Waiting for Wi-Fi)")
         }
@@ -217,69 +260,77 @@ class PrintQueueForegroundService : Service() {
         }
     }
 
-    /**
-     * Main worker loop for queue polling, duplicate prevention, and printing.
-     */
-    private suspend fun runQueueWorker() {
-        var consecutiveErrors = 0
-        var lastHeartbeatTime = 0L
-        var lastRecoveryTime = 0L
-
-        if (!prefs.isAgentConfigured) {
-            haltForCredentials("Agent not configured: enter the company ID, agent code and the credential issued by your administrator.")
-            return
-        }
-
-        // On initial startup, recover any pending acknowledgements
+    private suspend fun runHeartbeatAndRecoveryLoop() {
         recoverPendingAcknowledgements()
+        var lastRecoveryTime = System.currentTimeMillis()
+        while (serviceScope.isActive && isRunning) {
+            if (!isNetworkOnline) {
+                delay(2000L)
+                continue
+            }
+            val now = System.currentTimeMillis()
+            when (val hb = agentSession.call { token -> apiClient.sendHeartbeat(token) }) {
+                is SessionResult.Ok -> {
+                    isHeartbeatHealthy = true
+                    lastHeartbeatSuccessMs = now
+                    updateNotification("Print Daemon: Online • Active")
+                }
+                is SessionResult.CredentialsRejected -> {
+                    isHeartbeatHealthy = false
+                    haltForCredentials(hb.message)
+                    return
+                }
+                is SessionResult.Unavailable -> {
+                    isHeartbeatHealthy = false
+                    updateNotification("Print Daemon: Heartbeat Warning")
+                }
+            }
+            if (now - lastRecoveryTime > 60_000L) {
+                recoverPendingAcknowledgements()
+                lastRecoveryTime = now
+            }
+            delay(30_000L)
+        }
+    }
+
+    /**
+     * Independent bounded per-role worker:
+     * - Drains consecutive batches continuously with zero delay when hasMore is true
+     * - Uses 20s safety poll when WebSocket wakeup is connected, else 1.5s fallback poll
+     * - Applies controlled backoff on server/network errors
+     */
+    private suspend fun runRoleWorker(printerRole: String, wakeupChannel: Channel<Unit>) {
+        var consecutiveErrors = 0
+        val batchLimit = 3
 
         while (serviceScope.isActive && isRunning) {
             if (!isNetworkOnline) {
                 delay(2000L)
                 continue
             }
+
+            var shouldDrainImmediately = false
             try {
-                val now = System.currentTimeMillis()
-
-                // 1. Periodic heartbeat ping (every 30 seconds)
-                if (now - lastHeartbeatTime > 30_000L) {
-                    when (val hb = agentSession.call { token -> apiClient.sendHeartbeat(token) }) {
-                        is SessionResult.Ok -> {
-                            isHeartbeatHealthy = true
-                            lastHeartbeatSuccessMs = now
-                            lastHeartbeatTime = now
-                            broadcastLog("✓ Heartbeat acknowledged by server.")
-                            updateNotification("Print Daemon: Online • Active")
-                        }
-                        is SessionResult.CredentialsRejected -> {
-                            isHeartbeatHealthy = false
-                            haltForCredentials(hb.message)
-                            return
-                        }
-                        is SessionResult.Unavailable -> {
-                            isHeartbeatHealthy = false
-                            broadcastLog("⚠️ Heartbeat failed: ${hb.message}. Retrying in 10s...")
-                            lastHeartbeatTime = now - 20_000L // Retry in 10s
-                            updateNotification("Print Daemon: Heartbeat Warning")
-                        }
+                when (
+                    val poll = agentSession.call { token ->
+                        apiClient.pollClaimBatch(
+                            token = token,
+                            limit = batchLimit,
+                            leaseSeconds = 60,
+                            printerRole = printerRole
+                        )
                     }
-                }
-
-                // 2. Periodic acknowledgement recovery (every 60 seconds)
-                if (now - lastRecoveryTime > 60_000L) {
-                    recoverPendingAcknowledgements()
-                    lastRecoveryTime = now
-                }
-
-                // 3. Poll cloud queue with dynamic batch lease
-                when (val poll = agentSession.call { token -> apiClient.pollClaimJobs(token, limit = 5, leaseSeconds = 60) }) {
+                ) {
                     is SessionResult.Ok -> {
                         consecutiveErrors = 0
-                        val jobs = poll.value
-                        if (jobs.isNotEmpty()) {
-                            broadcastLog("Claimed ${jobs.size} print job(s) from queue.")
-                            for (job in jobs) {
+                        val batch = poll.value
+                        if (batch.jobs.isNotEmpty()) {
+                            broadcastLog("[$printerRole] Claimed ${batch.jobs.size} job(s) (hasMore=${batch.hasMore}).")
+                            for (job in batch.jobs) {
                                 if (!processPrintJob(job)) return
+                            }
+                            if (batch.hasMore || batch.jobs.size >= batchLimit) {
+                                shouldDrainImmediately = true
                             }
                         }
                     }
@@ -291,17 +342,25 @@ class PrintQueueForegroundService : Service() {
                         consecutiveErrors++
                         val exponential = 1000L shl (consecutiveErrors - 1).coerceAtMost(6)
                         val backoff = maxOf(poll.retryAfterMs ?: 0L, exponential.coerceAtMost(60_000L))
-                        broadcastLog("Queue poll error: ${poll.message}. Retrying in ${backoff / 1000}s...")
+                        broadcastLog("[$printerRole] Queue poll error: ${poll.message}. Retrying in ${backoff / 1000}s...")
                         delay(backoff)
+                        continue
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                broadcastLog("Worker unexpected error: ${e.javaClass.simpleName}")
+                broadcastLog("[$printerRole] Worker unexpected error: ${e.javaClass.simpleName}")
             }
 
-            delay(prefs.pollIntervalMs)
+            if (shouldDrainImmediately) {
+                continue
+            }
+
+            val waitMs = if (realtimeWakeupClient?.isConnected == true) 20_000L else prefs.pollIntervalMs
+            withTimeoutOrNull(waitMs) {
+                wakeupChannel.receive()
+            }
         }
     }
 

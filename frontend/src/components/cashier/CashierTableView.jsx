@@ -14,6 +14,7 @@ export function CashierTableView({ company, onOpenPos = null }) {
   // Selected table for settlement / details drawer
   const [selectedTable, setSelectedTable] = useState(null);
   const [sessionDetails, setSessionDetails] = useState(null);
+  const pendingRefreshRef = useRef(false);
   const [kotsList, setKotsList] = useState([]);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [calcPreview, setCalcPreview] = useState(null);
@@ -42,6 +43,16 @@ export function CashierTableView({ company, onOpenPos = null }) {
 
   const checkoutModalOpenRef = useRef(checkoutModalOpen);
   checkoutModalOpenRef.current = checkoutModalOpen;
+
+  useEffect(() => {
+    if (!checkoutModalOpen && pendingRefreshRef.current) {
+      pendingRefreshRef.current = false;
+      fetchTables({ noRetry: true });
+      if (selectedTableRef.current) {
+        loadTableDetails(selectedTableRef.current, true);
+      }
+    }
+  }, [checkoutModalOpen, fetchTables, loadTableDetails]);
 
   const sessionDetailsRef = useRef(sessionDetails);
   sessionDetailsRef.current = sessionDetails;
@@ -185,11 +196,13 @@ export function CashierTableView({ company, onOpenPos = null }) {
       : null;
 
     const unsubRealtime = subscribeRealtime(
-      ['table.updated', 'kot.created', 'kot.cancelled', 'sale.completed', 'realtime.resync'],
+      ['table.updated', 'order.updated', 'kot.created', 'kot.cancelled', 'sale.completed', 'realtime.resync'],
       () => {
         fetchTables({ noRetry: true });
         const currentTable = selectedTableRef.current;
-        if (currentTable && !checkoutModalOpenRef.current) {
+        if (checkoutModalOpenRef.current) {
+          pendingRefreshRef.current = true;
+        } else if (currentTable) {
           loadTableDetails(currentTable, true);
         }
       }

@@ -1,12 +1,15 @@
 package com.eightitcafe.printagent.network
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Result of ESC/POS DLE EOT printer status interrogation.
@@ -50,8 +53,56 @@ sealed class PrintTransmissionResult {
 class TcpPrinterClient(
     private val connectTimeoutMs: Int = 3000,
     private val writeTimeoutMs: Int = 5000,
-    private val statusTimeoutMs: Int = 1500
+    private val statusTimeoutMs: Int = 1500,
+    private val enableConnectionPool: Boolean = true,
+    private val idleTimeoutMs: Long = 15_000L
 ) {
+    private data class PooledSocket(
+        val socket: Socket,
+        var lastUsedAtMs: Long
+    )
+
+    private val endpointLocks = ConcurrentHashMap<String, Mutex>()
+    private val socketPool = ConcurrentHashMap<String, PooledSocket>()
+
+    private fun lockFor(ip: String, port: Int): Mutex =
+        endpointLocks.computeIfAbsent("$ip:$port") { Mutex() }
+
+    fun closeAllConnections() {
+        for ((key, pooled) in socketPool.entries) {
+            socketPool.remove(key)
+            try {
+                pooled.socket.close()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun acquireOrCreateSocket(ip: String, port: Int): Pair<Socket, Boolean> {
+        val key = "$ip:$port"
+        if (enableConnectionPool) {
+            val pooled = socketPool.remove(key)
+            if (pooled != null) {
+                val ageMs = System.currentTimeMillis() - pooled.lastUsedAtMs
+                val s = pooled.socket
+                if (ageMs <= idleTimeoutMs && !s.isClosed && s.isConnected && !s.isInputShutdown && !s.isOutputShutdown) {
+                    return s to true
+                }
+                try { s.close() } catch (_: Exception) {}
+            }
+        }
+        val fresh = Socket()
+        fresh.connect(InetSocketAddress(ip, port), connectTimeoutMs)
+        fresh.soTimeout = writeTimeoutMs
+        return fresh to false
+    }
+
+    private fun releaseOrCloseSocket(ip: String, port: Int, socket: Socket, keepOpen: Boolean) {
+        if (enableConnectionPool && keepOpen && !socket.isClosed && socket.isConnected) {
+            socketPool["$ip:$port"] = PooledSocket(socket, System.currentTimeMillis())
+        } else {
+            try { socket.close() } catch (_: Exception) {}
+        }
+    }
 
     /**
      * Test raw TCP handshake to verify printer IP and port accessibility on the local Wi-Fi.
@@ -133,93 +184,101 @@ class TcpPrinterClient(
         port: Int,
         data: ByteArray,
         checkStatusBeforePrint: Boolean = true
-    ): PrintTransmissionResult = withContext(Dispatchers.IO) {
-        val socket = Socket()
-        var connected = false
-        try {
-            val address = InetSocketAddress(ip, port)
-            socket.connect(address, connectTimeoutMs)
-            connected = true
-            socket.soTimeout = writeTimeoutMs
+    ): PrintTransmissionResult = lockFor(ip, port).withLock {
+        withContext(Dispatchers.IO) {
+            var socket: Socket? = null
+            var reused = false
+            var writeStarted = false
+            var keepOpen = false
 
-            var statusConfirmed = false
+            try {
+                val acquired = acquireOrCreateSocket(ip, port)
+                socket = acquired.first
+                reused = acquired.second
+                socket.soTimeout = writeTimeoutMs
 
-            // Optional hardware status interrogation before writing
-            if (checkStatusBeforePrint) {
-                when (val status = queryStatusOnSocket(socket)) {
-                    is PrinterStatusResult.Ready -> {
-                        statusConfirmed = true
+                var statusConfirmed = false
+                if (checkStatusBeforePrint) {
+                    var status = queryStatusOnSocket(socket)
+                    // If a pooled socket timed out or broke before writing, fall back to a fresh socket once
+                    if (reused && status is PrinterStatusResult.UnsupportedOrTimeout) {
+                        try { socket.close() } catch (_: Exception) {}
+                        socket = Socket().apply {
+                            connect(InetSocketAddress(ip, port), connectTimeoutMs)
+                            soTimeout = writeTimeoutMs
+                        }
+                        reused = false
+                        status = queryStatusOnSocket(socket)
                     }
-                    is PrinterStatusResult.CoverOpen -> {
-                        return@withContext PrintTransmissionResult.Failure(
+
+                    when (status) {
+                        is PrinterStatusResult.Ready -> statusConfirmed = true
+                        is PrinterStatusResult.CoverOpen -> return@withContext PrintTransmissionResult.Failure(
                             errorCode = "PRINTER_COVER_OPEN",
                             message = status.message,
                             isRetryable = true
                         )
-                    }
-                    is PrinterStatusResult.PaperOut -> {
-                        return@withContext PrintTransmissionResult.Failure(
+                        is PrinterStatusResult.PaperOut -> return@withContext PrintTransmissionResult.Failure(
                             errorCode = "PRINTER_PAPER_OUT",
                             message = status.message,
                             isRetryable = true
                         )
-                    }
-                    is PrinterStatusResult.Offline -> {
-                        return@withContext PrintTransmissionResult.Failure(
+                        is PrinterStatusResult.Offline -> return@withContext PrintTransmissionResult.Failure(
                             errorCode = "PRINTER_OFFLINE",
                             message = status.message,
                             isRetryable = true
                         )
-                    }
-                    is PrinterStatusResult.HardwareError -> {
-                        return@withContext PrintTransmissionResult.Failure(
+                        is PrinterStatusResult.HardwareError -> return@withContext PrintTransmissionResult.Failure(
                             errorCode = status.code,
                             message = status.message,
                             isRetryable = true
                         )
-                    }
-                    is PrinterStatusResult.UnsupportedOrTimeout -> {
-                        // Unidirectional budget printer: cannot confirm physical status before print
-                        statusConfirmed = false
+                        is PrinterStatusResult.UnsupportedOrTimeout -> statusConfirmed = false
                     }
                 }
-            }
 
-            // Transmit bytes
-            val out: OutputStream = socket.getOutputStream()
-            out.write(data)
-            out.flush()
+                socket.soTimeout = writeTimeoutMs
+                val out: OutputStream = socket.getOutputStream()
+                writeStarted = true
+                out.write(data)
+                out.flush()
+                keepOpen = enableConnectionPool
 
-            val executionState = if (statusConfirmed) "PRINTER_STATUS_CONFIRMED" else "SENT_TO_PRINTER"
-            PrintTransmissionResult.Success(
-                bytesWritten = data.size,
-                statusConfirmed = statusConfirmed,
-                executionState = executionState
-            )
-        } catch (e: SocketTimeoutException) {
-            if (connected) {
-                // Connected, but socket timed out during write: bytes may have been partially buffered by printer!
-                PrintTransmissionResult.Uncertain(
-                    errorCode = "SOCKET_TIMEOUT_DURING_WRITE",
-                    message = "Socket timed out during write to $ip:$port. Physical print outcome uncertain."
+                val executionState = if (statusConfirmed) "PRINTER_STATUS_CONFIRMED" else "SENT_TO_PRINTER"
+                PrintTransmissionResult.Success(
+                    bytesWritten = data.size,
+                    statusConfirmed = statusConfirmed,
+                    executionState = executionState
                 )
-            } else {
-                PrintTransmissionResult.Failure(
-                    errorCode = "SOCKET_CONNECT_TIMEOUT",
-                    message = "Connection to printer $ip:$port timed out after ${connectTimeoutMs}ms.",
-                    isRetryable = true
-                )
+            } catch (e: SocketTimeoutException) {
+                if (writeStarted) {
+                    PrintTransmissionResult.Uncertain(
+                        errorCode = "SOCKET_TIMEOUT_DURING_WRITE",
+                        message = "Socket timed out during write to $ip:$port. Physical print outcome uncertain."
+                    )
+                } else {
+                    PrintTransmissionResult.Failure(
+                        errorCode = "SOCKET_CONNECT_TIMEOUT",
+                        message = "Connection to printer $ip:$port timed out after ${connectTimeoutMs}ms.",
+                        isRetryable = true
+                    )
+                }
+            } catch (e: Exception) {
+                if (writeStarted) {
+                    PrintTransmissionResult.Uncertain(
+                        errorCode = "SOCKET_WRITE_INTERRUPTED",
+                        message = "Connection interrupted during write to $ip:$port: ${e.message}"
+                    )
+                } else {
+                    PrintTransmissionResult.Failure(
+                        errorCode = "PRINTER_SOCKET_ERROR",
+                        message = "Printer transmission error ($ip:$port): ${e.message}",
+                        isRetryable = true
+                    )
+                }
+            } finally {
+                socket?.let { releaseOrCloseSocket(ip, port, it, keepOpen) }
             }
-        } catch (e: Exception) {
-            PrintTransmissionResult.Failure(
-                errorCode = "PRINTER_SOCKET_ERROR",
-                message = "Printer transmission error ($ip:$port): ${e.message}",
-                isRetryable = true
-            )
-        } finally {
-            try {
-                socket.close()
-            } catch (_: Exception) {}
         }
     }
 }

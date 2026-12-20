@@ -5,7 +5,7 @@ const logger = require('../utils/logger');
 const EVENT_VERSION = 1;
 const REALTIME_CHANNEL = 'cafe_realtime_events';
 const DEFAULT_TICKET_TTL_SECONDS = 30;
-const REPLAY_LOOKBACK_SEQ = 50;
+const REPLAY_LOOKBACK_SEQ = 200;
 const DEFAULT_EVENT_RETENTION_HOURS = 24;
 
 const EVENT_CONTRACTS = Object.freeze({
@@ -177,7 +177,10 @@ async function fetchEventsSince(
 
   const minSeqRaw = minRes.rows[0]?.min_seq;
   const minSeq = minSeqRaw !== null && minSeqRaw !== undefined ? Number(minSeqRaw) : null;
-  const requiresFullResync = Boolean(safeSeq > 0 && minSeq !== null && safeSeq < (minSeq - 1));
+  const requiresFullResync = Boolean(
+    (safeSeq > 0 && minSeq !== null && safeSeq < (minSeq - 1)) ||
+    res.rows.length >= safeLimit
+  );
 
   const principal = { companyId, principalType, roleCode, tableSessionId };
   const events = [];

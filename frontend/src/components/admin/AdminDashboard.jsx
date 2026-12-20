@@ -509,13 +509,13 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
       : null;
 
     const unsubOrders = subscribeRealtime(
-      ['sale.completed', 'invoice.created', 'invoice.deleted', 'invoice.refunded', 'payment.updated'],
+      ['sale.completed', 'invoice.created', 'invoice.deleted', 'invoice.refunded', 'payment.updated', 'table.updated', 'loyalty.updated'],
       () => loadOrdersAndInvoices({ noRetry: true })
     );
     const unsubKots = subscribeRealtime(['kot.created', 'kot.cancelled'], () =>
       loadKots({ noRetry: true })
     );
-    const unsubStats = subscribeRealtime(['reports.invalidate'], () =>
+    const unsubStats = subscribeRealtime(['reports.invalidate', 'inventory.updated'], () =>
       loadStats({ noRetry: true })
     );
     const unsubResync = subscribeRealtime(['realtime.resync'], () => {

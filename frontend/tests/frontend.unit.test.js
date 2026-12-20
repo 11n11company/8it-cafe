@@ -1973,10 +1973,12 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.strictEqual(client.status, 'disconnected');
     });
 
-    it('35.2 RealtimeClient handles 503 REALTIME_DISABLED gracefully', async () => {
+    it('35.2 RealtimeClient handles 503 REALTIME_DISABLED gracefully without ticket storms', async () => {
       const { RealtimeClient } = await import('../src/services/realtime.js');
+      let ticketAttempts = 0;
       const client = new RealtimeClient({
         fetchTicket: async () => {
+          ticketAttempts += 1;
           const err = new Error('Disabled');
           err.status = 503;
           err.code = 'REALTIME_DISABLED';
@@ -1987,6 +1989,13 @@ describe('Frontend POS & Administration Interface Tests', () => {
       });
       await client.connect({ companyId: 'c1', userId: 'u1', roleCode: 'ADMIN' });
       assert.strictEqual(client.status, 'disabled');
+      assert.strictEqual(ticketAttempts, 1);
+
+      // Subsequent visibility change or reconnect attempt within cooldown must NOT storm /ticket
+      client.handleVisibilityChange(false);
+      await client.connect({ companyId: 'c1', userId: 'u1', roleCode: 'ADMIN' });
+      assert.strictEqual(ticketAttempts, 1);
+
       client.disconnect();
     });
   });

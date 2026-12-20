@@ -209,11 +209,17 @@ function createPrinterRouter(dependencies = {}) {
       agentId: req.agent.id,
       agentDeviceType: req.agent.deviceType,
       printerId: req.query.printerId || null,
+      printerRole: req.query.printerRole || null,
       limit: parseInt(req.query.limit, 10) || 5,
       requestedLeaseSeconds: req.query.leaseSeconds ? parseInt(req.query.leaseSeconds, 10) : null
     });
     const leaseDurationSeconds = jobs.length > 0 ? jobs[0].leaseDurationSeconds : 30;
-    return ok(res, req, { count: jobs.length, leaseDurationSeconds, jobs });
+    return ok(res, req, {
+      count: jobs.length,
+      leaseDurationSeconds,
+      hasMore: Boolean(jobs.hasMore),
+      jobs
+    });
   }));
 
   router.post('/agents/jobs/:jobId/complete', agentAuthenticate, handle('ACK_FAILED', async (req, res) => {

@@ -17,6 +17,7 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
   const [session, setSession] = useState(table.activeSession);
   const [items, setItems] = useState(table.activeSession?.items || []);
   const [leaving, setLeaving] = useState(false);
+  const pendingRefreshRef = React.useRef(false);
 
   // Leaving an order with no items frees the table again (no "Occupied" table with an empty order)
   const handleBack = async () => {
@@ -216,15 +217,23 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
       : null;
 
     const unsubRealtime = subscribeRealtime(
-      ['table.updated', 'kot.created', 'kot.cancelled', 'sale.completed', 'realtime.resync'],
+      ['table.updated', 'order.updated', 'kot.created', 'kot.cancelled', 'sale.completed', 'menu.availability_changed', 'realtime.resync'],
       (evt) => {
-        if (actionLoading) return;
         if (evt.type !== 'realtime.resync' && session?.id && evt.tableSessionId && evt.tableSessionId !== session.id) {
+          return;
+        }
+        if (actionLoading) {
+          pendingRefreshRef.current = true;
           return;
         }
         refreshTableDetails();
       }
     );
+
+    if (!actionLoading && pendingRefreshRef.current) {
+      pendingRefreshRef.current = false;
+      refreshTableDetails();
+    }
 
     return () => {
       if (timer) clearInterval(timer);

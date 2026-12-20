@@ -56,6 +56,7 @@ export class RealtimeClient {
     this.seenEventIds = new Set();
     this.subscribers = new Set(); // { eventTypes: Set<string>|null, handler: fn }
     this.statusListeners = new Set();
+    this.disabledCooldownUntil = 0;
     this.disposed = false;
   }
 
@@ -193,6 +194,9 @@ export class RealtimeClient {
     if (this.principalKey === nextKey && (this.ws || this.connectPromise)) {
       return this.connectPromise;
     }
+    if (this.status === 'disabled' && Date.now() < this.disabledCooldownUntil) {
+      return null;
+    }
 
     if (this.principalKey && this.principalKey !== nextKey) {
       this.disconnect();
@@ -263,6 +267,7 @@ export class RealtimeClient {
         };
       } catch (err) {
         if (err?.code === 'REALTIME_DISABLED' || err?.status === 503) {
+          this.disabledCooldownUntil = Date.now() + 5 * 60 * 1000;
           this.setStatus('disabled');
         } else {
           this.setStatus('disconnected');
@@ -281,7 +286,8 @@ export class RealtimeClient {
   handleVisibilityChange(isHidden) {
     if (isHidden) return;
     if (!this.principalKey || this.disposed) return;
-    if (this.status === 'disconnected' && !this.ws && !this.connectPromise) {
+    if (this.status === 'disabled' && Date.now() < this.disabledCooldownUntil) return;
+    if ((this.status === 'disconnected' || this.status === 'disabled') && !this.ws && !this.connectPromise) {
       if (this.reconnectTimer) {
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
@@ -298,6 +304,7 @@ export class RealtimeClient {
     this.hasConnectedOnce = false;
     this.reconnectAttempt = 0;
     this.lastSeq = 0;
+    this.disabledCooldownUntil = 0;
     this.seenEventIds.clear();
 
     if (this.reconnectTimer) {
