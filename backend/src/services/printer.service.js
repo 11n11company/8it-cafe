@@ -515,11 +515,25 @@ async function claimNextPrintJobs({ companyId, agentId, agentDeviceType = 'CASHI
   try {
     await client.query('BEGIN');
 
-    // Serialize claim transactions per physical printer/role so Kitchen KOT and Cashier Receipt
-    // claims never block each other while preventing concurrent claims on the same printer.
-    const lockScope = printerId || normalizedRole || 'ALL';
-    const claimLockHash = crypto.createHash('sha256').update(`${companyId}:print_claim:${lockScope}`).digest().readInt32BE(0);
-    await client.query('SELECT pg_advisory_xact_lock($1)', [claimLockHash]);
+    // Serialize claim transactions per role (and acquire both in fixed alphabetical order for
+    // unfiltered legacy requests) so role-filtered and legacy claims never bypass exclusion,
+    // while Kitchen KOT and Cashier Receipt claims never block each other.
+    let rolesToLock = [];
+    if (normalizedRole) {
+      rolesToLock = [normalizedRole];
+    } else if (printerId) {
+      const pRoleRes = await client.query(
+        `SELECT printer_role FROM printers WHERE id = $1 AND company_id = $2`,
+        [printerId, companyId]
+      );
+      rolesToLock = [pRoleRes.rows[0]?.printer_role || 'KITCHEN_KOT'];
+    } else {
+      rolesToLock = ['COUNTER_RECEIPT', 'KITCHEN_KOT'];
+    }
+    for (const rLock of rolesToLock) {
+      const claimLockHash = crypto.createHash('sha256').update(`${companyId}:print_claim:${rLock}`).digest().readInt32BE(0);
+      await client.query('SELECT pg_advisory_xact_lock($1)', [claimLockHash]);
+    }
 
     // 1. SWEEP: Auto-fail expired claimed jobs that reached or exceeded max_attempts.
     // Prevents jobs whose agent died from remaining CLAIMED indefinitely.
@@ -569,10 +583,14 @@ async function claimNextPrintJobs({ companyId, agentId, agentDeviceType = 'CASHI
          AND NOT EXISTS (
            SELECT 1
            FROM print_jobs active
+           JOIN printers active_p ON active_p.id = active.printer_id
            WHERE active.company_id = pj.company_id
-             AND active.printer_id = pj.printer_id
              AND active.status = 'CLAIMED'
              AND active.lock_expires_at >= clock_timestamp()
+             AND (
+               active.printer_id = pj.printer_id
+               OR (active_p.ip_address = p.ip_address AND active_p.port = p.port)
+             )
          )
        ORDER BY pj.created_at ASC, pj.id ASC
        LIMIT $3

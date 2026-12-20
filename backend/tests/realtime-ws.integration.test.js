@@ -624,4 +624,45 @@ describe('Phase A Real-Time WebSocket & PG LISTEN/NOTIFY Integration Tests', () 
     });
     assert.equal(typeof resyncCheck.requiresFullResync, 'boolean');
   });
+
+  it('triggers requiresFullResync when a delayed tx commits >200 sequences behind latest cursor', async () => {
+    const delayedClient = await pool.connect();
+    const bulkClient = await pool.connect();
+    try {
+      await delayedClient.query('BEGIN');
+      const delayedEvt = await publishEventTx(delayedClient, {
+        companyId: companyAId,
+        eventType: 'table.updated',
+        aggregateId: crypto.randomUUID(),
+        payload: { delayed: true }
+      });
+
+      // Commit 210 intervening events
+      await bulkClient.query('BEGIN');
+      let latestSeq = delayedEvt.seq;
+      for (let i = 0; i < 210; i += 1) {
+        const e = await publishEventTx(bulkClient, {
+          companyId: companyAId,
+          eventType: 'kot.created',
+          aggregateId: crypto.randomUUID(),
+          payload: { i }
+        });
+        latestSeq = e.seq;
+      }
+      await bulkClient.query('COMMIT');
+      await delayedClient.query('COMMIT');
+
+      const replay = await fetchEventsSince(pool, {
+        companyId: companyAId,
+        sinceSeq: latestSeq,
+        limit: 50,
+        principalType: 'STAFF',
+        roleCode: 'ADMIN'
+      });
+      assert.equal(replay.requiresFullResync, true, 'Must signal authoritative REST resync when >200 seq lookback exceeds limit');
+    } finally {
+      delayedClient.release();
+      bulkClient.release();
+    }
+  });
 });

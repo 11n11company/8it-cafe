@@ -357,11 +357,51 @@ describe('Phase C Print Queue Stress, Independence & Reliability Tests', () => {
     assert.ok(found, 'Agent must receive print_job.available over WS');
     assert.ok(wakeupMs < 1000, `WS wakeup too slow: ${wakeupMs}ms`);
     ws.close();
+    await pool.query(`DELETE FROM print_jobs WHERE id = $1`, [jobId]);
 
     // Revoke agentA2 -> token rejected on /agents/jobs and /ws
     const revRes = await reqJson(baseUrl, 'POST', `/api/v1/printers/agents/${agentA2Id}/revoke`, adminAToken, { reason: 'Device decommissioned' });
     assert.equal(revRes.status, 200);
     const revokedPoll = await reqJson(baseUrl, 'GET', '/api/v1/printers/agents/jobs?limit=1', agentA2Token);
     assert.equal(revokedPoll.status, 401);
+  });
+
+  it('blocks concurrent claims across two printer records mapped to the same physical ip:port and across legacy vs role-filtered polls', async () => {
+    const aliasPrinterId = crypto.randomUUID();
+    await pool.query(
+      `INSERT INTO printers (id, company_id, printer_code, printer_name, printer_role, connection_type, ip_address, port, paper_width_mm, characters_per_line, is_active)
+       VALUES ($1, $2, $3, 'Kitchen Alias', 'KITCHEN_KOT', 'TCP_IP', '192.168.1.50', 9100, 80, 48, TRUE)`,
+      [aliasPrinterId, companyAId, `KIT-ALIAS-${crypto.randomBytes(2).toString('hex').toUpperCase()}`]
+    );
+
+    const jobMain = crypto.randomUUID();
+    const jobAlias = crypto.randomUUID();
+    await pool.query(
+      `INSERT INTO print_jobs (id, company_id, printer_id, payload, job_type, status, attempts_count, created_at) VALUES
+       ($1, $3, $4, '{"title":"MAIN EP"}'::jsonb, 'KOT', 'PENDING', 0, clock_timestamp()),
+       ($2, $3, $5, '{"title":"ALIAS EP"}'::jsonb, 'KOT', 'PENDING', 0, clock_timestamp() + INTERVAL '1 millisecond')`,
+      [jobMain, jobAlias, companyAId, kitchenPrinterId, aliasPrinterId]
+    );
+
+    // Claim jobMain via role-filtered poll
+    const first = await reqJson(baseUrl, 'GET', '/api/v1/printers/agents/jobs?limit=1&printerRole=KITCHEN_KOT', agentA1Token);
+    assert.equal(first.status, 200);
+    assert.equal(first.body.data.jobs.length, 1);
+
+    // Legacy unfiltered poll must NOT claim jobAlias while jobMain on 192.168.1.50:9100 is still CLAIMED
+    const second = await reqJson(baseUrl, 'GET', '/api/v1/printers/agents/jobs?limit=1', agentA1Token);
+    assert.equal(second.status, 200);
+    assert.equal(second.body.data.jobs.length, 0, 'Must not concurrently claim another printer record sharing 192.168.1.50:9100');
+
+    // Complete jobMain -> now jobAlias becomes claimable
+    await reqJson(baseUrl, 'POST', `/api/v1/printers/agents/jobs/${first.body.data.jobs[0].id}/complete`, agentA1Token, {
+      claimToken: first.body.data.jobs[0].claimToken,
+      statusDetail: 'PRINTER_STATUS_CONFIRMED',
+      durationMs: 2
+    });
+    const third = await reqJson(baseUrl, 'GET', '/api/v1/printers/agents/jobs?limit=1', agentA1Token);
+    assert.equal(third.status, 200);
+    assert.equal(third.body.data.jobs.length, 1);
+    assert.equal(third.body.data.jobs[0].id, jobAlias);
   });
 });

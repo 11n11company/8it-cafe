@@ -298,6 +298,13 @@ async function calculateCartPreview(companyId, payload, dbClient = null) {
  */
 async function createInvoice(companyId, userId, payload, idempotencyKey = null) {
   const client = await pool.connect();
+  let clientReleased = false;
+  const releaseClientOnce = () => {
+    if (!clientReleased) {
+      clientReleased = true;
+      client.release();
+    }
+  };
   try {
     await client.query('BEGIN');
 
@@ -506,6 +513,7 @@ async function createInvoice(companyId, userId, payload, idempotencyKey = null) 
       }
 
       await client.query('COMMIT');
+      releaseClientOnce();
 
       // POST-COMMIT: Durable receipt queue dispatch (Finding 9)
       if (checkoutResult && checkoutResult.outboxId) {
@@ -554,10 +562,12 @@ async function createInvoice(companyId, userId, payload, idempotencyKey = null) 
       items: calculation.items
     };
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (!clientReleased) {
+      await client.query('ROLLBACK').catch(() => {});
+    }
     throw err;
   } finally {
-    client.release();
+    releaseClientOnce();
   }
 }
 
@@ -2434,6 +2444,13 @@ async function recordPartialPayment({ companyId, userId, invoiceId, payment, ide
   const payloadHash = crypto.createHash('sha256').update(payloadCanonical).digest('hex');
 
   const client = await pool.connect();
+  let clientReleased = false;
+  const releaseClientOnce = () => {
+    if (!clientReleased) {
+      clientReleased = true;
+      client.release();
+    }
+  };
   try {
     await client.query('BEGIN');
 
@@ -2693,6 +2710,7 @@ async function recordPartialPayment({ companyId, userId, invoiceId, payment, ide
     }
 
     await client.query('COMMIT');
+    releaseClientOnce();
 
     // Post-commit receipt dispatch if fully paid
     if (outboxId) {
@@ -2710,10 +2728,12 @@ async function recordPartialPayment({ companyId, userId, invoiceId, payment, ide
 
     return responsePayload;
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (!clientReleased) {
+      await client.query('ROLLBACK').catch(() => {});
+    }
     throw err;
   } finally {
-    client.release();
+    releaseClientOnce();
   }
 }
 
