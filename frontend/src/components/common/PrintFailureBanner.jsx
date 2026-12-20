@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, RotateCw } from 'lucide-react';
 import { api } from '../../services/api';
+import { useRealtime } from '../../context/RealtimeContext';
 
 /**
  * Live Print Failure Alert Banner for Cashier & Waiter POS views.
@@ -8,15 +9,16 @@ import { api } from '../../services/api';
  * and provides 1-tap Retry Print without leaving the active order screen.
  */
 export function PrintFailureBanner() {
+  const { isConnected: isRealtimeConnected, subscribe: subscribeRealtime } = useRealtime();
   const [alerts, setAlerts] = useState([]);
   const [retryingId, setRetryingId] = useState(null);
   const [retryError, setRetryError] = useState(null);
 
-  const loadAlerts = useCallback(async () => {
+  const loadAlerts = useCallback(async (reqOpts = {}) => {
     if (typeof document !== 'undefined' && document.hidden) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     try {
-      const res = await api.printers.getAlerts();
+      const res = await api.printers.getAlerts(reqOpts);
       setAlerts(Array.isArray(res?.data) ? res.data : []);
       setRetryError(null);
     } catch {
@@ -25,10 +27,30 @@ export function PrintFailureBanner() {
   }, []);
 
   useEffect(() => {
-    loadAlerts();
-    const timer = setInterval(loadAlerts, 15000);
-    return () => clearInterval(timer);
-  }, [loadAlerts]);
+    loadAlerts({ noRetry: true });
+    const timer = !isRealtimeConnected
+      ? setInterval(() => loadAlerts({ noRetry: true }), 8000)
+      : null;
+    const unsubRealtime = subscribeRealtime(
+      ['print_job.failed', 'print_job.completed', 'printer.status_changed', 'realtime.resync'],
+      () => loadAlerts({ noRetry: true })
+    );
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        loadAlerts({ noRetry: true });
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    return () => {
+      if (timer) clearInterval(timer);
+      unsubRealtime();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+  }, [loadAlerts, isRealtimeConnected, subscribeRealtime]);
 
   const handleRetryOne = async (jobId) => {
     setRetryingId(jobId);

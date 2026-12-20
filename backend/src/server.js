@@ -7,6 +7,7 @@ const { app } = require('./app');
 const { config } = require('./config/env');
 const { closePool } = require('./config/database');
 const { startScheduledBackups, stopScheduledBackups } = require('./services/backup.service');
+const { createRealtimeHub } = require('./realtime/ws-hub');
 const logger = require('./utils/logger');
 
 const PORT = config.PORT;
@@ -23,6 +24,9 @@ const server = app.listen(PORT, HOST, () => {
 
   startScheduledBackups();
 });
+
+const realtimeHub = createRealtimeHub({ httpServer: server });
+app.locals.getRealtimeMetrics = () => realtimeHub.getMetrics();
 
 server.on('error', (err) => {
   if (err.code === 'EADDRINUSE') {
@@ -56,6 +60,12 @@ async function handleShutdown(signal) {
   forceExitTimeout.unref();
 
   // 1. Stop accepting new HTTP connections
+  try {
+    await realtimeHub.close();
+  } catch (wsErr) {
+    logger.warn('Error while closing realtime WebSocket hub', { error: wsErr.message });
+  }
+
   server.close(async (err) => {
     if (err) {
       logger.error('Error while stopping HTTP server', { error: err.message });

@@ -930,8 +930,8 @@ describe('Frontend POS & Administration Interface Tests', () => {
 
     it('20.1 api.js defines complete printers and agent provisioning client methods', () => {
       assert.ok(apiCode.includes('printers: {'), 'api.js must declare printers domain');
-      assert.ok(apiCode.includes("request('/printers')"), 'printers.list must call GET /printers');
-      assert.ok(apiCode.includes("request('/printers/agents')"), 'printers.listAgents must call GET /printers/agents');
+      assert.ok(apiCode.includes("request('/printers'") || apiCode.includes("request('/printers',"), 'printers.list must call GET /printers');
+      assert.ok(apiCode.includes("request('/printers/agents'") || apiCode.includes("request('/printers/agents',"), 'printers.listAgents must call GET /printers/agents');
       assert.ok(apiCode.includes("request('/printers/agents/register'"), 'printers.registerAgent must call POST /printers/agents/register');
       assert.ok(apiCode.includes("rotate-credential"), 'printers.rotateAgentCredential must call rotate-credential');
       assert.ok(apiCode.includes("revoke"), 'printers.revokeAgent must call revoke');
@@ -1642,8 +1642,8 @@ describe('Frontend POS & Administration Interface Tests', () => {
 
       // Check action order: Edit appears before Receipt, and Receipt appears before Delete
       const editIdx = adminCode.indexOf('title="Edit invoice (Admin only)"');
-      const receiptIdx = adminCode.indexOf('setSelectedInvoiceForReceipt(inv)');
-      const deleteIdx = adminCode.indexOf('setInvoiceToDelete(inv)');
+      const receiptIdx = adminCode.indexOf('handleOpenReceipt(inv)', editIdx);
+      const deleteIdx = adminCode.indexOf('setInvoiceToDelete(inv)', receiptIdx);
       assert.ok(editIdx > 0, 'Edit action button exists');
       assert.ok(receiptIdx > 0, 'Receipt action button exists');
       assert.ok(deleteIdx > 0, 'Delete action button exists');
@@ -1767,10 +1767,236 @@ describe('Frontend POS & Administration Interface Tests', () => {
 
       assert.ok(apiCode.includes("method === 'GET' || method === 'HEAD' || hasIdempotencyKey"), 'api.js retries only safe GET/HEAD or idempotent mutations');
       assert.ok(apiCode.includes('cafe_network_status'), 'api.js emits network status events');
-      assert.ok(apiCode.includes("getAlerts: () => request('/printers/alerts')"), 'api.js exposes printers.getAlerts');
+      assert.ok(apiCode.includes("request('/printers/alerts'"), 'api.js exposes printers.getAlerts');
       assert.ok(netBanner.includes('cafe_network_status'), 'NetworkStatusBanner subscribes to retry/offline telemetry');
       assert.ok(printBanner.includes('api.printers.retryJob'), 'PrintFailureBanner provides 1-tap retry');
       assert.ok(appCode.includes('<NetworkStatusBanner />') && appCode.includes('<PrintFailureBanner />'), 'App.jsx mounts both resilience banners');
+    });
+  });
+
+  // ==========================================================================
+  // SUITE 34: PHASE 1 API REQUEST EFFICIENCY & POLLING OPTIMIZATIONS
+  // ==========================================================================
+  describe('34. API Request Deduplication, Visibility Polling & N+1 Removal', () => {
+    it('34.1 api.js deduplicates concurrent identical GET requests and never deduplicates POST mutations', async () => {
+      const { api } = await import('../src/services/api.js');
+      const originalFetch = globalThis.fetch;
+      let fetchCalls = 0;
+
+      globalThis.fetch = async (url) => {
+        fetchCalls += 1;
+        await new Promise((r) => setTimeout(r, 20));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: [{ url }] })
+        };
+      };
+
+      try {
+        // 5 concurrent identical GETs -> 1 network request
+        const results = await Promise.all([
+          api.tables.list({ noRetry: true }),
+          api.tables.list({ noRetry: true }),
+          api.tables.list({ noRetry: true }),
+          api.tables.list({ noRetry: true }),
+          api.tables.list({ noRetry: true })
+        ]);
+        assert.strictEqual(results.length, 5);
+        assert.strictEqual(fetchCalls, 1, '5 concurrent identical GETs must collapse to 1 fetch');
+
+        // 2 concurrent POSTs -> 2 network requests (mutations never deduplicated)
+        await Promise.all([
+          api.tables.create({ tableNumber: 91 }),
+          api.tables.create({ tableNumber: 92 })
+        ]);
+        assert.strictEqual(fetchCalls, 3, 'POST mutations must never be deduplicated');
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    });
+
+    it('34.2 api.js skips background retry storms when noRetry: true is passed', async () => {
+      const { api } = await import('../src/services/api.js');
+      const originalFetch = globalThis.fetch;
+      let fetchCalls = 0;
+
+      globalThis.fetch = async () => {
+        fetchCalls += 1;
+        return {
+          ok: false,
+          status: 503,
+          json: async () => ({ error: { message: 'Service unavailable' } })
+        };
+      };
+
+      try {
+        await assert.rejects(
+          () => api.tables.list({ noRetry: true }),
+          (err) => err.statusCode === 503
+        );
+        assert.strictEqual(fetchCalls, 1, 'noRetry: true must execute exactly 1 attempt without retry storm');
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    });
+
+    it('34.3 AdminDashboard, CashierTableView, WaiterView, PrinterAgentAdmin, and PrintFailureBanner enforce visibility-aware adaptive polling', () => {
+      const adminCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/AdminDashboard.jsx'), 'utf8');
+      const cashierCode = fs.readFileSync(path.join(__dirname, '../src/components/cashier/CashierTableView.jsx'), 'utf8');
+      const waiterCode = fs.readFileSync(path.join(__dirname, '../src/components/waiter/WaiterView.jsx'), 'utf8');
+      const printerCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/PrinterAgentAdmin.jsx'), 'utf8');
+      const bannerCode = fs.readFileSync(path.join(__dirname, '../src/components/common/PrintFailureBanner.jsx'), 'utf8');
+
+      // AdminDashboard: no duplicate tables interval, no N+1 tables.get loop, separated 15s ops vs 60s stats
+      assert.ok(!adminCode.includes('setInterval(fetchAdminTables'), 'Duplicate fetchAdminTables interval must be removed');
+      assert.ok(!adminCode.includes('openTables.map((t) => api.tables.get'), 'N+1 tables.get loop must be removed');
+      assert.ok(adminCode.includes('}, 15000)') && adminCode.includes('}, 60000)') && adminCode.includes('!isRealtimeConnected'), 'Ops (15s) and stats (60s) fallback intervals must be separated and gated on !isRealtimeConnected');
+      assert.ok(adminCode.includes('document.hidden') && adminCode.includes('visibilitychange'), 'AdminDashboard must pause when hidden and refresh on visible');
+
+      // Cashier, Waiter, Printer, Banner: visibilitychange + adaptive intervals + noRetry
+      for (const [name, code] of [
+        ['CashierTableView', cashierCode],
+        ['WaiterView', waiterCode],
+        ['PrinterAgentAdmin', printerCode],
+        ['PrintFailureBanner', bannerCode]
+      ]) {
+        assert.ok(code.includes('document.hidden'), `${name} must check document.hidden`);
+        assert.ok(code.includes('visibilitychange'), `${name} must refresh on visibilitychange`);
+        assert.ok(code.includes('noRetry: true'), `${name} background polling must pass noRetry: true`);
+      }
+      assert.ok(cashierCode.includes('}, 3000)') && cashierCode.includes('!isRealtimeConnected'), 'CashierTableView uses 3s adaptive fallback poll when WS disconnected');
+      assert.ok(waiterCode.includes('}, 3000)') && waiterCode.includes('!isRealtimeConnected'), 'WaiterView uses 3s adaptive fallback poll when WS disconnected');
+      assert.ok(printerCode.includes('loadAgentsHealth({ noRetry: true })') && printerCode.includes('}, 30000)') && printerCode.includes('!isRealtimeConnected'), 'PrinterAgentAdmin polls agent health only every 30s when WS disconnected');
+      assert.ok(bannerCode.includes('8000)') && bannerCode.includes('!isRealtimeConnected'), 'PrintFailureBanner polls alerts every 8s when WS disconnected');
+    });
+  });
+
+  // ==========================================================================
+  // SUITE 35: PHASE B SHARED REAL-TIME CLIENT & ADAPTIVE POLLING
+  // ==========================================================================
+  describe('Suite 35: Phase B Shared Real-Time Client & Adaptive Polling', () => {
+    it('35.1 RealtimeClient prevents duplicate sockets, deduplicates events, recovers missed events, and scopes customer subscriptions', async () => {
+      const { RealtimeClient, resolveRealtimeWsUrl } = await import('../src/services/realtime.js');
+
+      // Direct WSS URL check
+      process.env.VITE_WS_URL = 'https://api.8itcafe.example/ws';
+      assert.strictEqual(resolveRealtimeWsUrl(), 'https://api.8itcafe.example/ws');
+      delete process.env.VITE_WS_URL;
+
+      let createdSockets = 0;
+      let lastSocket = null;
+      class FakeWebSocket {
+        constructor(url) {
+          this.url = url;
+          createdSockets += 1;
+          lastSocket = this;
+          this.closed = false;
+        }
+        close() {
+          this.closed = true;
+        }
+      }
+
+      let ticketCalls = 0;
+      let replayCalls = 0;
+      const client = new RealtimeClient({
+        fetchTicket: async () => {
+          ticketCalls += 1;
+          return { data: { ticket: `tkt-${ticketCalls}` } };
+        },
+        fetchEventsSince: async (sinceSeq) => {
+          replayCalls += 1;
+          return {
+            data: {
+              requiresFullResync: false,
+              latestSeq: sinceSeq + 1,
+              events: [
+                { id: 'evt-missed-1', seq: sinceSeq + 1, type: 'table.updated', companyId: 'c1', payload: {} }
+              ]
+            }
+          };
+        },
+        getWsUrl: () => 'wss://api.railway.app/ws',
+        WebSocketImpl: FakeWebSocket
+      });
+
+      const received = [];
+      const customerReceived = [];
+      client.subscribe(['table.updated', 'realtime.resync'], (e) => received.push(e));
+      client.subscribeCustomerOrder('sess-1', (e) => customerReceived.push(e));
+
+      // Repeated connect for same principal (React StrictMode remount) -> single socket
+      await client.connect({ companyId: 'c1', userId: 'u1', roleCode: 'ADMIN' });
+      await client.connect({ companyId: 'c1', userId: 'u1', roleCode: 'ADMIN' });
+      assert.strictEqual(createdSockets, 1);
+      lastSocket.onopen();
+      assert.strictEqual(client.status, 'connected');
+
+      // Duplicate event ID deduplication
+      const evtPayload = JSON.stringify({
+        kind: 'event',
+        data: { id: 'evt-1', seq: 10, type: 'table.updated', companyId: 'c1', payload: {} }
+      });
+      lastSocket.onmessage({ data: evtPayload });
+      lastSocket.onmessage({ data: evtPayload });
+      assert.strictEqual(received.filter((e) => e.id === 'evt-1').length, 1);
+
+      // Customer subscription scoping: ignores other sessions and staff-only events
+      lastSocket.onmessage({
+        data: JSON.stringify({
+          kind: 'event',
+          data: { id: 'evt-cust-other', seq: 11, type: 'order.updated', tableSessionId: 'sess-2', companyId: 'c1' }
+        })
+      });
+      lastSocket.onmessage({
+        data: JSON.stringify({
+          kind: 'event',
+          data: { id: 'evt-cust-ok', seq: 12, type: 'order.updated', tableSessionId: 'sess-1', companyId: 'c1' }
+        })
+      });
+      assert.strictEqual(customerReceived.length, 1);
+      assert.strictEqual(customerReceived[0].id, 'evt-cust-ok');
+
+      // Reconnect recovery
+      lastSocket.onmessage({ data: JSON.stringify({ kind: 'resync_required' }) });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.strictEqual(replayCalls, 1);
+      assert.ok(received.some((e) => e.id === 'evt-missed-1'));
+      assert.ok(received.some((e) => e.type === 'realtime.resync'));
+
+      // Company/role change closes old socket and resets cursor
+      await client.connect({ companyId: 'c2', userId: 'u1', roleCode: 'ADMIN' });
+      assert.strictEqual(createdSockets, 2);
+
+      client.disconnect();
+      assert.strictEqual(client.status, 'disconnected');
+    });
+
+    it('35.2 RealtimeClient handles 503 REALTIME_DISABLED gracefully without ticket storms', async () => {
+      const { RealtimeClient } = await import('../src/services/realtime.js');
+      let ticketAttempts = 0;
+      const client = new RealtimeClient({
+        fetchTicket: async () => {
+          ticketAttempts += 1;
+          const err = new Error('Disabled');
+          err.status = 503;
+          err.code = 'REALTIME_DISABLED';
+          throw err;
+        },
+        getWsUrl: () => 'wss://api.railway.app/ws',
+        WebSocketImpl: class {}
+      });
+      await client.connect({ companyId: 'c1', userId: 'u1', roleCode: 'ADMIN' });
+      assert.strictEqual(client.status, 'disabled');
+      assert.strictEqual(ticketAttempts, 1);
+
+      // Subsequent visibility change or reconnect attempt within cooldown must NOT storm /ticket
+      client.handleVisibilityChange(false);
+      await client.connect({ companyId: 'c1', userId: 'u1', roleCode: 'ADMIN' });
+      assert.strictEqual(ticketAttempts, 1);
+
+      client.disconnect();
     });
   });
 });

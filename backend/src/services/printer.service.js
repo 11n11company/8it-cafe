@@ -17,6 +17,7 @@ const crypto = require('crypto');
 const net = require('net');
 const { pool } = require('../config/database');
 const { signAgentToken, decodeToken } = require('../utils/jwt');
+const { publishEventTx, publishEventBestEffort } = require('./realtime-events.service');
 
 class PrinterError extends Error {
   constructor(message, code = 'PRINTER_ERROR', statusCode = 400) {
@@ -467,13 +468,26 @@ async function recordHeartbeat({ agentId, companyId, ipAddress }) {
  *  - Computes lease duration from batch size, connect/write/status timeouts.
  *  - Generates a cryptographically unique claim_token per lease.
  */
-async function claimNextPrintJobs({ companyId, agentId, agentDeviceType = 'CASHIER_TABLET', printerId = null, limit = 5, requestedLeaseSeconds = null }) {
-  const maxLimit = Math.min(Math.max(parseInt(limit, 10) || 5, 1), 20);
+async function claimNextPrintJobs({ companyId, agentId, agentDeviceType = 'CASHIER_TABLET', printerId = null, printerRole = null, limit = 5, requestedLeaseSeconds = null }) {
+  const requestedLimit = Math.min(Math.max(parseInt(limit, 10) || 5, 1), 20);
   if (printerId !== null && printerId !== undefined && !isUuid(printerId)) {
     throw new PrinterError('Printer not found.', 'PRINTER_NOT_FOUND', 404);
   }
 
+  const normalizedRole = printerRole ? String(printerRole).toUpperCase().trim() : null;
+  if (normalizedRole && normalizedRole !== 'KITCHEN_KOT' && normalizedRole !== 'COUNTER_RECEIPT') {
+    throw new PrinterError('printerRole must be KITCHEN_KOT or COUNTER_RECEIPT.', 'INVALID_PRINTER_ROLE', 400);
+  }
+
   const isWaiter = (agentDeviceType === 'WAITER_TABLET');
+
+  if (isWaiter && normalizedRole === 'COUNTER_RECEIPT') {
+    throw new PrinterError(
+      'Waiter tablets are restricted to kitchen KOT queues and cannot access cashier receipt printers.',
+      'FORBIDDEN_RECEIPT_QUEUE',
+      403
+    );
+  }
 
   if (printerId && isWaiter) {
     const pCheck = await pool.query(
@@ -490,20 +504,36 @@ async function claimNextPrintJobs({ companyId, agentId, agentDeviceType = 'CASHI
   }
 
   // Calculated lease duration: 3s connect + 2s status check + 5s write + 5s margin = 15s/job.
-  // Clamped between 30s and 300s.
-  const computedLeaseSec = Math.max(30, maxLimit * 15);
+  // Clamped between 30s and 300s. Bound batch size so worker never claims more jobs than fit in lease.
+  const computedLeaseSec = Math.max(30, requestedLimit * 15);
   const leaseSeconds = requestedLeaseSeconds
     ? Math.min(Math.max(parseInt(requestedLeaseSeconds, 10) || 30, 15), 300)
     : computedLeaseSec;
+  const maxLimit = Math.min(requestedLimit, Math.max(1, Math.floor(leaseSeconds / 15)));
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
 
-    // Serialize claim transactions per company so simultaneous Waiter + Cashier tablet polls
-    // never race to claim jobs targeting the same physical thermal printer.
-    const claimLockHash = crypto.createHash('sha256').update(`${companyId}:print_claim`).digest().readInt32BE(0);
-    await client.query('SELECT pg_advisory_xact_lock($1)', [claimLockHash]);
+    // Serialize claim transactions per role (and acquire both in fixed alphabetical order for
+    // unfiltered legacy requests) so role-filtered and legacy claims never bypass exclusion,
+    // while Kitchen KOT and Cashier Receipt claims never block each other.
+    let rolesToLock = [];
+    if (normalizedRole) {
+      rolesToLock = [normalizedRole];
+    } else if (printerId) {
+      const pRoleRes = await client.query(
+        `SELECT printer_role FROM printers WHERE id = $1 AND company_id = $2`,
+        [printerId, companyId]
+      );
+      rolesToLock = [pRoleRes.rows[0]?.printer_role || 'KITCHEN_KOT'];
+    } else {
+      rolesToLock = ['COUNTER_RECEIPT', 'KITCHEN_KOT'];
+    }
+    for (const rLock of rolesToLock) {
+      const claimLockHash = crypto.createHash('sha256').update(`${companyId}:print_claim:${rLock}`).digest().readInt32BE(0);
+      await client.query('SELECT pg_advisory_xact_lock($1)', [claimLockHash]);
+    }
 
     // 1. SWEEP: Auto-fail expired claimed jobs that reached or exceeded max_attempts.
     // Prevents jobs whose agent died from remaining CLAIMED indefinitely.
@@ -533,13 +563,14 @@ async function claimNextPrintJobs({ companyId, agentId, agentDeviceType = 'CASHI
     }
 
     // 2. Select eligible jobs (PENDING or recovered CLAIMED with expired lease)
-    // For WAITER_TABLET, strictly restrict to printer_role = 'KITCHEN_KOT' and job_type != 'RECEIPT'
+    // Fetch maxLimit + 1 to determine hasMore without an extra COUNT query.
     const candidatesRes = await client.query(
       `SELECT pj.id
        FROM print_jobs pj
        JOIN printers p ON p.id = pj.printer_id
        WHERE pj.company_id = $1
          AND ($2::uuid IS NULL OR pj.printer_id = $2)
+         AND ($5::text IS NULL OR p.printer_role = $5)
          AND (
            pj.status = 'PENDING'
            OR (pj.status = 'CLAIMED' AND pj.lock_expires_at < clock_timestamp() AND pj.attempts_count < pj.max_attempts)
@@ -552,23 +583,30 @@ async function claimNextPrintJobs({ companyId, agentId, agentDeviceType = 'CASHI
          AND NOT EXISTS (
            SELECT 1
            FROM print_jobs active
+           JOIN printers active_p ON active_p.id = active.printer_id
            WHERE active.company_id = pj.company_id
-             AND active.printer_id = pj.printer_id
              AND active.status = 'CLAIMED'
              AND active.lock_expires_at >= clock_timestamp()
+             AND (
+               active.printer_id = pj.printer_id
+               OR (active_p.ip_address = p.ip_address AND active_p.port = p.port)
+             )
          )
        ORDER BY pj.created_at ASC, pj.id ASC
        LIMIT $3
        FOR UPDATE OF pj SKIP LOCKED`,
-      [companyId, printerId, maxLimit, isWaiter]
+      [companyId, printerId, maxLimit + 1, isWaiter, normalizedRole]
     );
 
     if (candidatesRes.rows.length === 0) {
       await client.query('COMMIT');
-      return [];
+      const empty = [];
+      empty.hasMore = false;
+      return empty;
     }
 
-    const candidateIds = candidatesRes.rows.map(r => r.id);
+    const hasMore = candidatesRes.rows.length > maxLimit;
+    const candidateIds = candidatesRes.rows.slice(0, maxLimit).map(r => r.id);
     const claimedRows = [];
 
     // 3. Atomically update each job with unique claim_token and calculated lease
@@ -618,6 +656,7 @@ async function claimNextPrintJobs({ companyId, agentId, agentDeviceType = 'CASHI
       leaseDurationSeconds: leaseSeconds,
       printer: printerMap.get(job.printer_id) || null
     }));
+    jobsWithPrinters.hasMore = hasMore;
 
     await client.query('COMMIT');
     return jobsWithPrinters;
@@ -778,6 +817,13 @@ async function completePrintJob({ companyId, agentId, jobId, claimToken = null, 
       [crypto.randomUUID(), jobId, agentId, job.printer_id, job.attempts_count, Math.max(0, parseInt(durationMs, 10) || 0)]
     );
 
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'print_job.completed',
+      aggregateId: jobId,
+      payload: { jobId, printerId: job.printer_id, status: 'COMPLETED' }
+    });
+
     await client.query('COMMIT');
     return {
       jobId,
@@ -852,6 +898,18 @@ async function failPrintJob({ companyId, agentId, jobId, claimToken = null, erro
       ]
     );
 
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'print_job.failed',
+      aggregateId: jobId,
+      payload: {
+        jobId,
+        printerId: job.printer_id,
+        status: nextStatus,
+        errorCode: errorCode || null
+      }
+    });
+
     await client.query('COMMIT');
     return {
       jobId,
@@ -918,6 +976,18 @@ async function reportUncertainPrintJob({ companyId, agentId, jobId, claimToken =
         Math.max(0, parseInt(durationMs, 10) || 0)
       ]
     );
+
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'print_job.failed',
+      aggregateId: jobId,
+      payload: {
+        jobId,
+        printerId: job.printer_id,
+        status: 'UNCERTAIN',
+        errorCode: errorCode || null
+      }
+    });
 
     await client.query('COMMIT');
     return {
@@ -1159,6 +1229,13 @@ async function enqueueReceiptPrintJob(dbClientOrPool, { companyId, invoiceId, us
      ) VALUES ($1, $2, $3, $4, $5, 'RECEIPT', 'PENDING', 0, clock_timestamp())`,
     [printJobId, companyId, invoiceId, printer.id, JSON.stringify(receiptPayload)]
   );
+
+  await publishEventTx(db, {
+    companyId,
+    eventType: 'print_job.available',
+    aggregateId: printJobId,
+    payload: { jobId: printJobId, printerId: printer.id, jobType: 'RECEIPT' }
+  });
 
   return {
     printJobId,
@@ -1567,6 +1644,17 @@ async function updatePrinterConfig(companyId, printerId, { ipAddress, port, pape
     throw new PrinterError('Printer not found.', 'PRINTER_NOT_FOUND', 404);
   }
 
+  await publishEventBestEffort(pool, {
+    companyId,
+    eventType: 'printer.status_changed',
+    aggregateId: printerId,
+    payload: {
+      printerId,
+      isActive: res.rows[0].is_active,
+      printerRole: res.rows[0].printer_role
+    }
+  });
+
   return res.rows[0];
 }
 
@@ -1700,10 +1788,48 @@ async function getPrinterMonitoringData(companyId) {
     [companyId]
   );
 
+  // 6. Lightweight per-printer telemetry
+  const perPrinterRes = await pool.query(
+    `SELECT
+       pj.printer_id,
+       COUNT(*) FILTER (WHERE pj.status = 'PENDING') AS pending_count,
+       COUNT(*) FILTER (WHERE pj.status = 'CLAIMED') AS claimed_count,
+       COUNT(*) FILTER (WHERE pj.status = 'FAILED') AS failed_count,
+       COUNT(*) FILTER (WHERE pj.status = 'UNCERTAIN') AS uncertain_count,
+       EXTRACT(EPOCH FROM (clock_timestamp() - MIN(pj.created_at) FILTER (WHERE pj.status = 'PENDING')))::int AS oldest_pending_age_seconds,
+       MAX(pj.updated_at) FILTER (WHERE pj.status = 'COMPLETED') AS last_completed_at,
+       COUNT(*) FILTER (WHERE pj.status = 'COMPLETED' AND pj.updated_at >= clock_timestamp() - INTERVAL '5 minutes') AS completed_last_5m
+     FROM print_jobs pj
+     WHERE pj.company_id = $1
+     GROUP BY pj.printer_id`,
+    [companyId]
+  );
+  const telemetryByPrinterId = new Map(perPrinterRes.rows.map((r) => [r.printer_id, r]));
+  const printerTelemetry = printers.map((p) => {
+    const t = telemetryByPrinterId.get(p.id) || {};
+    return {
+      printerId: p.id,
+      printerCode: p.printer_code,
+      printerName: p.printer_name,
+      printerRole: p.printer_role,
+      isAvailable: Boolean(p.is_active),
+      pendingCount: parseInt(t.pending_count, 10) || 0,
+      claimedCount: parseInt(t.claimed_count, 10) || 0,
+      failedCount: parseInt(t.failed_count, 10) || 0,
+      uncertainCount: parseInt(t.uncertain_count, 10) || 0,
+      oldestPendingAgeSeconds: t.oldest_pending_age_seconds !== null && t.oldest_pending_age_seconds !== undefined
+        ? Math.max(0, parseInt(t.oldest_pending_age_seconds, 10) || 0)
+        : 0,
+      lastCompletedAt: t.last_completed_at || null,
+      completedLast5Min: parseInt(t.completed_last_5m, 10) || 0
+    };
+  });
+
   return {
     agents: agentsRes.rows,
     printers,
     queueSummary,
+    printerTelemetry,
     failedAndUncertainJobs: failedJobsRes.rows,
     recentHistory: recentHistoryRes.rows
   };
@@ -1805,6 +1931,17 @@ async function retryPrintJob(companyId, jobId, userId = null, { isWaiter = false
         JSON.stringify({ previousStatus: job.status, retriedAt: new Date().toISOString() })
       ]
     );
+
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'print_job.available',
+      aggregateId: jobId,
+      payload: {
+        jobId,
+        printerId: updatedRes.rows[0]?.printer_id || null,
+        jobType: updatedRes.rows[0]?.job_type || null
+      }
+    });
 
     await client.query('COMMIT');
     return updatedRes.rows[0];

@@ -23,6 +23,7 @@ import com.eightitcafe.printagent.network.AgentSession
 import com.eightitcafe.printagent.network.ApiClient
 import com.eightitcafe.printagent.network.NetworkConnectivityMonitor
 import com.eightitcafe.printagent.network.PrintTransmissionResult
+import com.eightitcafe.printagent.network.RealtimeWakeupClient
 import com.eightitcafe.printagent.network.SessionResult
 import com.eightitcafe.printagent.network.TcpPrinterClient
 import com.eightitcafe.printagent.transport.PrinterTransport
@@ -45,7 +46,9 @@ import kotlinx.coroutines.launch
 class PrintQueueForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var workerJob: Job? = null
+    private var heartbeatJob: Job? = null
+    private var dispatcher: PrintQueueDispatcher? = null
+    private var realtimeWakeupClient: RealtimeWakeupClient? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     private lateinit var prefs: AppPreferences
@@ -131,11 +134,47 @@ class PrintQueueForegroundService : Service() {
 
         networkMonitor.startMonitoring()
 
-        workerJob = serviceScope.launch {
-            runQueueWorker()
+        if (!prefs.isAgentConfigured) {
+            haltForCredentials("Agent not configured: enter the company ID, agent code and the credential issued by your administrator.")
+            return
         }
 
-        broadcastLog("Print Agent Foreground Service started. Network status: ${if (isNetworkOnline) "ONLINE" else "OFFLINE"}.")
+        dispatcher = PrintQueueDispatcher(
+            scope = serviceScope,
+            isWaiterDevice = prefs.isWaiterDevice,
+            isNetworkOnline = { isNetworkOnline },
+            isWsConnected = { realtimeWakeupClient?.isConnected == true },
+            pollIntervalMsProvider = { prefs.pollIntervalMs },
+            claimBatch = { role, limit, leaseSec ->
+                agentSession.call { token ->
+                    apiClient.pollClaimBatch(
+                        token = token,
+                        limit = limit,
+                        leaseSeconds = leaseSec,
+                        printerRole = role
+                    )
+                }
+            },
+            processJob = { job -> processPrintJob(job) },
+            onCredentialsRejected = { msg -> haltForCredentials(msg) },
+            onLog = { msg -> broadcastLog(msg) }
+        ).also { it.start() }
+
+        if (prefs.enableRealtimeWakeup) {
+            realtimeWakeupClient = RealtimeWakeupClient(
+                baseUrlProvider = { prefs.serverUrl },
+                agentSession = agentSession,
+                scope = serviceScope,
+                onWakeup = { roleHint -> dispatcher?.wakeRole(roleHint) },
+                onLog = { msg -> broadcastLog(msg) }
+            ).also { it.start() }
+        } else {
+            broadcastLog("Realtime WebSocket wakeup disabled by preference; using 1.5s fallback polling.")
+        }
+
+        heartbeatJob = serviceScope.launch { runHeartbeatAndRecoveryLoop() }
+
+        broadcastLog("Print Agent Foreground Service started (shared idle poller + independent workers + WS wakeup). Network: ${if (isNetworkOnline) "ONLINE" else "OFFLINE"}.")
     }
 
     private fun stopForegroundService() {
@@ -144,9 +183,14 @@ class PrintQueueForegroundService : Service() {
         prefs.isServiceEnabled = false
 
         networkMonitor.stopMonitoring()
+        realtimeWakeupClient?.stop()
+        realtimeWakeupClient = null
 
-        workerJob?.cancel()
-        workerJob = null
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        dispatcher?.stop()
+        dispatcher = null
+        tcpClient.closeAllConnections()
 
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
@@ -166,11 +210,14 @@ class PrintQueueForegroundService : Service() {
         if (connected) {
             broadcastLog("✓ Network reconnected: automatic cloud synchronization resumed.")
             updateNotification("Print Daemon: Online (Polling)")
+            realtimeWakeupClient?.onNetworkRestored()
+            dispatcher?.wakeRole(null)
             serviceScope.launch {
                 recoverPendingAcknowledgements()
             }
         } else {
             isHeartbeatHealthy = false
+            tcpClient.closeAllConnections()
             broadcastLog("⚠️ Network connection lost: paused queue polling until Wi-Fi reconnects.")
             updateNotification("Print Daemon: Offline (Waiting for Wi-Fi)")
         }
@@ -217,91 +264,36 @@ class PrintQueueForegroundService : Service() {
         }
     }
 
-    /**
-     * Main worker loop for queue polling, duplicate prevention, and printing.
-     */
-    private suspend fun runQueueWorker() {
-        var consecutiveErrors = 0
-        var lastHeartbeatTime = 0L
-        var lastRecoveryTime = 0L
-
-        if (!prefs.isAgentConfigured) {
-            haltForCredentials("Agent not configured: enter the company ID, agent code and the credential issued by your administrator.")
-            return
-        }
-
-        // On initial startup, recover any pending acknowledgements
+    private suspend fun runHeartbeatAndRecoveryLoop() {
         recoverPendingAcknowledgements()
-
+        var lastRecoveryTime = System.currentTimeMillis()
         while (serviceScope.isActive && isRunning) {
             if (!isNetworkOnline) {
                 delay(2000L)
                 continue
             }
-            try {
-                val now = System.currentTimeMillis()
-
-                // 1. Periodic heartbeat ping (every 30 seconds)
-                if (now - lastHeartbeatTime > 30_000L) {
-                    when (val hb = agentSession.call { token -> apiClient.sendHeartbeat(token) }) {
-                        is SessionResult.Ok -> {
-                            isHeartbeatHealthy = true
-                            lastHeartbeatSuccessMs = now
-                            lastHeartbeatTime = now
-                            broadcastLog("✓ Heartbeat acknowledged by server.")
-                            updateNotification("Print Daemon: Online • Active")
-                        }
-                        is SessionResult.CredentialsRejected -> {
-                            isHeartbeatHealthy = false
-                            haltForCredentials(hb.message)
-                            return
-                        }
-                        is SessionResult.Unavailable -> {
-                            isHeartbeatHealthy = false
-                            broadcastLog("⚠️ Heartbeat failed: ${hb.message}. Retrying in 10s...")
-                            lastHeartbeatTime = now - 20_000L // Retry in 10s
-                            updateNotification("Print Daemon: Heartbeat Warning")
-                        }
-                    }
+            val now = System.currentTimeMillis()
+            when (val hb = agentSession.call { token -> apiClient.sendHeartbeat(token) }) {
+                is SessionResult.Ok -> {
+                    isHeartbeatHealthy = true
+                    lastHeartbeatSuccessMs = now
+                    updateNotification("Print Daemon: Online • Active")
                 }
-
-                // 2. Periodic acknowledgement recovery (every 60 seconds)
-                if (now - lastRecoveryTime > 60_000L) {
-                    recoverPendingAcknowledgements()
-                    lastRecoveryTime = now
+                is SessionResult.CredentialsRejected -> {
+                    isHeartbeatHealthy = false
+                    haltForCredentials(hb.message)
+                    return
                 }
-
-                // 3. Poll cloud queue with dynamic batch lease
-                when (val poll = agentSession.call { token -> apiClient.pollClaimJobs(token, limit = 5, leaseSeconds = 60) }) {
-                    is SessionResult.Ok -> {
-                        consecutiveErrors = 0
-                        val jobs = poll.value
-                        if (jobs.isNotEmpty()) {
-                            broadcastLog("Claimed ${jobs.size} print job(s) from queue.")
-                            for (job in jobs) {
-                                if (!processPrintJob(job)) return
-                            }
-                        }
-                    }
-                    is SessionResult.CredentialsRejected -> {
-                        haltForCredentials(poll.message)
-                        return
-                    }
-                    is SessionResult.Unavailable -> {
-                        consecutiveErrors++
-                        val exponential = 1000L shl (consecutiveErrors - 1).coerceAtMost(6)
-                        val backoff = maxOf(poll.retryAfterMs ?: 0L, exponential.coerceAtMost(60_000L))
-                        broadcastLog("Queue poll error: ${poll.message}. Retrying in ${backoff / 1000}s...")
-                        delay(backoff)
-                    }
+                is SessionResult.Unavailable -> {
+                    isHeartbeatHealthy = false
+                    updateNotification("Print Daemon: Heartbeat Warning")
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                broadcastLog("Worker unexpected error: ${e.javaClass.simpleName}")
             }
-
-            delay(prefs.pollIntervalMs)
+            if (now - lastRecoveryTime > 60_000L) {
+                recoverPendingAcknowledgements()
+                lastRecoveryTime = now
+            }
+            delay(30_000L)
         }
     }
 
@@ -462,9 +454,48 @@ class PrintQueueForegroundService : Service() {
             else -> builder.buildReceipt(job.payload)
         }
 
+        // Renew lease periodically if physical printing exceeds 50% of lease duration
+        val renewIntervalMs = ((job.leaseDurationSeconds.coerceAtLeast(30) * 1000L) / 2L)
+        val leaseSuperseded = java.util.concurrent.atomic.AtomicBoolean(false)
+        val leaseRenewalJob = serviceScope.launch {
+            while (isActive) {
+                delay(renewIntervalMs)
+                val renewRes = agentSession.call { token ->
+                    apiClient.renewLease(
+                        jobId = job.id,
+                        token = token,
+                        extendSeconds = 30,
+                        claimToken = job.claimToken
+                    )
+                }
+                when (renewRes) {
+                    is SessionResult.Ok -> {
+                        broadcastLog("↻ Renewed lease for [Job ${job.id.take(8)}] (+30s).")
+                    }
+                    is SessionResult.CredentialsRejected -> {
+                        leaseSuperseded.set(true)
+                        haltForCredentials(renewRes.message)
+                        break
+                    }
+                    is SessionResult.Unavailable -> {
+                        leaseSuperseded.set(true)
+                        broadcastLog("⚠️ Lease renewal failed for [Job ${job.id.take(8)}]: ${renewRes.message}. Halting subsequent batch jobs.")
+                        break
+                    }
+                }
+            }
+        }
+
         // Send binary buffer directly over configured transport
-        val printResult = printerTransport.transmit(printerConfig, escposBuffer, checkStatusBeforePrint = true)
+        val printResult = try {
+            printerTransport.transmit(printerConfig, escposBuffer, checkStatusBeforePrint = true)
+        } finally {
+            leaseRenewalJob.cancel()
+        }
         val durationMs = System.currentTimeMillis() - startTime
+        if (leaseSuperseded.get() && printResult !is PrintTransmissionResult.Success) {
+            broadcastLog("⚠️ Aborting batch continuation after lease renewal failure on [Job ${job.id.take(8)}].")
+        }
 
         return when (printResult) {
             is PrintTransmissionResult.Success -> {
@@ -491,7 +522,7 @@ class PrintQueueForegroundService : Service() {
                 when (ack) {
                     is SessionResult.Ok -> {
                         printJobStore.recordAcknowledged(job.id)
-                        true
+                        !leaseSuperseded.get()
                     }
                     is SessionResult.CredentialsRejected -> {
                         haltForCredentials(ack.message)
@@ -499,7 +530,7 @@ class PrintQueueForegroundService : Service() {
                     }
                     is SessionResult.Unavailable -> {
                         broadcastLog("Could not report completion for [Job ${job.id.take(8)}]: ${ack.message}. Saved locally for recovery.")
-                        true
+                        !leaseSuperseded.get()
                     }
                 }
             }

@@ -30,6 +30,7 @@ const { createParcelRouter } = require('./routes/parcel.routes');
 const { createPrinterRouter } = require('./routes/printer.routes');
 const { createAuditRouter } = require('./routes/audit.routes');
 const { createBackupRouter } = require('./routes/backup.routes');
+const { createRealtimeRouter } = require('./routes/realtime.routes');
 const { apiRateLimiter } = require('./middleware/rate-limiter');
 const path = require('path');
 const fs = require('fs');
@@ -216,6 +217,12 @@ function createApp(options = {}) {
 
   const backupRouter = createBackupRouter({ dbPool: options.dbPool });
   app.use(`${config.API_PREFIX}/backups`, backupRouter);
+
+  const realtimeRouter = createRealtimeRouter({
+    dbPool: options.dbPool,
+    getHubMetrics: () => (typeof app.locals.getRealtimeMetrics === 'function' ? app.locals.getRealtimeMetrics() : null)
+  });
+  app.use(`${config.API_PREFIX}/realtime`, realtimeRouter);
 
   // 1. Static dashboard UI (standalone operational dashboard)
   const dashboardPublicDir = path.join(__dirname, '../../frontend/public/dashboard');

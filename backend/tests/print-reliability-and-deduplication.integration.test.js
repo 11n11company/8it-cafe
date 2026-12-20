@@ -20,7 +20,7 @@
  * 15. Uncertain printing outcome is reported correctly -> explicit UNCERTAIN state recorded.
  */
 
-const { describe, it, before, after } = require('node:test');
+const { describe, it, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
 const net = require('net');
@@ -223,6 +223,14 @@ describe('Phase 6 Priority 2 — Print Job Reliability and Duplicate Prevention'
     if (cashierMockPrinter) await cashierMockPrinter.stop();
     if (typeof server.closeAllConnections === "function") server.closeAllConnections();
       if (server) await new Promise(res => server.close(res));
+  });
+
+  beforeEach(async () => {
+    await pool.query(
+      `DELETE FROM print_attempts WHERE print_job_id IN (SELECT id FROM print_jobs WHERE company_id = $1)`,
+      [companyId]
+    );
+    await pool.query(`DELETE FROM print_jobs WHERE company_id = $1`, [companyId]);
   });
 
   // ---------------------------------------------------------------------------

@@ -10,6 +10,7 @@ const { createInvoice } = require('./billing.service');
 const { recordAuditEvent } = require('./audit.service');
 const { dispatchKotToKitchenPrinters, dispatchCancellationKot } = require('./kot.service');
 const { normalizeRole } = require('../middleware/authorize');
+const { publishEventTx } = require('./realtime-events.service');
 
 class TableError extends Error {
   constructor(message, code = 'TABLE_ERROR', statusCode = 400) {
@@ -285,6 +286,19 @@ async function openTableSession(companyId, tableId, waiterId, options = {}, clie
       newValues: { tableId, tableNumber: table.table_number, guestCount }
     }, dbClient);
 
+    await publishEventTx(dbClient, {
+      companyId,
+      eventType: 'table.updated',
+      aggregateId: tableId,
+      tableSessionId: session.id,
+      payload: {
+        tableId,
+        tableNumber: table.table_number,
+        sessionId: session.id,
+        status: 'OCCUPIED'
+      }
+    });
+
     if (shouldCommit) await dbClient.query('COMMIT');
 
     return {
@@ -549,6 +563,25 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
     }, dbClient);
 
     const updatedItems = await getSessionItems(companyId, sessionId, dbClient);
+
+    await publishEventTx(dbClient, {
+      companyId,
+      eventType: 'table.updated',
+      aggregateId: session.table_id || sessionId,
+      tableSessionId: sessionId,
+      payload: {
+        sessionId,
+        tableNumber: session.table_number,
+        status: newStatus
+      }
+    });
+    await publishEventTx(dbClient, {
+      companyId,
+      eventType: 'order.updated',
+      aggregateId: sessionId,
+      tableSessionId: sessionId,
+      payload: { sessionId, status: newStatus }
+    });
 
     if (shouldCommit) await dbClient.query('COMMIT');
 
@@ -888,6 +921,34 @@ async function sendKotForTableSession(companyId, sessionId, waiterId, idempotenc
       newValues: { tableId: session.table_id, sessionId, kotNumber, batchNumber, isAdditional, itemsCount: itemsToDispatch.length }
     }, dbClient);
 
+    await publishEventTx(dbClient, {
+      companyId,
+      eventType: 'kot.created',
+      aggregateId: kotId,
+      tableSessionId: sessionId,
+      payload: {
+        kotId,
+        kotNumber,
+        batchNumber,
+        tableId: session.table_id,
+        sessionId
+      }
+    });
+    await publishEventTx(dbClient, {
+      companyId,
+      eventType: 'table.updated',
+      aggregateId: session.table_id,
+      tableSessionId: sessionId,
+      payload: { tableId: session.table_id, sessionId, status: 'KOT_SENT' }
+    });
+    await publishEventTx(dbClient, {
+      companyId,
+      eventType: 'order.updated',
+      aggregateId: sessionId,
+      tableSessionId: sessionId,
+      payload: { sessionId, status: 'KOT_SENT' }
+    });
+
     if (shouldCommit) await dbClient.query('COMMIT');
 
     return responsePayload;
@@ -1083,6 +1144,25 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
         grandTotal: settledInvoice.grandTotal || settledInvoice.grand_total
       }
     }, client);
+
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'table.updated',
+      aggregateId: session.table_id || sessionId,
+      tableSessionId: sessionId,
+      payload: {
+        tableNumber: session.table_number,
+        sessionId,
+        status: 'AVAILABLE'
+      }
+    });
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'order.updated',
+      aggregateId: sessionId,
+      tableSessionId: sessionId,
+      payload: { sessionId, status: 'CLOSED' }
+    });
 
     await client.query('COMMIT');
 
@@ -1557,6 +1637,21 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
         [crypto.randomUUID(), companyId, userId, idempotencyKey, `/api/v1/tables/sessions/${sessionId}/cancel`, hash, JSON.stringify(responsePayload)]
       );
     }
+
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'table.updated',
+      aggregateId: sessionId,
+      tableSessionId: sessionId,
+      payload: { sessionId, status: responsePayload.sessionStatus || 'CANCELLED' }
+    });
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'order.updated',
+      aggregateId: sessionId,
+      tableSessionId: sessionId,
+      payload: { sessionId, status: responsePayload.sessionStatus || 'CANCELLED' }
+    });
 
     await client.query('COMMIT');
     return responsePayload;

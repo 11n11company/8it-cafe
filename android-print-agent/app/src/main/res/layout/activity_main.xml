@@ -379,6 +379,36 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
+        <!-- Runtime Feature Rollback Toggles -->
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            app:cardCornerRadius="12dp"
+            app:cardElevation="1dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="12dp">
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/switchRealtimeWakeup"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Realtime WebSocket Wakeup (off = 1.5s poll)"
+                    android:textSize="13sp" />
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/switchTcpPooling"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="TCP Socket Reuse (off = fresh socket per job)"
+                    android:textSize="13sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
         <!-- Save Configuration Button -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnSaveConfig"

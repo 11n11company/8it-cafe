@@ -17,10 +17,11 @@ import java.net.Socket
 class TcpPrinterTransport(
     private val defaultConnectTimeoutMs: Int = 3000,
     private val defaultWriteTimeoutMs: Int = 5000,
-    private val defaultStatusTimeoutMs: Int = 1500
+    private val defaultStatusTimeoutMs: Int = 1500,
+    sharedClient: TcpPrinterClient? = null
 ) : PrinterTransport {
 
-    private val client = TcpPrinterClient(
+    private val client = sharedClient ?: TcpPrinterClient(
         connectTimeoutMs = defaultConnectTimeoutMs,
         writeTimeoutMs = defaultWriteTimeoutMs,
         statusTimeoutMs = defaultStatusTimeoutMs

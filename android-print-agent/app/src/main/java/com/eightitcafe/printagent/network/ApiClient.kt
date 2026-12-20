@@ -1,5 +1,6 @@
 package com.eightitcafe.printagent.network
 
+import com.eightitcafe.printagent.BuildConfig
 import com.eightitcafe.printagent.data.ClaimedPrintJob
 import com.eightitcafe.printagent.data.PrinterConfig
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +35,8 @@ class ApiClient(private val baseUrlProvider: () -> String) {
 
         if (protocol == "http") {
             val host = (parsed.host ?: "").lowercase()
-            val isLocal = host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2"
+            val isLanDebug = BuildConfig.DEBUG && (host.startsWith("192.168.") || host.startsWith("10."))
+            val isLocal = host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" || isLanDebug
             if (!isLocal) {
                 throw ApiException(
                     0,
@@ -153,15 +155,32 @@ class ApiClient(private val baseUrlProvider: () -> String) {
             true
         }
 
-    suspend fun pollClaimJobs(token: String, limit: Int = 5, leaseSeconds: Int? = null): Result<List<ClaimedPrintJob>> =
+    data class ClaimedBatch(
+        val jobs: List<ClaimedPrintJob>,
+        val hasMore: Boolean
+    )
+
+    suspend fun pollClaimBatch(
+        token: String,
+        limit: Int = 5,
+        leaseSeconds: Int? = null,
+        printerRole: String? = null
+    ): Result<ClaimedBatch> =
         execute("Queue poll") {
             val queryParams = mutableListOf("limit=$limit")
             if (leaseSeconds != null) queryParams.add("leaseSeconds=$leaseSeconds")
+            if (!printerRole.isNullOrBlank()) queryParams.add("printerRole=$printerRole")
             val conn = openConnection("/api/v1/printers/agents/jobs?${queryParams.joinToString("&")}", "GET", token)
             if (conn.responseCode !in 200..299) throw conn.toApiException("Queue poll")
-            val jobsArray = JSONObject(conn.readBody()).getJSONObject("data").getJSONArray("jobs")
-            List(jobsArray.length()) { i -> ClaimedPrintJob.fromJson(jobsArray.getJSONObject(i)) }
+            val data = JSONObject(conn.readBody()).getJSONObject("data")
+            val jobsArray = data.getJSONArray("jobs")
+            val jobs = List(jobsArray.length()) { i -> ClaimedPrintJob.fromJson(jobsArray.getJSONObject(i)) }
+            val hasMore = data.optBoolean("hasMore", jobs.size >= limit)
+            ClaimedBatch(jobs = jobs, hasMore = hasMore)
         }
+
+    suspend fun pollClaimJobs(token: String, limit: Int = 5, leaseSeconds: Int? = null): Result<List<ClaimedPrintJob>> =
+        pollClaimBatch(token = token, limit = limit, leaseSeconds = leaseSeconds).map { it.jobs }
 
     suspend fun completeJob(
         jobId: String,

@@ -6,6 +6,7 @@
 
 const { pool } = require('../config/database');
 const { recordAuditEventTx } = require('./audit.service');
+const { publishEventTx } = require('./realtime-events.service');
 
 class InventoryError extends Error {
   constructor(message, code = 'INVENTORY_ERROR', statusCode = 400) {
@@ -483,6 +484,13 @@ async function toggleInventoryItemActive(companyId, userId, itemId, isActive) {
       newValues: { is_active: Boolean(isActive) }
     });
 
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'inventory.updated',
+      aggregateId: itemId,
+      payload: { itemId, isActive: Boolean(isActive) }
+    });
+
     await client.query('COMMIT');
     return res.rows[0];
   } catch (err) {
@@ -839,6 +847,18 @@ async function recordStockMovementTx(client, {
       recipeId, recipeVersion, userId, reason, notes
     ]
   );
+
+  await publishEventTx(client, {
+    companyId,
+    eventType: 'inventory.updated',
+    aggregateId: inventoryItemId,
+    payload: {
+      itemId: inventoryItemId,
+      locationId,
+      movementType,
+      balanceAfter: toDecimalString(newQty, 4)
+    }
+  });
 
   return ledRes.rows[0];
 }
