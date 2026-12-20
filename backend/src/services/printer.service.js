@@ -1176,7 +1176,7 @@ async function enqueueReceiptPrintJob(dbClientOrPool, { companyId, invoiceId, us
     invoiceNumber: invoice.invoice_number,
     invoiceDate: invoice.created_at,
     orderType: invoice.order_type || 'PARCEL',
-    tableNumber: invoice.table_number_snapshot || null,
+    tableNumber: invoice.table_number_snapshot ? String(invoice.table_number_snapshot).replace(/^Table\s+/i, '').trim() : null,
     parcelOrderNumber: invoice.parcel_order_number || null,
     cashierName: invoice.cashier_name || invoice.cashier_name_snapshot || 'Cashier',
     createdAt: invoice.created_at,

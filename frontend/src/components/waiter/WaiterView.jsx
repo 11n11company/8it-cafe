@@ -3,6 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useRealtime } from '../../context/RealtimeContext';
 import { api } from '../../services/api';
 import { TableGrid } from '../tables/TableGrid';
+import { BillingGroupModal } from '../tables/BillingGroupModal';
 import { WaiterOrderScreen } from './WaiterOrderScreen';
 import { useFullscreen } from '../../hooks/useFullscreen';
 import { Maximize, Minimize } from 'lucide-react';
@@ -18,6 +19,8 @@ export function WaiterView() {
 
   // Active view: either floor tables list (null) or a specific table ordering screen
   const [activeTable, setActiveTable] = useState(null);
+  const [groupSelectorTable, setGroupSelectorTable] = useState(null);
+  const [groupSelectorLoading, setGroupSelectorLoading] = useState(false);
 
   // Seating Modal State
   const [seatingModalOpen, setSeatingModalOpen] = useState(false);
@@ -95,31 +98,47 @@ export function WaiterView() {
     };
   }, [fetchTables, isRealtimeConnected, subscribeRealtime]);
 
-  // Handle table click - seamlessly opens product ordering screen without intrusive popups
-  const handleSelectTable = async (table) => {
-    if (table.status === 'AVAILABLE' || !table.activeSession) {
-      setLoading(true);
-      setError(null);
-      try {
-        await api.tables.open(table.id, { guestCount: 2 });
-        const fresh = await api.tables.get(table.id);
-        setActiveTable(fresh.data);
-      } catch (err) {
-        // If already open or active, fetch fresh table
-        const fresh = await api.tables.get(table.id);
-        setActiveTable(fresh?.data || table);
-      } finally {
-        setLoading(false);
+  const openOrResumeTableGroup = async (table, billingGroupId = null) => {
+    setLoading(true);
+    setGroupSelectorLoading(true);
+    setError(null);
+    try {
+      const reqOpts = billingGroupId ? { billingGroupId } : {};
+      const currentTarget = billingGroupId
+        ? (table.billingGroups || []).find((g) => g.id === billingGroupId)
+        : null;
+      const isOccupied = billingGroupId
+        ? Boolean(currentTarget?.activeSession)
+        : Boolean(table.activeSession) || (table.status && table.status !== 'AVAILABLE');
+
+      if (!isOccupied) {
+        try {
+          await api.tables.open(table.id, {
+            guestCount: 2,
+            ...(billingGroupId ? { billingGroupId } : {})
+          });
+        } catch {
+          // If concurrently opened on another device, fetch fresh group state below
+        }
       }
-    } else {
-      // Table is occupied or has an active session -> open order screen directly
-      try {
-        const fresh = await api.tables.get(table.id);
-        setActiveTable(fresh?.data || table);
-      } catch {
-        setActiveTable(table);
-      }
+      const fresh = await api.tables.get(table.id, reqOpts);
+      setGroupSelectorTable(null);
+      setActiveTable(fresh?.data || table);
+    } catch (err) {
+      setError(err.message || 'Failed to open table order');
+    } finally {
+      setLoading(false);
+      setGroupSelectorLoading(false);
     }
+  };
+
+  // Handle table click - single-group opens menu directly; multi-group opens group selector
+  const handleSelectTable = async (table) => {
+    if (Number(table.billingGroupCount || 1) > 1) {
+      setGroupSelectorTable(table);
+      return;
+    }
+    await openOrResumeTableGroup(table, null);
   };
 
   // Confirm seating and open table session
@@ -316,6 +335,19 @@ export function WaiterView() {
           </div>
         </div>
       )}
+      <BillingGroupModal
+        isOpen={Boolean(groupSelectorTable)}
+        table={tables.find((t) => t.id === groupSelectorTable?.id) || groupSelectorTable}
+        loading={groupSelectorLoading}
+        role="WAITER"
+        onClose={() => setGroupSelectorTable(null)}
+        onSelectGroup={(group) => {
+          const latestTable = tables.find((t) => t.id === groupSelectorTable?.id) || groupSelectorTable;
+          if (latestTable) {
+            openOrResumeTableGroup(latestTable, group.id);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -752,8 +752,13 @@ export const api = {
   tables: {
     list: (reqOpts = {}) => request('/tables', reqOpts),
     create: (data = {}) => request('/tables', { method: 'POST', body: data }),
+    update: (id, data = {}) => request(`/tables/${id}`, { method: 'PATCH', body: data }),
     remove: (id) => request(`/tables/${id}`, { method: 'DELETE' }),
-    get: (id, reqOpts = {}) => request(`/tables/${id}`, reqOpts),
+    get: (id, reqOpts = {}) => {
+      const { billingGroupId, ...rest } = reqOpts || {};
+      const qs = billingGroupId ? `?billingGroupId=${encodeURIComponent(billingGroupId)}` : '';
+      return request(`/tables/${id}${qs}`, rest);
+    },
     open: (id, data = {}) => request(`/tables/${id}/open`, { method: 'POST', body: data }),
     updateItems: (sessionId, items) =>
       request(`/tables/sessions/${sessionId}/items`, { method: 'POST', body: { items } }),

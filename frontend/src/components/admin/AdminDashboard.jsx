@@ -175,14 +175,25 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
   const [adminTablesLoading, setAdminTablesLoading] = useState(false);
   const [selectedAdminTable, setSelectedAdminTable] = useState(null);
 
-  // Admin table management (add / delete)
+  // Admin table management (add / edit / delete)
   const [addTableOpen, setAddTableOpen] = useState(false);
   const [newTableNumber, setNewTableNumber] = useState('');
   const [newTableName, setNewTableName] = useState('');
+  const [newTableBillingGroups, setNewTableBillingGroups] = useState(1);
+  const [editTableNumber, setEditTableNumber] = useState('');
+  const [editTableName, setEditTableName] = useState('');
+  const [editTableBillingGroups, setEditTableBillingGroups] = useState(1);
   const [tableActionLoading, setTableActionLoading] = useState(false);
   const [tableActionError, setTableActionError] = useState(null);
   const [tableNotice, setTableNotice] = useState(null);
   const [confirmDeleteTable, setConfirmDeleteTable] = useState(false);
+
+  const buildGroupPreviewLabels = (tableNum, count) => {
+    const num = String(tableNum || '').trim() || String(nextTableNumber);
+    const total = Math.max(1, Math.min(26, Number(count) || 1));
+    if (total === 1) return [`Table ${num}`];
+    return Array.from({ length: total }, (_, idx) => `${num}${String.fromCharCode(65 + idx)}`);
+  };
 
   const fetchAdminTables = useCallback(async () => {
     setAdminTablesLoading(true);
@@ -201,8 +212,18 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
   const openAddTable = () => {
     setNewTableNumber('');
     setNewTableName('');
+    setNewTableBillingGroups(1);
     setTableActionError(null);
     setAddTableOpen(true);
+  };
+
+  const openEditTable = (t) => {
+    setSelectedAdminTable(t);
+    setEditTableNumber(String(t.tableNumber || ''));
+    setEditTableName(t.name || '');
+    setEditTableBillingGroups(Number(t.billingGroupCount || 1));
+    setTableActionError(null);
+    setConfirmDeleteTable(false);
   };
 
   const handleAddTable = async (e) => {
@@ -210,7 +231,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
     setTableActionLoading(true);
     setTableActionError(null);
     try {
-      const payload = {};
+      const payload = { billingGroupCount: newTableBillingGroups };
       if (String(newTableNumber).trim() !== '') payload.tableNumber = Number(newTableNumber);
       if (newTableName.trim()) payload.name = newTableName.trim();
       const res = await api.tables.create(payload);
@@ -220,6 +241,29 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
       await fetchAdminTables();
     } catch (err) {
       setTableActionError(err.message || 'Failed to add table.');
+    } finally {
+      setTableActionLoading(false);
+    }
+  };
+
+  const handleUpdateTable = async (e) => {
+    if (e) e.preventDefault();
+    if (!selectedAdminTable) return;
+    setTableActionLoading(true);
+    setTableActionError(null);
+    try {
+      const payload = {
+        tableNumber: Number(editTableNumber),
+        name: editTableName.trim(),
+        billingGroupCount: editTableBillingGroups
+      };
+      const res = await api.tables.update(selectedAdminTable.id, payload);
+      const updated = res?.data;
+      setTableNotice(`Table ${updated?.tableNumber ?? selectedAdminTable.tableNumber} updated (${updated?.billingGroupCount || editTableBillingGroups} billing group${(updated?.billingGroupCount || editTableBillingGroups) > 1 ? 's' : ''}).`);
+      setSelectedAdminTable(null);
+      await fetchAdminTables();
+    } catch (err) {
+      setTableActionError(err.message || 'Failed to update table.');
     } finally {
       setTableActionLoading(false);
     }
@@ -1623,57 +1667,121 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
               <TableGrid
                 tables={adminTables}
                 loading={adminTablesLoading}
-                onSelectTable={(t) => setSelectedAdminTable(t)}
+                onSelectTable={openEditTable}
                 selectedTableId={selectedAdminTable?.id}
                 role="ADMIN"
                 onRefresh={fetchAdminTables}
               />
 
-              {selectedAdminTable && (
+              {selectedAdminTable && (() => {
+                const hasAnyActiveSession = Boolean(selectedAdminTable.activeSession) || (selectedAdminTable.billingGroups || []).some((g) => Boolean(g.activeSession));
+                const activeGroupsList = (selectedAdminTable.billingGroups || []).filter((g) => Boolean(g.activeSession));
+                const previewLabels = buildGroupPreviewLabels(editTableNumber || selectedAdminTable.tableNumber, editTableBillingGroups);
+                return (
                 <div className="cafe-modal-backdrop" onClick={closeTableDetails}>
                   <div className="cafe-modal-dialog" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '480px' }}>
                     <div className="modal-header">
                       <div className="modal-title-wrap">
-                        <h3>Table {selectedAdminTable.tableNumber} Details</h3>
+                        <h3>Edit Table {selectedAdminTable.tableNumber}</h3>
                       </div>
                       <button type="button" className="modal-close-btn" onClick={closeTableDetails} aria-label="Close">
                         <X className="ui-icon" aria-hidden="true" />
                       </button>
                     </div>
-                    <div className="modal-body">
-                      {selectedAdminTable.activeSession ? (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 12px', background: 'var(--color-bg)', borderRadius: '8px' }}>
-                            <span>Table Status:</span>
-                            <strong>{selectedAdminTable.status}</strong>
+                    <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                      {isAdmin && (
+                        <form id="edit-table-form" onSubmit={handleUpdateTable} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                          <div className="form-group" style={{ marginBottom: 0 }}>
+                            <label className="form-label" htmlFor="edit-table-number">Table number</label>
+                            <input
+                              id="edit-table-number"
+                              type="number"
+                              min="1"
+                              step="1"
+                              inputMode="numeric"
+                              className="form-control"
+                              value={editTableNumber}
+                              onChange={(e) => setEditTableNumber(e.target.value)}
+                            />
                           </div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 12px', background: 'var(--color-bg)', borderRadius: '8px' }}>
-                            <span>Assigned Waiter:</span>
-                            <strong>{selectedAdminTable.activeSession.waiterName}</strong>
+                          <div className="form-group" style={{ marginBottom: 0 }}>
+                            <label className="form-label" htmlFor="edit-table-name">Name (optional)</label>
+                            <input
+                              id="edit-table-name"
+                              type="text"
+                              maxLength={50}
+                              className="form-control"
+                              placeholder={`Table ${editTableNumber || selectedAdminTable.tableNumber}`}
+                              value={editTableName}
+                              onChange={(e) => setEditTableName(e.target.value)}
+                            />
                           </div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 12px', background: 'var(--color-bg)', borderRadius: '8px' }}>
-                            <span>Ordered Items:</span>
-                            <strong>{selectedAdminTable.activeSession.orderedItemsCount || 0} items</strong>
+                          <div className="form-group" style={{ marginBottom: 0 }}>
+                            <label className="form-label">Billing groups</label>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                              <div style={{ display: 'inline-flex', alignItems: 'center', border: '1px solid var(--color-border-strong)', borderRadius: '8px', overflow: 'hidden', background: 'var(--color-surface)' }}>
+                                <button
+                                  type="button"
+                                  aria-label="Decrease billing groups"
+                                  onClick={() => setEditTableBillingGroups((c) => Math.max(1, c - 1))}
+                                  disabled={editTableBillingGroups <= 1 || tableActionLoading}
+                                  style={{ width: '34px', height: '34px', border: 'none', background: 'transparent', fontWeight: 700, fontSize: '1.05rem', cursor: editTableBillingGroups <= 1 ? 'not-allowed' : 'pointer', color: 'var(--color-heading)' }}
+                                >
+                                  −
+                                </button>
+                                <span style={{ minWidth: '34px', textAlign: 'center', fontWeight: 700, fontSize: '0.95rem' }}>{editTableBillingGroups}</span>
+                                <button
+                                  type="button"
+                                  aria-label="Increase billing groups"
+                                  onClick={() => setEditTableBillingGroups((c) => Math.min(26, c + 1))}
+                                  disabled={editTableBillingGroups >= 26 || tableActionLoading}
+                                  style={{ width: '34px', height: '34px', border: 'none', background: 'transparent', fontWeight: 700, fontSize: '1.05rem', cursor: editTableBillingGroups >= 26 ? 'not-allowed' : 'pointer', color: 'var(--color-heading)' }}
+                                >
+                                  +
+                                </button>
+                              </div>
+                              <span className="text-sm text-muted">1 group = normal table billing</span>
+                            </div>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+                              {previewLabels.map((lbl) => (
+                                <span key={lbl} style={{ fontSize: '0.78rem', fontWeight: 600, padding: '2px 8px', borderRadius: '6px', background: 'var(--color-primary-tint)', color: 'var(--color-heading)', border: '1px solid var(--color-border-strong)' }}>
+                                  {lbl}
+                                </span>
+                              ))}
+                            </div>
                           </div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px', background: 'var(--color-primary-tint)', border: '1px solid var(--color-border-strong)', borderRadius: '8px' }}>
-                            <span style={{ fontWeight: 600, color: 'var(--color-heading)' }}>Current Total Amount:</span>
-                            <strong style={{ fontSize: '1.2rem', color: 'var(--color-heading)' }}>₹{selectedAdminTable.activeSession.currentOrderAmount}</strong>
-                          </div>
+                        </form>
+                      )}
+
+                      {activeGroupsList.length > 0 ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', borderTop: '1px solid var(--color-border)', paddingTop: '12px' }}>
+                          <span className="text-sm" style={{ fontWeight: 600, color: 'var(--color-heading)' }}>Active Sessions ({activeGroupsList.length})</span>
+                          {activeGroupsList.map((g) => (
+                            <div key={g.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', background: 'var(--color-bg)', borderRadius: '8px', fontSize: '0.88rem' }}>
+                              <div>
+                                <strong>{g.displayLabel}</strong>
+                                <span className="text-muted" style={{ marginLeft: '8px' }}>
+                                  {g.activeSession.waiterName} · {g.activeSession.orderedItemsCount || 0} items
+                                </span>
+                              </div>
+                              <strong>₹{g.activeSession.currentOrderAmount}</strong>
+                            </div>
+                          ))}
                         </div>
                       ) : (
-                        <div style={{ textAlign: 'center', padding: '24px' }}>
-                          <p style={{ color: 'var(--color-primary)', fontWeight: 600 }}>Table {selectedAdminTable.tableNumber} is AVAILABLE</p>
-                          <p style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)' }}>No active dining session is currently in progress at this table.</p>
+                        <div style={{ textAlign: 'center', padding: '10px', background: 'var(--color-bg)', borderRadius: '8px' }}>
+                          <p style={{ color: 'var(--color-primary)', fontWeight: 600, margin: 0 }}>Table {selectedAdminTable.tableNumber} is AVAILABLE</p>
+                          <p style={{ fontSize: '0.82rem', color: 'var(--color-text-muted)', margin: '4px 0 0 0' }}>No active dining session is currently in progress.</p>
                         </div>
                       )}
                     </div>
                     {tableActionError && (
-                      <div style={{ padding: '0 24px' }}>
+                      <div style={{ padding: '0 24px 10px' }}>
                         <Alert type="error" message={tableActionError} />
                       </div>
                     )}
                     <div className="modal-footer" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                      {isAdmin && !selectedAdminTable.activeSession && !confirmDeleteTable && (
+                      {isAdmin && !hasAnyActiveSession && !confirmDeleteTable && (
                         <Button variant="ghost" onClick={() => setConfirmDeleteTable(true)} style={{ color: 'var(--color-danger)', marginRight: 'auto' }}>
                           <Trash2 className="ui-icon" aria-hidden="true" />
                           Delete Table
@@ -1690,9 +1798,9 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                           Release Table
                         </Button>
                       )}
-                      {isAdmin && selectedAdminTable.activeSession && Number(selectedAdminTable.activeSession.orderedItemsCount || 0) > 0 && (
+                      {isAdmin && hasAnyActiveSession && activeGroupsList.some((g) => Number(g.activeSession?.orderedItemsCount || 0) > 0) && (
                         <span className="text-sm text-muted" style={{ marginRight: 'auto' }}>
-                          Settle the open order before deleting this table.
+                          Settle active orders before deleting.
                         </span>
                       )}
                       {confirmDeleteTable ? (
@@ -1708,12 +1816,20 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                           </Button>
                         </>
                       ) : (
-                        <Button variant="outline" onClick={closeTableDetails}>Close</Button>
+                        <>
+                          <Button variant="outline" onClick={closeTableDetails} disabled={tableActionLoading}>Close</Button>
+                          {isAdmin && (
+                            <Button variant="primary" onClick={handleUpdateTable} loading={tableActionLoading}>
+                              Save Table
+                            </Button>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
               {addTableOpen && (
                 <Modal
@@ -1753,7 +1869,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                         autoFocus
                       />
                     </div>
-                    <div className="form-group" style={{ marginBottom: 0 }}>
+                    <div className="form-group">
                       <label className="form-label" htmlFor="new-table-name">Name (optional)</label>
                       <input
                         id="new-table-name"
@@ -1764,6 +1880,40 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                         value={newTableName}
                         onChange={(e) => setNewTableName(e.target.value)}
                       />
+                    </div>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label className="form-label">Billing groups</label>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', border: '1px solid var(--color-border-strong)', borderRadius: '8px', overflow: 'hidden', background: 'var(--color-surface)' }}>
+                          <button
+                            type="button"
+                            aria-label="Decrease billing groups"
+                            onClick={() => setNewTableBillingGroups((c) => Math.max(1, c - 1))}
+                            disabled={newTableBillingGroups <= 1 || tableActionLoading}
+                            style={{ width: '34px', height: '34px', border: 'none', background: 'transparent', fontWeight: 700, fontSize: '1.05rem', cursor: newTableBillingGroups <= 1 ? 'not-allowed' : 'pointer', color: 'var(--color-heading)' }}
+                          >
+                            −
+                          </button>
+                          <span style={{ minWidth: '34px', textAlign: 'center', fontWeight: 700, fontSize: '0.95rem' }}>{newTableBillingGroups}</span>
+                          <button
+                            type="button"
+                            aria-label="Increase billing groups"
+                            onClick={() => setNewTableBillingGroups((c) => Math.min(26, c + 1))}
+                            disabled={newTableBillingGroups >= 26 || tableActionLoading}
+                            style={{ width: '34px', height: '34px', border: 'none', background: 'transparent', fontWeight: 700, fontSize: '1.05rem', cursor: newTableBillingGroups >= 26 ? 'not-allowed' : 'pointer', color: 'var(--color-heading)' }}
+                          >
+                            +
+                          </button>
+                        </div>
+                        <span className="text-sm text-muted">1 group = normal table billing</span>
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+                        {buildGroupPreviewLabels(newTableNumber || nextTableNumber, newTableBillingGroups).map((lbl) => (
+                          <span key={lbl} style={{ fontSize: '0.78rem', fontWeight: 600, padding: '2px 8px', borderRadius: '6px', background: 'var(--color-primary-tint)', color: 'var(--color-heading)', border: '1px solid var(--color-border-strong)' }}>
+                            {lbl}
+                          </span>
+                        ))}
+                      </div>
                     </div>
                     <button type="submit" hidden aria-hidden="true" />
                   </form>

@@ -21,9 +21,166 @@ class TableError extends Error {
   }
 }
 
+function formatPrintTableNumber(label) {
+  if (!label) return null;
+  const cleaned = String(label).replace(/^Table\s+/i, '').trim();
+  return cleaned || String(label).trim();
+}
+
+function getGroupSuffix(groupIndex, totalCount) {
+  if (totalCount <= 1) return '';
+  return String.fromCharCode(64 + groupIndex);
+}
+
+function getGroupDisplayLabel(tableNumber, tableName, groupIndex, totalCount) {
+  const baseName = (tableName && String(tableName).trim()) ? String(tableName).trim() : `Table ${tableNumber}`;
+  if (totalCount <= 1) return baseName;
+  return `${baseName}${getGroupSuffix(groupIndex, totalCount)}`;
+}
+
+async function syncTableBillingGroupsTx(dbClient, companyId, tableId, tableNumber, tableName, targetCount) {
+  const count = Number(targetCount);
+  if (!Number.isInteger(count) || count < 1 || count > 26) {
+    throw new TableError('Billing groups count must be a whole number between 1 and 26.', 'VALIDATION_FAILED', 400);
+  }
+
+  const existingGroupsRes = await dbClient.query(
+    `SELECT id, group_index, group_suffix, display_label, is_active
+     FROM table_billing_groups
+     WHERE table_id = $1 AND company_id = $2
+     ORDER BY group_index ASC
+     FOR UPDATE`,
+    [tableId, companyId]
+  );
+
+  const existingByIndex = new Map();
+  for (const g of existingGroupsRes.rows) {
+    existingByIndex.set(Number(g.group_index), g);
+  }
+
+  const groupsToDeactivate = existingGroupsRes.rows.filter((g) => g.is_active && Number(g.group_index) > count);
+  if (groupsToDeactivate.length > 0) {
+    const deactivateIds = groupsToDeactivate.map((g) => g.id);
+    const activeSessionsRes = await dbClient.query(
+      `SELECT g.display_label
+       FROM table_sessions ts
+       JOIN table_billing_groups g ON g.id = ts.billing_group_id
+       WHERE ts.billing_group_id = ANY($1::uuid[]) AND ts.company_id = $2 AND ts.closed_at IS NULL
+       LIMIT 1`,
+      [deactivateIds, companyId]
+    );
+    if (activeSessionsRes.rows.length > 0) {
+      throw new TableError(
+        `Cannot reduce billing groups: ${activeSessionsRes.rows[0].display_label} has an active order or open session.`,
+        'GROUP_IN_USE',
+        409
+      );
+    }
+
+    const unsettledInvoicesRes = await dbClient.query(
+      `SELECT g.display_label
+       FROM invoices inv
+       JOIN table_sessions ts ON ts.id = inv.table_session_id
+       JOIN table_billing_groups g ON g.id = ts.billing_group_id
+       WHERE ts.billing_group_id = ANY($1::uuid[])
+         AND inv.company_id = $2
+         AND inv.payment_status IN ('PENDING', 'PARTIAL')
+         AND COALESCE(inv.is_deleted, FALSE) = FALSE
+       LIMIT 1`,
+      [deactivateIds, companyId]
+    );
+    if (unsettledInvoicesRes.rows.length > 0) {
+      throw new TableError(
+        `Cannot reduce billing groups: ${unsettledInvoicesRes.rows[0].display_label} has an unsettled payment.`,
+        'GROUP_IN_USE',
+        409
+      );
+    }
+
+    await dbClient.query(
+      `UPDATE table_billing_groups
+       SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP
+       WHERE id = ANY($1::uuid[]) AND company_id = $2`,
+      [deactivateIds, companyId]
+    );
+  }
+
+  const activeGroups = [];
+  for (let idx = 1; idx <= count; idx++) {
+    const suffix = getGroupSuffix(idx, count);
+    const label = getGroupDisplayLabel(tableNumber, tableName, idx, count);
+    const existing = existingByIndex.get(idx);
+    if (existing) {
+      const upd = await dbClient.query(
+        `UPDATE table_billing_groups
+         SET is_active = TRUE, group_suffix = $1, display_label = $2, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $3 AND company_id = $4
+         RETURNING id, group_index, group_suffix, display_label, is_active`,
+        [suffix, label, existing.id, companyId]
+      );
+      activeGroups.push(upd.rows[0]);
+      // Keep any currently open session's group_label_snapshot aligned with the updated label
+      await dbClient.query(
+        `UPDATE table_sessions
+         SET group_label_snapshot = $1, updated_at = CURRENT_TIMESTAMP
+         WHERE billing_group_id = $2 AND company_id = $3 AND closed_at IS NULL`,
+        [label, existing.id, companyId]
+      );
+    } else {
+      const ins = await dbClient.query(
+        `INSERT INTO table_billing_groups (
+           company_id, table_id, group_index, group_suffix, display_label, is_active
+         ) VALUES ($1, $2, $3, $4, $5, TRUE)
+         RETURNING id, group_index, group_suffix, display_label, is_active`,
+        [companyId, tableId, idx, suffix, label]
+      );
+      activeGroups.push(ins.rows[0]);
+    }
+  }
+
+  return activeGroups.map((g) => ({
+    id: g.id,
+    groupIndex: Number(g.group_index),
+    groupSuffix: g.group_suffix,
+    displayLabel: g.display_label
+  }));
+}
+
+function buildSessionSummaryFromRow(row) {
+  if (!row.session_id) return null;
+  let elapsedMinutes = 0;
+  if (row.started_at) {
+    const diffMs = Math.max(0, Date.now() - new Date(row.started_at).getTime());
+    elapsedMinutes = Math.floor(diffMs / 60000);
+  }
+  return {
+    id: row.session_id,
+    billingGroupId: row.billing_group_id,
+    groupLabel: row.group_label || row.group_display_label || row.name,
+    status: row.session_status || 'OCCUPIED',
+    waiterId: row.waiter_id,
+    waiterName: row.waiter_name || row.waiter_username || 'Staff',
+    guestCount: row.guest_count,
+    notes: row.session_notes,
+    startedAt: row.started_at,
+    billRequestedAt: row.bill_requested_at,
+    timeSinceOrderStarted: `${elapsedMinutes}m`,
+    elapsedMinutes,
+    currentOrderAmount: Number(row.current_order_amount || 0).toFixed(2),
+    orderedItemsCount: Number(row.ordered_items_count || 0),
+    kotCount: Number(row.kot_count || 0),
+    latestKotNumber: row.latest_kot_number || null,
+    orderCreationTime: row.started_at
+      ? new Date(row.started_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: true })
+      : null,
+    hasUnsentKotItems: Boolean(row.has_unsent_kot_items),
+    invoiceId: row.invoice_id
+  };
+}
+
 /**
  * Lists all restaurant tables for a company with their live statuses,
- * active sessions, waiter assignments, order amounts, item counts, and elapsed times.
+ * billing groups, active sessions, waiter assignments, order amounts, item counts, and elapsed times.
  */
 async function listTables(companyId, dbPool = pool) {
   const result = await dbPool.query(
@@ -34,7 +191,14 @@ async function listTables(companyId, dbPool = pool) {
         t.name,
         t.capacity,
         t.is_active,
+        COALESCE(t.billing_group_count, 1)::INT AS billing_group_count,
+        g.id AS group_id,
+        g.group_index,
+        g.group_suffix,
+        g.display_label AS group_display_label,
         s.id AS session_id,
+        s.billing_group_id,
+        s.group_label_snapshot AS group_label,
         s.status AS session_status,
         s.waiter_id,
         u.full_name AS waiter_name,
@@ -56,66 +220,87 @@ async function listTables(companyId, dbPool = pool) {
           LIMIT 1
         ) AS latest_kot_number
      FROM restaurant_tables t
-     LEFT JOIN table_sessions s ON t.id = s.table_id AND s.closed_at IS NULL
+     LEFT JOIN table_billing_groups g ON t.id = g.table_id AND g.is_active = TRUE
+     LEFT JOIN table_sessions s ON g.id = s.billing_group_id AND s.closed_at IS NULL
      LEFT JOIN users u ON s.waiter_id = u.id
      LEFT JOIN table_order_items i ON s.id = i.session_id AND i.kot_status != 'CANCELLED'
      WHERE t.company_id = $1 AND t.is_active = TRUE
-     GROUP BY t.id, s.id, u.id
-     ORDER BY t.table_number ASC`,
+     GROUP BY t.id, g.id, s.id, u.id
+     ORDER BY t.table_number ASC, g.group_index ASC`,
     [companyId]
   );
 
-  return result.rows.map((row) => {
-    let status = 'AVAILABLE';
-    let elapsedMinutes = 0;
+  const tablesMap = new Map();
 
-    if (row.session_id) {
-      status = row.session_status || 'OCCUPIED';
-      if (row.started_at) {
-        const diffMs = Math.max(0, Date.now() - new Date(row.started_at).getTime());
-        elapsedMinutes = Math.floor(diffMs / 60000);
+  for (const row of result.rows) {
+    if (!tablesMap.has(row.id)) {
+      tablesMap.set(row.id, {
+        id: row.id,
+        companyId: row.company_id,
+        tableNumber: row.table_number,
+        name: row.name,
+        capacity: row.capacity,
+        billingGroupCount: Number(row.billing_group_count || 1),
+        billingGroups: []
+      });
+    }
+
+    const tableObj = tablesMap.get(row.id);
+    if (row.group_id) {
+      const sessionSummary = buildSessionSummaryFromRow(row);
+      tableObj.billingGroups.push({
+        id: row.group_id,
+        groupIndex: Number(row.group_index),
+        groupSuffix: row.group_suffix || '',
+        displayLabel: row.group_display_label,
+        status: sessionSummary ? sessionSummary.status : 'AVAILABLE',
+        activeSession: sessionSummary
+      });
+    }
+  }
+
+  return Array.from(tablesMap.values()).map((t) => {
+    const activeGroups = t.billingGroups.filter((g) => Boolean(g.activeSession));
+    const activeGroupCount = activeGroups.length;
+    const totalOrderAmount = activeGroups.reduce((sum, g) => sum + Number(g.activeSession.currentOrderAmount || 0), 0);
+    const totalOrderedItemsCount = activeGroups.reduce((sum, g) => sum + Number(g.activeSession.orderedItemsCount || 0), 0);
+
+    let status = 'AVAILABLE';
+    if (activeGroupCount > 0) {
+      if (t.billingGroupCount === 1) {
+        status = activeGroups[0].status;
+      } else if (activeGroups.some((g) => g.status === 'PAYMENT_PENDING')) {
+        status = 'PAYMENT_PENDING';
+      } else if (activeGroups.some((g) => g.status === 'BILL_REQUESTED')) {
+        status = 'BILL_REQUESTED';
+      } else if (activeGroups.some((g) => g.status === 'ORDER_PENDING')) {
+        status = 'ORDER_PENDING';
+      } else {
+        status = 'OCCUPIED';
       }
     }
 
+    const singleActiveSession = t.billingGroupCount === 1 ? (t.billingGroups[0]?.activeSession || null) : null;
+
     return {
-      id: row.id,
-      companyId: row.company_id,
-      tableNumber: row.table_number,
-      name: row.name,
-      capacity: row.capacity,
-      status, // 'AVAILABLE', 'OCCUPIED', 'ORDER_PENDING', 'BILL_REQUESTED', 'PAYMENT_PENDING'
-      activeSession: row.session_id
-        ? {
-            id: row.session_id,
-            waiterId: row.waiter_id,
-            waiterName: row.waiter_name || row.waiter_username || 'Staff',
-            guestCount: row.guest_count,
-            notes: row.session_notes,
-            startedAt: row.started_at,
-            billRequestedAt: row.bill_requested_at,
-            timeSinceOrderStarted: `${elapsedMinutes}m`,
-            elapsedMinutes,
-            currentOrderAmount: Number(row.current_order_amount || 0).toFixed(2),
-            orderedItemsCount: Number(row.ordered_items_count || 0),
-            kotCount: Number(row.kot_count || 0),
-            latestKotNumber: row.latest_kot_number || null,
-            orderCreationTime: row.started_at 
-              ? new Date(row.started_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: true }) 
-              : null,
-            hasUnsentKotItems: Boolean(row.has_unsent_kot_items),
-            invoiceId: row.invoice_id
-          }
-        : null
+      ...t,
+      status,
+      activeGroupCount,
+      occupiedSummary: `${activeGroupCount}/${t.billingGroupCount}`,
+      totalOrderAmount: totalOrderAmount.toFixed(2),
+      totalOrderedItemsCount,
+      activeSession: singleActiveSession
     };
   });
 }
 
 /**
- * Retrieves a single table with its active session and complete line items list.
+ * Retrieves a single table with its billing groups and active session(s).
  */
-async function getTableById(companyId, tableId, dbPool = pool) {
+async function getTableById(companyId, tableId, dbPool = pool, options = {}) {
   const tableRes = await dbPool.query(
-    `SELECT t.id, t.company_id, t.table_number, t.name, t.capacity, t.is_active
+    `SELECT t.id, t.company_id, t.table_number, t.name, t.capacity, t.is_active,
+            COALESCE(t.billing_group_count, 1)::INT AS billing_group_count
      FROM restaurant_tables t
      WHERE t.id = $1 AND t.company_id = $2`,
     [tableId, companyId]
@@ -126,47 +311,79 @@ async function getTableById(companyId, tableId, dbPool = pool) {
   }
 
   const table = tableRes.rows[0];
+  const billingGroupCount = Number(table.billing_group_count || 1);
 
-  const sessionRes = await dbPool.query(
-    `SELECT s.id, s.company_id, s.table_id, s.waiter_id, s.status, s.guest_count,
-            s.notes, s.invoice_id, s.started_at, s.bill_requested_at, s.closed_at,
-            u.full_name AS waiter_name, u.username AS waiter_username
-     FROM table_sessions s
+  const groupsRes = await dbPool.query(
+    `SELECT g.id AS group_id, g.group_index, g.group_suffix, g.display_label AS group_display_label,
+            s.id AS session_id, s.billing_group_id, s.group_label_snapshot AS group_label,
+            s.status AS session_status, s.waiter_id, s.guest_count, s.notes AS session_notes,
+            s.invoice_id, s.started_at, s.bill_requested_at,
+            u.full_name AS waiter_name, u.username AS waiter_username,
+            COALESCE(SUM(i.quantity * i.unit_price), 0)::NUMERIC(12, 2) AS current_order_amount,
+            COALESCE(SUM(i.quantity), 0)::INT AS ordered_items_count,
+            COUNT(DISTINCT i.kot_id) AS kot_count,
+            BOOL_OR(i.kot_status = 'PENDING' AND i.is_kitchen_item = TRUE) AS has_unsent_kot_items
+     FROM table_billing_groups g
+     LEFT JOIN table_sessions s ON g.id = s.billing_group_id AND s.closed_at IS NULL
      LEFT JOIN users u ON s.waiter_id = u.id
-     WHERE s.table_id = $1 AND s.company_id = $2 AND s.closed_at IS NULL
-     ORDER BY s.started_at DESC
-     LIMIT 1`,
+     LEFT JOIN table_order_items i ON s.id = i.session_id AND i.kot_status != 'CANCELLED'
+     WHERE g.table_id = $1 AND g.company_id = $2 AND g.is_active = TRUE
+     GROUP BY g.id, s.id, u.id
+     ORDER BY g.group_index ASC`,
     [tableId, companyId]
   );
 
+  const billingGroups = groupsRes.rows.map((row) => {
+    const summary = buildSessionSummaryFromRow(row);
+    return {
+      id: row.group_id,
+      groupIndex: Number(row.group_index),
+      groupSuffix: row.group_suffix || '',
+      displayLabel: row.group_display_label,
+      status: summary ? summary.status : 'AVAILABLE',
+      activeSession: summary
+    };
+  });
+
+  const targetGroupId = options.billingGroupId || (billingGroupCount === 1 ? billingGroups[0]?.id : null);
+  let targetGroup = targetGroupId ? billingGroups.find((g) => g.id === targetGroupId) : null;
+  if (options.billingGroupId && !targetGroup) {
+    throw new TableError('Billing group not found for this table.', 'BILLING_GROUP_NOT_FOUND', 404);
+  }
+
   let activeSession = null;
-
-  if (sessionRes.rows.length > 0) {
-    const s = sessionRes.rows[0];
+  if (targetGroup && targetGroup.activeSession) {
+    const s = targetGroup.activeSession;
     const items = await getSessionItems(companyId, s.id, dbPool);
-
-    const diffMs = Math.max(0, Date.now() - new Date(s.started_at).getTime());
-    const elapsedMinutes = Math.floor(diffMs / 60000);
-
     const totalAmount = items.reduce((sum, i) => sum + (Number(i.unitPrice) * i.quantity), 0);
     const totalItems = items.reduce((sum, i) => sum + i.quantity, 0);
 
     activeSession = {
       id: s.id,
-      waiterId: s.waiter_id,
-      waiterName: s.waiter_name || s.waiter_username || 'Staff',
+      billingGroupId: targetGroup.id,
+      groupLabel: targetGroup.displayLabel,
+      waiterId: s.waiterId,
+      waiterName: s.waiterName,
       status: s.status,
-      guestCount: s.guest_count,
+      guestCount: s.guestCount,
       notes: s.notes,
-      invoiceId: s.invoice_id,
-      startedAt: s.started_at,
-      billRequestedAt: s.bill_requested_at,
-      timeSinceOrderStarted: `${elapsedMinutes}m`,
-      elapsedMinutes,
+      invoiceId: s.invoiceId,
+      startedAt: s.startedAt,
+      billRequestedAt: s.billRequestedAt,
+      timeSinceOrderStarted: s.timeSinceOrderStarted,
+      elapsedMinutes: s.elapsedMinutes,
       items,
       totalAmount: totalAmount.toFixed(2),
       orderedItemsCount: totalItems
     };
+  }
+
+  const activeGroupCount = billingGroups.filter((g) => Boolean(g.activeSession)).length;
+  let status = 'AVAILABLE';
+  if (targetGroup) {
+    status = activeSession ? activeSession.status : 'AVAILABLE';
+  } else if (activeGroupCount > 0) {
+    status = billingGroups.some((g) => g.status === 'BILL_REQUESTED') ? 'BILL_REQUESTED' : 'OCCUPIED';
   }
 
   return {
@@ -175,7 +392,13 @@ async function getTableById(companyId, tableId, dbPool = pool) {
     tableNumber: table.table_number,
     name: table.name,
     capacity: table.capacity,
-    status: activeSession ? activeSession.status : 'AVAILABLE',
+    billingGroupCount,
+    activeGroupCount,
+    occupiedSummary: `${activeGroupCount}/${billingGroupCount}`,
+    billingGroups,
+    selectedBillingGroupId: targetGroup?.id || null,
+    selectedGroupLabel: targetGroup?.displayLabel || null,
+    status,
     activeSession
   };
 }
@@ -228,15 +451,16 @@ async function getSessionItems(companyId, sessionId, dbPool = pool) {
  * Strictly prevents two waiters from occupying the same table simultaneously using row locks.
  */
 async function openTableSession(companyId, tableId, waiterId, options = {}, client = null) {
-  const dbClient = client || await pool.connect();
-  const shouldCommit = !client;
+  const isPool = !client || typeof client.connect === 'function';
+  const dbClient = isPool ? await (client || pool).connect() : client;
+  const shouldCommit = isPool;
 
   try {
     if (shouldCommit) await dbClient.query('BEGIN');
 
     // 1. Lock table row to eliminate race conditions
     const tableRes = await dbClient.query(
-      `SELECT id, table_number, name, is_active
+      `SELECT id, table_number, name, is_active, COALESCE(billing_group_count, 1)::INT AS billing_group_count
        FROM restaurant_tables
        WHERE id = $1 AND company_id = $2
        FOR UPDATE`,
@@ -252,30 +476,65 @@ async function openTableSession(companyId, tableId, waiterId, options = {}, clie
       throw new TableError('Table is currently marked inactive.', 'TABLE_INACTIVE', 400);
     }
 
-    // 2. Assert no active unclosed session exists for this table
-    const activeRes = await dbClient.query(
-      `SELECT id, waiter_id, status FROM table_sessions
-       WHERE table_id = $1 AND company_id = $2 AND closed_at IS NULL
-       LIMIT 1`,
+    // 2. Resolve target billing group (do not silently pick an arbitrary group if > 1 exist)
+    const groupsRes = await dbClient.query(
+      `SELECT id, group_index, group_suffix, display_label, is_active
+       FROM table_billing_groups
+       WHERE table_id = $1 AND company_id = $2 AND is_active = TRUE
+       ORDER BY group_index ASC
+       FOR UPDATE`,
       [tableId, companyId]
     );
 
+    let targetGroup = null;
+    if (options.billingGroupId) {
+      targetGroup = groupsRes.rows.find((g) => g.id === options.billingGroupId) || null;
+      if (!targetGroup) {
+        throw new TableError('Selected billing group was not found or is inactive.', 'BILLING_GROUP_NOT_FOUND', 404);
+      }
+    } else if (groupsRes.rows.length === 1) {
+      targetGroup = groupsRes.rows[0];
+    } else if (groupsRes.rows.length > 1) {
+      throw new TableError(
+        `Table ${table.table_number} has ${groupsRes.rows.length} billing groups. Please select a specific billing group.`,
+        'BILLING_GROUP_REQUIRED',
+        400
+      );
+    } else {
+      throw new TableError(`Table ${table.table_number} has no active billing groups configured.`, 'BILLING_GROUP_NOT_FOUND', 404);
+    }
+
+    // 3. Assert no active unclosed session exists for this billing group
+    const activeRes = await dbClient.query(
+      `SELECT id, waiter_id, status FROM table_sessions
+       WHERE billing_group_id = $1 AND company_id = $2 AND closed_at IS NULL
+       LIMIT 1`,
+      [targetGroup.id, companyId]
+    );
+
     if (activeRes.rows.length > 0) {
-      throw new TableError(`Table ${table.table_number} is already occupied by another session.`, 'TABLE_ALREADY_OCCUPIED', 409);
+      throw new TableError(`${targetGroup.display_label} is already occupied by another session.`, 'TABLE_ALREADY_OCCUPIED', 409);
     }
 
     const guestCount = Math.max(1, parseInt(options.guestCount || 2, 10));
     const notes = options.notes ? String(options.notes).trim() : null;
 
-    const sessionRes = await dbClient.query(
-      `INSERT INTO table_sessions (
-          company_id, table_id, waiter_id, status, guest_count, notes
-       ) VALUES ($1, $2, $3, 'OCCUPIED', $4, $5)
-       RETURNING id, company_id, table_id, waiter_id, status, guest_count, notes, started_at`,
-      [companyId, tableId, waiterId, guestCount, notes]
-    );
-
-    const session = sessionRes.rows[0];
+    let session;
+    try {
+      const sessionRes = await dbClient.query(
+        `INSERT INTO table_sessions (
+            company_id, table_id, billing_group_id, group_label_snapshot, waiter_id, status, guest_count, notes
+         ) VALUES ($1, $2, $3, $4, $5, 'OCCUPIED', $6, $7)
+         RETURNING id, company_id, table_id, billing_group_id, group_label_snapshot, waiter_id, status, guest_count, notes, started_at`,
+        [companyId, tableId, targetGroup.id, targetGroup.display_label, waiterId, guestCount, notes]
+      );
+      session = sessionRes.rows[0];
+    } catch (insErr) {
+      if (insErr.code === '23505') {
+        throw new TableError(`${targetGroup.display_label} is already occupied by another session.`, 'TABLE_ALREADY_OCCUPIED', 409);
+      }
+      throw insErr;
+    }
 
     await recordAuditEvent({
       companyId,
@@ -283,7 +542,13 @@ async function openTableSession(companyId, tableId, waiterId, options = {}, clie
       action: 'TABLE_SESSION_OPENED',
       entityType: 'TABLE_SESSION',
       entityId: session.id,
-      newValues: { tableId, tableNumber: table.table_number, guestCount }
+      newValues: {
+        tableId,
+        tableNumber: table.table_number,
+        billingGroupId: targetGroup.id,
+        groupLabel: targetGroup.display_label,
+        guestCount
+      }
     }, dbClient);
 
     await publishEventTx(dbClient, {
@@ -294,6 +559,8 @@ async function openTableSession(companyId, tableId, waiterId, options = {}, clie
       payload: {
         tableId,
         tableNumber: table.table_number,
+        billingGroupId: targetGroup.id,
+        groupLabel: targetGroup.display_label,
         sessionId: session.id,
         status: 'OCCUPIED'
       }
@@ -304,8 +571,10 @@ async function openTableSession(companyId, tableId, waiterId, options = {}, clie
     return {
       sessionId: session.id,
       tableId: session.table_id,
+      billingGroupId: session.billing_group_id,
+      groupLabel: targetGroup.display_label,
       tableNumber: table.table_number,
-      tableName: table.name,
+      tableName: targetGroup.display_label,
       waiterId: session.waiter_id,
       status: session.status,
       guestCount: session.guest_count,
@@ -337,12 +606,12 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
 
     // 1. Lock and validate session
     const sessionRes = await dbClient.query(
-      `SELECT s.id, s.company_id, s.table_id, s.waiter_id, s.status, s.closed_at,
-              t.table_number, t.name AS table_name
+      `SELECT s.id, s.company_id, s.table_id, s.billing_group_id, s.waiter_id, s.status, s.closed_at,
+              t.table_number, COALESCE(s.group_label_snapshot, t.name) AS table_name
        FROM table_sessions s
        JOIN restaurant_tables t ON s.table_id = t.id
        WHERE s.id = $1 AND s.company_id = $2
-       FOR UPDATE`,
+       FOR UPDATE OF s`,
       [sessionId, companyId]
     );
 
@@ -433,7 +702,7 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
                 jobType: 'KOT_CANCELLATION',
                 title: '*** KOT CANCELLATION / REDUCTION ***',
                 header: "Seri's Hub & 8it Cafe",
-                tableNumber: session.table_name,
+                tableNumber: formatPrintTableNumber(session.table_name),
                 waiterName: session.waiter_name || session.waiter_username || 'Staff',
                 cancellationReason: item.reason || item.notes || `Quantity reduced from ${prevSent} to ${newQuantity} by waiter`,
                 createdAt: new Date().toISOString(),
@@ -593,6 +862,8 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
       aggregateId: session.table_id || sessionId,
       tableSessionId: sessionId,
       payload: {
+        tableId: session.table_id,
+        billingGroupId: session.billing_group_id || null,
         sessionId,
         tableNumber: session.table_number,
         status: newStatus
@@ -717,14 +988,14 @@ async function sendKotForTableSession(companyId, sessionId, waiterId, idempotenc
 
     // 3. Lock table session
     const sessionRes = await dbClient.query(
-      `SELECT s.id, s.company_id, s.table_id, s.waiter_id, s.status, s.closed_at,
-              t.table_number, t.name AS table_name,
+      `SELECT s.id, s.company_id, s.table_id, s.billing_group_id, s.waiter_id, s.status, s.closed_at,
+              t.table_number, COALESCE(s.group_label_snapshot, t.name) AS table_name,
               u.full_name AS waiter_name, u.username AS waiter_username
        FROM table_sessions s
        JOIN restaurant_tables t ON s.table_id = t.id
        JOIN users u ON s.waiter_id = u.id
        WHERE s.id = $1 AND s.company_id = $2
-       FOR UPDATE`,
+       FOR UPDATE OF s`,
       [sessionId, companyId]
     );
 
@@ -876,7 +1147,7 @@ async function sendKotForTableSession(companyId, sessionId, waiterId, idempotenc
       kotId,
       kotNumber,
       orderType: 'DINE_IN',
-      tableNumber: session.table_name,
+      tableNumber: formatPrintTableNumber(session.table_name),
       waiterName,
       batchNumber,
       isReprint: false,
@@ -1063,12 +1334,12 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
 
     // 1. Lock and validate table session
     const sessionRes = await client.query(
-      `SELECT s.id, s.company_id, s.table_id, s.waiter_id, s.status, s.closed_at, s.invoice_id,
-              t.table_number, t.name AS table_name
+      `SELECT s.id, s.company_id, s.table_id, s.billing_group_id, s.waiter_id, s.status, s.closed_at, s.invoice_id,
+              t.table_number, COALESCE(s.group_label_snapshot, t.name) AS table_name
        FROM table_sessions s
        JOIN restaurant_tables t ON s.table_id = t.id
        WHERE s.id = $1 AND s.company_id = $2
-       FOR UPDATE`,
+       FOR UPDATE OF s`,
       [sessionId, companyId]
     );
 
@@ -1174,6 +1445,8 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
       aggregateId: session.table_id || sessionId,
       tableSessionId: sessionId,
       payload: {
+        tableId: session.table_id,
+        billingGroupId: session.billing_group_id || null,
         tableNumber: session.table_number,
         sessionId,
         status: 'AVAILABLE'
@@ -1321,61 +1594,229 @@ async function createTable(companyId, userId, data = {}, dbPool = pool) {
   }
   const name = rawName || `Table ${tableNumber}`;
 
-  const existingRes = await dbPool.query(
-    `SELECT id, is_active FROM restaurant_tables WHERE company_id = $1 AND table_number = $2`,
-    [companyId, tableNumber]
-  );
-
-  let row;
-  let restored = false;
-  if (existingRes.rows.length > 0) {
-    const existing = existingRes.rows[0];
-    if (existing.is_active) {
-      throw new TableError(`Table ${tableNumber} already exists.`, 'TABLE_EXISTS', 409);
-    }
-    const upd = await dbPool.query(
-      `UPDATE restaurant_tables
-       SET is_active = TRUE, name = $3, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $1 AND company_id = $2
-       RETURNING id, table_number, name, capacity, is_active`,
-      [existing.id, companyId, name]
-    );
-    row = upd.rows[0];
-    restored = true;
-  } else {
-    try {
-      const ins = await dbPool.query(
-        `INSERT INTO restaurant_tables (company_id, table_number, name)
-         VALUES ($1, $2, $3)
-         RETURNING id, table_number, name, capacity, is_active`,
-        [companyId, tableNumber, name]
-      );
-      row = ins.rows[0];
-    } catch (err) {
-      if (err.code === '23505') {
-        throw new TableError(`Table ${tableNumber} already exists.`, 'TABLE_EXISTS', 409);
-      }
-      throw err;
-    }
+  const billingGroupCount = data.billingGroupCount !== undefined && data.billingGroupCount !== null && data.billingGroupCount !== ''
+    ? Number(data.billingGroupCount)
+    : 1;
+  if (!Number.isInteger(billingGroupCount) || billingGroupCount < 1 || billingGroupCount > 26) {
+    throw new TableError('Billing groups count must be a whole number between 1 and 26.', 'VALIDATION_FAILED', 400);
   }
 
-  await recordAuditEvent({
-    companyId,
-    userId,
-    action: restored ? 'TABLE_RESTORED' : 'TABLE_CREATED',
-    entityType: 'RESTAURANT_TABLE',
-    entityId: row.id,
-    newValues: { tableNumber: row.table_number, name: row.name }
-  }, dbPool);
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
 
-  return {
-    id: row.id,
-    tableNumber: row.table_number,
-    name: row.name,
-    capacity: row.capacity,
-    isActive: row.is_active,
-    restored
-  };
+    const existingRes = await client.query(
+      `SELECT id, is_active FROM restaurant_tables WHERE company_id = $1 AND table_number = $2 FOR UPDATE`,
+      [companyId, tableNumber]
+    );
+
+    let row;
+    let restored = false;
+    if (existingRes.rows.length > 0) {
+      const existing = existingRes.rows[0];
+      if (existing.is_active) {
+        throw new TableError(`Table ${tableNumber} already exists.`, 'TABLE_EXISTS', 409);
+      }
+      const upd = await client.query(
+        `UPDATE restaurant_tables
+         SET is_active = TRUE, name = $3, billing_group_count = $4, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1 AND company_id = $2
+         RETURNING id, table_number, name, capacity, billing_group_count, is_active`,
+        [existing.id, companyId, name, billingGroupCount]
+      );
+      row = upd.rows[0];
+      restored = true;
+    } else {
+      try {
+        const ins = await client.query(
+          `INSERT INTO restaurant_tables (company_id, table_number, name, billing_group_count)
+           VALUES ($1, $2, $3, $4)
+           RETURNING id, table_number, name, capacity, billing_group_count, is_active`,
+          [companyId, tableNumber, name, billingGroupCount]
+        );
+        row = ins.rows[0];
+      } catch (err) {
+        if (err.code === '23505') {
+          throw new TableError(`Table ${tableNumber} already exists.`, 'TABLE_EXISTS', 409);
+        }
+        throw err;
+      }
+    }
+
+    const billingGroups = await syncTableBillingGroupsTx(
+      client,
+      companyId,
+      row.id,
+      row.table_number,
+      row.name,
+      billingGroupCount
+    );
+
+    await recordAuditEvent({
+      companyId,
+      userId,
+      action: restored ? 'TABLE_RESTORED' : 'TABLE_CREATED',
+      entityType: 'RESTAURANT_TABLE',
+      entityId: row.id,
+      newValues: { tableNumber: row.table_number, name: row.name, billingGroupCount }
+    }, client);
+
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'table.updated',
+      aggregateId: row.id,
+      payload: {
+        tableId: row.id,
+        tableNumber: row.table_number,
+        billingGroupCount
+      }
+    });
+
+    await client.query('COMMIT');
+
+    return {
+      id: row.id,
+      tableNumber: row.table_number,
+      name: row.name,
+      capacity: row.capacity,
+      billingGroupCount: Number(row.billing_group_count || 1),
+      billingGroups,
+      isActive: row.is_active,
+      restored
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Updates an existing restaurant table's details and configurable billing group count.
+ */
+async function updateTable(companyId, userId, tableId, data = {}, dbPool = pool) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(tableId))) {
+    throw new TableError('Table not found.', 'TABLE_NOT_FOUND', 404);
+  }
+
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const tableRes = await client.query(
+      `SELECT id, table_number, name, capacity, COALESCE(billing_group_count, 1)::INT AS billing_group_count, is_active
+       FROM restaurant_tables
+       WHERE id = $1 AND company_id = $2 AND is_active = TRUE
+       FOR UPDATE`,
+      [tableId, companyId]
+    );
+
+    if (tableRes.rows.length === 0) {
+      throw new TableError('Table not found.', 'TABLE_NOT_FOUND', 404);
+    }
+
+    const existing = tableRes.rows[0];
+    let nextTableNumber = existing.table_number;
+    if (data.tableNumber !== undefined && data.tableNumber !== null && data.tableNumber !== '') {
+      nextTableNumber = Number(data.tableNumber);
+      if (!Number.isInteger(nextTableNumber) || nextTableNumber < 1 || nextTableNumber > 9999) {
+        throw new TableError('Table number must be a whole number between 1 and 9999.', 'VALIDATION_FAILED', 400);
+      }
+      if (nextTableNumber !== existing.table_number) {
+        const dupRes = await client.query(
+          `SELECT id FROM restaurant_tables WHERE company_id = $1 AND table_number = $2 AND id != $3`,
+          [companyId, nextTableNumber, tableId]
+        );
+        if (dupRes.rows.length > 0) {
+          throw new TableError(`Table ${nextTableNumber} already exists.`, 'TABLE_EXISTS', 409);
+        }
+      }
+    }
+
+    let nextName = existing.name;
+    if (data.name !== undefined) {
+      const trimmed = typeof data.name === 'string' ? data.name.trim() : '';
+      if (trimmed.length > 50) {
+        throw new TableError('Table name must be 50 characters or fewer.', 'VALIDATION_FAILED', 400);
+      }
+      nextName = trimmed || `Table ${nextTableNumber}`;
+    } else if (nextTableNumber !== existing.table_number && existing.name === `Table ${existing.table_number}`) {
+      nextName = `Table ${nextTableNumber}`;
+    }
+
+    const nextGroupCount = data.billingGroupCount !== undefined && data.billingGroupCount !== null && data.billingGroupCount !== ''
+      ? Number(data.billingGroupCount)
+      : existing.billing_group_count;
+
+    if (!Number.isInteger(nextGroupCount) || nextGroupCount < 1 || nextGroupCount > 26) {
+      throw new TableError('Billing groups count must be a whole number between 1 and 26.', 'VALIDATION_FAILED', 400);
+    }
+
+    const billingGroups = await syncTableBillingGroupsTx(
+      client,
+      companyId,
+      tableId,
+      nextTableNumber,
+      nextName,
+      nextGroupCount
+    );
+
+    const updRes = await client.query(
+      `UPDATE restaurant_tables
+       SET table_number = $1, name = $2, billing_group_count = $3, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $4 AND company_id = $5
+       RETURNING id, table_number, name, capacity, billing_group_count, is_active`,
+      [nextTableNumber, nextName, nextGroupCount, tableId, companyId]
+    );
+    const updated = updRes.rows[0];
+
+    await recordAuditEvent({
+      companyId,
+      userId,
+      action: 'TABLE_UPDATED',
+      entityType: 'RESTAURANT_TABLE',
+      entityId: tableId,
+      oldValues: {
+        tableNumber: existing.table_number,
+        name: existing.name,
+        billingGroupCount: existing.billing_group_count
+      },
+      newValues: {
+        tableNumber: updated.table_number,
+        name: updated.name,
+        billingGroupCount: Number(updated.billing_group_count)
+      }
+    }, client);
+
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'table.updated',
+      aggregateId: tableId,
+      payload: {
+        tableId,
+        tableNumber: updated.table_number,
+        billingGroupCount: Number(updated.billing_group_count)
+      }
+    });
+
+    await client.query('COMMIT');
+
+    return {
+      id: updated.id,
+      tableNumber: updated.table_number,
+      name: updated.name,
+      capacity: updated.capacity,
+      billingGroupCount: Number(updated.billing_group_count),
+      billingGroups,
+      isActive: updated.is_active
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 /**
@@ -1453,7 +1894,7 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
     await client.query('BEGIN');
 
     const sessionRes = await client.query(
-      `SELECT ts.*, rt.table_number, rt.name AS table_name
+      `SELECT ts.*, rt.table_number, COALESCE(ts.group_label_snapshot, rt.name) AS table_name
        FROM table_sessions ts
        JOIN restaurant_tables rt ON rt.id = ts.table_id
        WHERE ts.id = $1 AND ts.company_id = $2
@@ -1596,7 +2037,7 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
       cancellationScope: isFullCancel ? 'FULL_ORDER' : 'PARTIAL_ITEMS',
       orderReference: tableRef,
       tableSessionId: sessionId,
-      tableNumber: session.table_number || session.table_name,
+      tableNumber: formatPrintTableNumber(session.table_name || session.table_number),
       originalKotId: origKot?.id || null,
       originalKotNumber: origKot?.kot_number || null,
       reason: cleanReason,
@@ -1666,7 +2107,12 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
       eventType: 'table.updated',
       aggregateId: sessionId,
       tableSessionId: sessionId,
-      payload: { sessionId, status: responsePayload.sessionStatus || 'CANCELLED' }
+      payload: {
+        tableId: session.table_id,
+        billingGroupId: session.billing_group_id || null,
+        sessionId,
+        status: responsePayload.sessionStatus || 'CANCELLED'
+      }
     });
     await publishEventTx(client, {
       companyId,
@@ -1689,6 +2135,7 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
 module.exports = {
   TableError,
   createTable,
+  updateTable,
   deleteTable,
   releaseEmptyTableSession,
   listTables,
