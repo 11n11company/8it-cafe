@@ -160,13 +160,17 @@ class PrintQueueForegroundService : Service() {
             onLog = { msg -> broadcastLog(msg) }
         ).also { it.start() }
 
-        realtimeWakeupClient = RealtimeWakeupClient(
-            baseUrlProvider = { prefs.serverUrl },
-            agentSession = agentSession,
-            scope = serviceScope,
-            onWakeup = { roleHint -> dispatcher?.wakeRole(roleHint) },
-            onLog = { msg -> broadcastLog(msg) }
-        ).also { it.start() }
+        if (prefs.enableRealtimeWakeup) {
+            realtimeWakeupClient = RealtimeWakeupClient(
+                baseUrlProvider = { prefs.serverUrl },
+                agentSession = agentSession,
+                scope = serviceScope,
+                onWakeup = { roleHint -> dispatcher?.wakeRole(roleHint) },
+                onLog = { msg -> broadcastLog(msg) }
+            ).also { it.start() }
+        } else {
+            broadcastLog("Realtime WebSocket wakeup disabled by preference; using 1.5s fallback polling.")
+        }
 
         heartbeatJob = serviceScope.launch { runHeartbeatAndRecoveryLoop() }
 
@@ -450,8 +454,28 @@ class PrintQueueForegroundService : Service() {
             else -> builder.buildReceipt(job.payload)
         }
 
+        // Renew lease periodically if physical printing exceeds 50% of lease duration
+        val renewIntervalMs = ((job.leaseDurationSeconds.coerceAtLeast(30) * 1000L) / 2L)
+        val leaseRenewalJob = serviceScope.launch {
+            while (isActive) {
+                delay(renewIntervalMs)
+                agentSession.call { token ->
+                    apiClient.renewLease(
+                        jobId = job.id,
+                        token = token,
+                        extendSeconds = 30,
+                        claimToken = job.claimToken
+                    )
+                }
+            }
+        }
+
         // Send binary buffer directly over configured transport
-        val printResult = printerTransport.transmit(printerConfig, escposBuffer, checkStatusBeforePrint = true)
+        val printResult = try {
+            printerTransport.transmit(printerConfig, escposBuffer, checkStatusBeforePrint = true)
+        } finally {
+            leaseRenewalJob.cancel()
+        }
         val durationMs = System.currentTimeMillis() - startTime
 
         return when (printResult) {

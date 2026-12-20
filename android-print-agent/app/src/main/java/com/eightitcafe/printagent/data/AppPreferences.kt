@@ -26,6 +26,8 @@ class AppPreferences(context: Context) {
         private const val KEY_SERVICE_ENABLED = "service_enabled"
         private const val KEY_POLL_INTERVAL_MS = "poll_interval_ms"
         private const val KEY_DEVICE_TYPE = "device_type"
+        private const val KEY_ENABLE_REALTIME_WAKEUP = "enable_realtime_wakeup"
+        private const val KEY_ENABLE_TCP_POOLING = "enable_tcp_pooling"
 
         // Legacy plaintext entries written by earlier versions; wiped on startup.
         private const val LEGACY_KEY_AGENT_KEY = "agent_key"
@@ -105,6 +107,19 @@ class AppPreferences(context: Context) {
 
     val isCashierDevice: Boolean
         get() = !isWaiterDevice
+
+    /**
+     * Independent rollback switches for Phase C features:
+     * - enableRealtimeWakeup: toggles OkHttp WebSocket wakeup (falls back to 1.5s polling)
+     * - enableTcpPooling: toggles warm TCP socket reuse (falls back to per-job fresh TCP sockets)
+     */
+    var enableRealtimeWakeup: Boolean
+        get() = prefs.getBoolean(KEY_ENABLE_REALTIME_WAKEUP, true)
+        set(value) = prefs.edit().putBoolean(KEY_ENABLE_REALTIME_WAKEUP, value).apply()
+
+    var enableTcpPooling: Boolean
+        get() = prefs.getBoolean(KEY_ENABLE_TCP_POOLING, true)
+        set(value) = prefs.edit().putBoolean(KEY_ENABLE_TCP_POOLING, value).apply()
 
     fun getKitchenPrinterConfig(): PrinterDeviceConfig {
         return PrinterDeviceConfig(

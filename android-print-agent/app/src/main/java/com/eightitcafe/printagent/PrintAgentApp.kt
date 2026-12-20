@@ -47,7 +47,15 @@ class PrintAgentApp : Application() {
             }
             outcome
         })
-        tcpPrinterClient = TcpPrinterClient(connectTimeoutMs = 3000, writeTimeoutMs = 5000)
-        printerTransport = TcpPrinterTransport(defaultConnectTimeoutMs = 3000, defaultWriteTimeoutMs = 5000)
+        tcpPrinterClient = TcpPrinterClient(
+            connectTimeoutMs = 3000,
+            writeTimeoutMs = 5000,
+            enableConnectionPool = preferences.enableTcpPooling
+        )
+        printerTransport = TcpPrinterTransport(
+            defaultConnectTimeoutMs = 3000,
+            defaultWriteTimeoutMs = 5000,
+            sharedClient = tcpPrinterClient
+        )
     }
 }

@@ -403,5 +403,122 @@ describe('Phase C Print Queue Stress, Independence & Reliability Tests', () => {
     assert.equal(third.status, 200);
     assert.equal(third.body.data.jobs.length, 1);
     assert.equal(third.body.data.jobs[0].id, jobAlias);
+
+    await reqJson(baseUrl, 'POST', `/api/v1/printers/agents/jobs/${jobAlias}/complete`, agentA1Token, {
+      claimToken: third.body.data.jobs[0].claimToken,
+      statusDetail: 'PRINTER_STATUS_CONFIRMED',
+      durationMs: 2
+    });
+  });
+
+  it('rejects stale-worker completion after lease expiry and reclamation, and verifies parcel, additional, waiter KOT, and receipt printing', async () => {
+    // 1. Stale-worker exclusion after lease expiry & reclamation
+    const staleJobId = crypto.randomUUID();
+    await pool.query(
+      `INSERT INTO print_jobs (id, company_id, printer_id, payload, job_type, status, attempts_count, created_at)
+       VALUES ($1, $2, $3, '{"title":"STALE TEST"}'::jsonb, 'KOT', 'PENDING', 0, clock_timestamp())`,
+      [staleJobId, companyAId, kitchenPrinterId]
+    );
+    const c1 = await reqJson(baseUrl, 'GET', '/api/v1/printers/agents/jobs?limit=1&printerRole=KITCHEN_KOT', agentA1Token);
+    assert.equal(c1.status, 200);
+    const staleClaimToken = c1.body.data.jobs[0].claimToken;
+
+    // Expire lease and reclaim with same/another agent
+    await pool.query(`UPDATE print_jobs SET lock_expires_at = clock_timestamp() - INTERVAL '5 seconds' WHERE id = $1`, [staleJobId]);
+    const c2 = await reqJson(baseUrl, 'GET', '/api/v1/printers/agents/jobs?limit=1&printerRole=KITCHEN_KOT', agentA1Token);
+    assert.equal(c2.status, 200);
+    const freshClaimToken = c2.body.data.jobs[0].claimToken;
+    assert.notEqual(freshClaimToken, staleClaimToken);
+
+    const staleAck = await reqJson(baseUrl, 'POST', `/api/v1/printers/agents/jobs/${staleJobId}/complete`, agentA1Token, {
+      claimToken: staleClaimToken,
+      statusDetail: 'SENT_TO_PRINTER',
+      durationMs: 10
+    });
+    assert.equal(staleAck.status, 409);
+
+    const freshAck = await reqJson(baseUrl, 'POST', `/api/v1/printers/agents/jobs/${staleJobId}/complete`, agentA1Token, {
+      claimToken: freshClaimToken,
+      statusDetail: 'PRINTER_STATUS_CONFIRMED',
+      durationMs: 5
+    });
+    assert.equal(freshAck.status, 200);
+
+    // 2. End-to-end Cashier Parcel KOT, Waiter Table KOT, Additional KOT, and Cashier Receipt printing
+    const brandId = crypto.randomUUID();
+    const catId = crypto.randomUUID();
+    const prodId = crypto.randomUUID();
+    await pool.query(`INSERT INTO brands (id, company_id, name, code, is_active) VALUES ($1, $2, '8itcafe', '8C', TRUE)`, [brandId, companyAId]);
+    await pool.query(`INSERT INTO categories (id, company_id, brand_id, name, is_active) VALUES ($1, $2, $3, 'Snacks', TRUE)`, [catId, companyAId, brandId]);
+    const taxRes = await pool.query(
+      `INSERT INTO tax_rates (company_id, name, rate_percentage, cgst_rate, sgst_rate, igst_rate, is_active)
+       VALUES ($1, 'GST 5%', 5.00, 2.50, 2.50, 5.00, TRUE) RETURNING id`,
+      [companyAId]
+    );
+    await pool.query(
+      `INSERT INTO products (id, company_id, brand_id, category_id, tax_rate_id, sku, name, base_price, is_kitchen_item, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, 'Club Sandwich', 100.00, TRUE, TRUE)`,
+      [prodId, companyAId, brandId, catId, taxRes.rows[0].id, `SND-${crypto.randomBytes(2).toString('hex')}`]
+    );
+    const tblRes = await pool.query(
+      `INSERT INTO restaurant_tables (company_id, table_number, name, is_active) VALUES ($1, 1, 'Table 1', TRUE) RETURNING id`,
+      [companyAId]
+    );
+    const tableId = tblRes.rows[0].id;
+
+    // 2a. Cashier Parcel KOT
+    const parcelKot = await reqJson(baseUrl, 'POST', '/api/v1/kot/parcel', adminAToken, {
+      items: [{ productId: prodId, quantity: 1 }]
+    });
+    assert.equal(parcelKot.status, 201);
+    assert.ok(parcelKot.body.data.printJobs?.length >= 1);
+
+    // 2b. Waiter Dine-in KOT Batch #1 + Additional KOT Batch #2
+    const openTbl = await reqJson(baseUrl, 'POST', `/api/v1/tables/${tableId}/open`, adminAToken, { guestCount: 2 });
+    const sessionId = openTbl.body.data.sessionId;
+    await reqJson(baseUrl, 'POST', `/api/v1/tables/sessions/${sessionId}/items`, adminAToken, {
+      items: [{ productId: prodId, quantity: 1 }]
+    });
+    const kot1 = await reqJson(baseUrl, 'POST', `/api/v1/tables/sessions/${sessionId}/send-kot`, adminAToken, {});
+    assert.equal(kot1.status, 201);
+
+    await reqJson(baseUrl, 'POST', `/api/v1/tables/sessions/${sessionId}/items`, adminAToken, {
+      items: [{ productId: prodId, quantity: 2 }]
+    });
+    const kot2 = await reqJson(baseUrl, 'POST', `/api/v1/tables/sessions/${sessionId}/send-kot`, adminAToken, {});
+    assert.equal(kot2.status, 201);
+    assert.equal(kot2.body.data.batchNumber, 2);
+
+    // 2c. Cashier Receipt printing via paid invoice
+    const invRes = await reqJson(baseUrl, 'POST', '/api/v1/billing/invoices', adminAToken, {
+      orderType: 'PARCEL',
+      items: [{ productId: prodId, quantity: 1 }],
+      tenders: [{ paymentMethod: 'CASH', amount: '100.00', tendered_amount: '100.00' }]
+    });
+    assert.equal(invRes.status, 201);
+
+    const kitchenClaim = await reqJson(baseUrl, 'GET', '/api/v1/printers/agents/jobs?limit=5&printerRole=KITCHEN_KOT', agentA1Token);
+    assert.equal(kitchenClaim.status, 200);
+    assert.equal(kitchenClaim.body.data.jobs.length, 3); // parcel + dine-in B1 + dine-in B2
+
+    const receiptClaim = await reqJson(baseUrl, 'GET', '/api/v1/printers/agents/jobs?limit=5&printerRole=COUNTER_RECEIPT', agentA1Token);
+    assert.equal(receiptClaim.status, 200);
+    assert.equal(receiptClaim.body.data.jobs.length, 1);
+    assert.equal(receiptClaim.body.data.jobs[0].job_type, 'RECEIPT');
+
+    // Cleanup extra fixtures created in this test
+    await pool.query('DELETE FROM receipt_outbox WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM kot_items WHERE kot_id IN (SELECT id FROM kots WHERE company_id = $1)', [companyAId]);
+    await pool.query('DELETE FROM kots WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM table_sessions WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM restaurant_tables WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM payments WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM invoices WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM invoice_sequences WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM parcel_orders WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM products WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM tax_rates WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM categories WHERE company_id = $1', [companyAId]);
+    await pool.query('DELETE FROM brands WHERE company_id = $1', [companyAId]);
   });
 });
