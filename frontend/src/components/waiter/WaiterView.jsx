@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { useRealtime } from '../../context/RealtimeContext';
 import { api } from '../../services/api';
 import { TableGrid } from '../tables/TableGrid';
 import { WaiterOrderScreen } from './WaiterOrderScreen';
@@ -8,6 +9,7 @@ import { Maximize, Minimize } from 'lucide-react';
 
 export function WaiterView() {
   const { user, company, logout } = useAuth();
+  const { isConnected: isRealtimeConnected, subscribe: subscribeRealtime } = useRealtime();
   const { isFullscreen, toggleFullscreen } = useFullscreen();
 
   const [tables, setTables] = useState([]);
@@ -58,13 +60,19 @@ export function WaiterView() {
     }
   }, []);
 
-  // Poll table floor status every 8s when visible, plus reactive sale_completed & visibilitychange listeners
+  // Event-driven realtime sync with 3s adaptive fallback polling when WS is disconnected
   useEffect(() => {
     fetchTables();
-    const poller = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      fetchTables({ noRetry: true });
-    }, 8000);
+    const poller = !isRealtimeConnected
+      ? setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden) return;
+          fetchTables({ noRetry: true });
+        }, 3000)
+      : null;
+    const unsubRealtime = subscribeRealtime(
+      ['table.updated', 'kot.created', 'kot.cancelled', 'sale.completed', 'menu.availability_changed', 'realtime.resync'],
+      () => fetchTables({ noRetry: true })
+    );
     const handleSaleCompleted = () => {
       fetchTables();
     };
@@ -78,13 +86,14 @@ export function WaiterView() {
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
     return () => {
-      clearInterval(poller);
+      if (poller) clearInterval(poller);
+      unsubRealtime();
       window.removeEventListener('sale_completed', handleSaleCompleted);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [fetchTables]);
+  }, [fetchTables, isRealtimeConnected, subscribeRealtime]);
 
   // Handle table click - seamlessly opens product ordering screen without intrusive popups
   const handleSelectTable = async (table) => {

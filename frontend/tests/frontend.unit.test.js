@@ -1851,7 +1851,7 @@ describe('Frontend POS & Administration Interface Tests', () => {
       // AdminDashboard: no duplicate tables interval, no N+1 tables.get loop, separated 15s ops vs 60s stats
       assert.ok(!adminCode.includes('setInterval(fetchAdminTables'), 'Duplicate fetchAdminTables interval must be removed');
       assert.ok(!adminCode.includes('openTables.map((t) => api.tables.get'), 'N+1 tables.get loop must be removed');
-      assert.ok(adminCode.includes('}, 15000);') && adminCode.includes('}, 60000);'), 'Ops (15s) and stats (60s) intervals must be separated');
+      assert.ok(adminCode.includes('}, 15000)') && adminCode.includes('}, 60000)') && adminCode.includes('!isRealtimeConnected'), 'Ops (15s) and stats (60s) fallback intervals must be separated and gated on !isRealtimeConnected');
       assert.ok(adminCode.includes('document.hidden') && adminCode.includes('visibilitychange'), 'AdminDashboard must pause when hidden and refresh on visible');
 
       // Cashier, Waiter, Printer, Banner: visibilitychange + adaptive intervals + noRetry
@@ -1865,10 +1865,129 @@ describe('Frontend POS & Administration Interface Tests', () => {
         assert.ok(code.includes('visibilitychange'), `${name} must refresh on visibilitychange`);
         assert.ok(code.includes('noRetry: true'), `${name} background polling must pass noRetry: true`);
       }
-      assert.ok(cashierCode.includes('}, 8000);'), 'CashierTableView uses 8s adaptive floor poll');
-      assert.ok(waiterCode.includes('}, 8000);'), 'WaiterView uses 8s adaptive floor poll');
-      assert.ok(printerCode.includes('loadAgentsHealth({ noRetry: true })') && printerCode.includes('}, 30000);'), 'PrinterAgentAdmin polls agent health only every 30s');
-      assert.ok(bannerCode.includes('30000);') && bannerCode.includes('setInterval'), 'PrintFailureBanner polls alerts every 30s');
+      assert.ok(cashierCode.includes('}, 3000)') && cashierCode.includes('!isRealtimeConnected'), 'CashierTableView uses 3s adaptive fallback poll when WS disconnected');
+      assert.ok(waiterCode.includes('}, 3000)') && waiterCode.includes('!isRealtimeConnected'), 'WaiterView uses 3s adaptive fallback poll when WS disconnected');
+      assert.ok(printerCode.includes('loadAgentsHealth({ noRetry: true })') && printerCode.includes('}, 30000)') && printerCode.includes('!isRealtimeConnected'), 'PrinterAgentAdmin polls agent health only every 30s when WS disconnected');
+      assert.ok(bannerCode.includes('8000)') && bannerCode.includes('!isRealtimeConnected'), 'PrintFailureBanner polls alerts every 8s when WS disconnected');
+    });
+  });
+
+  // ==========================================================================
+  // SUITE 35: PHASE B SHARED REAL-TIME CLIENT & ADAPTIVE POLLING
+  // ==========================================================================
+  describe('Suite 35: Phase B Shared Real-Time Client & Adaptive Polling', () => {
+    it('35.1 RealtimeClient prevents duplicate sockets, deduplicates events, recovers missed events, and scopes customer subscriptions', async () => {
+      const { RealtimeClient, resolveRealtimeWsUrl } = await import('../src/services/realtime.js');
+
+      // Direct WSS URL check
+      process.env.VITE_WS_URL = 'https://api.8itcafe.example/ws';
+      assert.strictEqual(resolveRealtimeWsUrl(), 'https://api.8itcafe.example/ws');
+      delete process.env.VITE_WS_URL;
+
+      let createdSockets = 0;
+      let lastSocket = null;
+      class FakeWebSocket {
+        constructor(url) {
+          this.url = url;
+          createdSockets += 1;
+          lastSocket = this;
+          this.closed = false;
+        }
+        close() {
+          this.closed = true;
+        }
+      }
+
+      let ticketCalls = 0;
+      let replayCalls = 0;
+      const client = new RealtimeClient({
+        fetchTicket: async () => {
+          ticketCalls += 1;
+          return { data: { ticket: `tkt-${ticketCalls}` } };
+        },
+        fetchEventsSince: async (sinceSeq) => {
+          replayCalls += 1;
+          return {
+            data: {
+              requiresFullResync: false,
+              latestSeq: sinceSeq + 1,
+              events: [
+                { id: 'evt-missed-1', seq: sinceSeq + 1, type: 'table.updated', companyId: 'c1', payload: {} }
+              ]
+            }
+          };
+        },
+        getWsUrl: () => 'wss://api.railway.app/ws',
+        WebSocketImpl: FakeWebSocket
+      });
+
+      const received = [];
+      const customerReceived = [];
+      client.subscribe(['table.updated', 'realtime.resync'], (e) => received.push(e));
+      client.subscribeCustomerOrder('sess-1', (e) => customerReceived.push(e));
+
+      // Repeated connect for same principal (React StrictMode remount) -> single socket
+      await client.connect({ companyId: 'c1', userId: 'u1', roleCode: 'ADMIN' });
+      await client.connect({ companyId: 'c1', userId: 'u1', roleCode: 'ADMIN' });
+      assert.strictEqual(createdSockets, 1);
+      lastSocket.onopen();
+      assert.strictEqual(client.status, 'connected');
+
+      // Duplicate event ID deduplication
+      const evtPayload = JSON.stringify({
+        kind: 'event',
+        data: { id: 'evt-1', seq: 10, type: 'table.updated', companyId: 'c1', payload: {} }
+      });
+      lastSocket.onmessage({ data: evtPayload });
+      lastSocket.onmessage({ data: evtPayload });
+      assert.strictEqual(received.filter((e) => e.id === 'evt-1').length, 1);
+
+      // Customer subscription scoping: ignores other sessions and staff-only events
+      lastSocket.onmessage({
+        data: JSON.stringify({
+          kind: 'event',
+          data: { id: 'evt-cust-other', seq: 11, type: 'order.updated', tableSessionId: 'sess-2', companyId: 'c1' }
+        })
+      });
+      lastSocket.onmessage({
+        data: JSON.stringify({
+          kind: 'event',
+          data: { id: 'evt-cust-ok', seq: 12, type: 'order.updated', tableSessionId: 'sess-1', companyId: 'c1' }
+        })
+      });
+      assert.strictEqual(customerReceived.length, 1);
+      assert.strictEqual(customerReceived[0].id, 'evt-cust-ok');
+
+      // Reconnect recovery
+      lastSocket.onmessage({ data: JSON.stringify({ kind: 'resync_required' }) });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.strictEqual(replayCalls, 1);
+      assert.ok(received.some((e) => e.id === 'evt-missed-1'));
+      assert.ok(received.some((e) => e.type === 'realtime.resync'));
+
+      // Company/role change closes old socket and resets cursor
+      await client.connect({ companyId: 'c2', userId: 'u1', roleCode: 'ADMIN' });
+      assert.strictEqual(createdSockets, 2);
+
+      client.disconnect();
+      assert.strictEqual(client.status, 'disconnected');
+    });
+
+    it('35.2 RealtimeClient handles 503 REALTIME_DISABLED gracefully', async () => {
+      const { RealtimeClient } = await import('../src/services/realtime.js');
+      const client = new RealtimeClient({
+        fetchTicket: async () => {
+          const err = new Error('Disabled');
+          err.status = 503;
+          err.code = 'REALTIME_DISABLED';
+          throw err;
+        },
+        getWsUrl: () => 'wss://api.railway.app/ws',
+        WebSocketImpl: class {}
+      });
+      await client.connect({ companyId: 'c1', userId: 'u1', roleCode: 'ADMIN' });
+      assert.strictEqual(client.status, 'disabled');
+      client.disconnect();
     });
   });
 });

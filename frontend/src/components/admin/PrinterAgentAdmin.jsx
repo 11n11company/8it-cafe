@@ -4,6 +4,7 @@ import { Modal } from '../common/Modal';
 import { Badge } from '../common/Badge';
 import { Alert } from '../common/Alert';
 import { useAuth } from '../../context/AuthContext';
+import { useRealtime } from '../../context/RealtimeContext';
 import {
   api,
   getBackendBaseUrl,
@@ -34,6 +35,7 @@ import {
 
 export function PrinterAgentAdmin() {
   const { user, company, hasRole } = useAuth();
+  const { isConnected: isRealtimeConnected, subscribe: subscribeRealtime } = useRealtime();
   const isAdmin = hasRole('ADMIN');
 
   // Automatically detected backend URL (points to port 5000 in Vite local dev or origin in production)
@@ -145,11 +147,17 @@ export function PrinterAgentAdmin() {
 
   useEffect(() => {
     loadData();
-    // Poll agent heartbeats only every 30s when visible (printer configs refresh on mount/mutation)
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      loadAgentsHealth({ noRetry: true });
-    }, 30000);
+    // Adaptive fallback polling: disabled when WebSocket is healthy
+    const interval = !isRealtimeConnected
+      ? setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden) return;
+          loadAgentsHealth({ noRetry: true });
+        }, 30000)
+      : null;
+    const unsubRealtime = subscribeRealtime(
+      ['printer.status_changed', 'print_job.failed', 'print_job.completed', 'realtime.resync'],
+      () => loadData()
+    );
     const handleVisibilityChange = () => {
       if (typeof document !== 'undefined' && !document.hidden) {
         loadAgentsHealth({ noRetry: true });
@@ -159,12 +167,13 @@ export function PrinterAgentAdmin() {
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
     return () => {
-      clearInterval(interval);
+      if (interval) clearInterval(interval);
+      unsubRealtime();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [loadData, loadAgentsHealth]);
+  }, [loadData, loadAgentsHealth, isRealtimeConnected, subscribeRealtime]);
 
   const handleRefresh = () => {
     setRefreshing(true);

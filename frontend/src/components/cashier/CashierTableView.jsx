@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../../services/api';
+import { useRealtime } from '../../context/RealtimeContext';
 import { TableGrid } from '../tables/TableGrid';
 import { CheckoutModal } from '../pos/CheckoutModal';
 import { ReceiptModal } from '../pos/ReceiptModal';
 
 export function CashierTableView({ company, onOpenPos = null }) {
+  const { isConnected: isRealtimeConnected, subscribe: subscribeRealtime } = useRealtime();
   const [tables, setTables] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -167,18 +169,31 @@ export function CashierTableView({ company, onOpenPos = null }) {
     }
   }, []);
 
-  // Poll tables status every 8 seconds when visible, plus reactive sale_completed & visibilitychange listeners
+  // Event-driven realtime sync with 3s adaptive fallback polling when WS is disconnected
   useEffect(() => {
     fetchTables();
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      fetchTables({ noRetry: true });
-      const currentTable = selectedTableRef.current;
-      // Do not poll drawer details if checkout modal is currently open or no table selected
-      if (currentTable && !checkoutModalOpenRef.current) {
-        loadTableDetails(currentTable, true);
+    const interval = !isRealtimeConnected
+      ? setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden) return;
+          fetchTables({ noRetry: true });
+          const currentTable = selectedTableRef.current;
+          // Do not poll drawer details if checkout modal is currently open or no table selected
+          if (currentTable && !checkoutModalOpenRef.current) {
+            loadTableDetails(currentTable, true);
+          }
+        }, 3000)
+      : null;
+
+    const unsubRealtime = subscribeRealtime(
+      ['table.updated', 'kot.created', 'kot.cancelled', 'sale.completed', 'realtime.resync'],
+      () => {
+        fetchTables({ noRetry: true });
+        const currentTable = selectedTableRef.current;
+        if (currentTable && !checkoutModalOpenRef.current) {
+          loadTableDetails(currentTable, true);
+        }
       }
-    }, 8000);
+    );
 
     const handleSaleCompleted = () => {
       fetchTables();
@@ -203,13 +218,14 @@ export function CashierTableView({ company, onOpenPos = null }) {
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
     return () => {
-      clearInterval(interval);
+      if (interval) clearInterval(interval);
+      unsubRealtime();
       window.removeEventListener('sale_completed', handleSaleCompleted);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [fetchTables, loadTableDetails]);
+  }, [fetchTables, loadTableDetails, isRealtimeConnected, subscribeRealtime]);
 
   // Handle table click from grid
   const handleSelectTable = (table) => {

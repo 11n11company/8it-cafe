@@ -1059,5 +1059,15 @@ export const api = {
     verify: (filename) => request(`/backups/verify/${encodeURIComponent(filename)}`, { method: 'POST' }),
     testRestore: (filename) => request('/backups/restore-test', { method: 'POST', body: { filename } }),
     getDownloadUrl: (filename) => `/api/v1/backups/download/${encodeURIComponent(filename)}`
+  },
+
+  // Real-Time WebSocket Ticket & Event Replay (Phase B)
+  realtime: {
+    getTicket: () => request('/realtime/ticket', { method: 'POST', noRetry: true }),
+    getEvents: (sinceSeq = 0, limit = 200) =>
+      request(`/realtime/events?sinceSeq=${encodeURIComponent(sinceSeq)}&limit=${encodeURIComponent(limit)}`, {
+        noRetry: true
+      }),
+    getMetrics: (reqOpts = {}) => request('/realtime/metrics', reqOpts)
   }
 };

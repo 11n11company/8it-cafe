@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, RotateCw } from 'lucide-react';
 import { api } from '../../services/api';
+import { useRealtime } from '../../context/RealtimeContext';
 
 /**
  * Live Print Failure Alert Banner for Cashier & Waiter POS views.
@@ -8,6 +9,7 @@ import { api } from '../../services/api';
  * and provides 1-tap Retry Print without leaving the active order screen.
  */
 export function PrintFailureBanner() {
+  const { isConnected: isRealtimeConnected, subscribe: subscribeRealtime } = useRealtime();
   const [alerts, setAlerts] = useState([]);
   const [retryingId, setRetryingId] = useState(null);
   const [retryError, setRetryError] = useState(null);
@@ -26,7 +28,13 @@ export function PrintFailureBanner() {
 
   useEffect(() => {
     loadAlerts({ noRetry: true });
-    const timer = setInterval(() => loadAlerts({ noRetry: true }), 30000);
+    const timer = !isRealtimeConnected
+      ? setInterval(() => loadAlerts({ noRetry: true }), 8000)
+      : null;
+    const unsubRealtime = subscribeRealtime(
+      ['print_job.failed', 'print_job.completed', 'printer.status_changed', 'realtime.resync'],
+      () => loadAlerts({ noRetry: true })
+    );
     const handleVisibilityChange = () => {
       if (typeof document !== 'undefined' && !document.hidden) {
         loadAlerts({ noRetry: true });
@@ -36,12 +44,13 @@ export function PrintFailureBanner() {
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
     return () => {
-      clearInterval(timer);
+      if (timer) clearInterval(timer);
+      unsubRealtime();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [loadAlerts]);
+  }, [loadAlerts, isRealtimeConnected, subscribeRealtime]);
 
   const handleRetryOne = async (jobId) => {
     setRetryingId(jobId);

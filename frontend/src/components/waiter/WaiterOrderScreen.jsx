@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { useRealtime } from '../../context/RealtimeContext';
 import { api, generateUUID } from '../../services/api';
 import { ArrowLeft, CircleCheck, Minus, Plus, StickyNote, Trash2, UtensilsCrossed, XCircle } from 'lucide-react';
 import { ProductThumb } from '../common/ProductThumb';
@@ -8,6 +9,7 @@ import { Button } from '../common/Button';
 
 export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
   const { user, hasRole, hasPermission } = useAuth();
+  const { isConnected: isRealtimeConnected, subscribe: subscribeRealtime } = useRealtime();
   const canCancelOrder = hasRole('ADMIN', 'STORE_MANAGER', 'WAITER') || hasPermission('orders:cancel_dine_in');
   const canCancelItems = hasRole('ADMIN', 'STORE_MANAGER', 'WAITER') || hasPermission('orders:cancel_items');
 
@@ -203,15 +205,32 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
     return () => { isMounted = false; };
   }, [selectedBrandId, selectedCategoryId, searchQuery]);
 
-  // 4. Periodic polling of table session every 8 seconds (skip when tab hidden or action in flight)
+  // 4. Event-driven realtime sync with 4s adaptive fallback polling when WS is disconnected
   useEffect(() => {
-    const timer = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      if (actionLoading) return;
-      refreshTableDetails();
-    }, 8000);
-    return () => clearInterval(timer);
-  }, [refreshTableDetails, actionLoading]);
+    const timer = !isRealtimeConnected
+      ? setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden) return;
+          if (actionLoading) return;
+          refreshTableDetails();
+        }, 4000)
+      : null;
+
+    const unsubRealtime = subscribeRealtime(
+      ['table.updated', 'kot.created', 'kot.cancelled', 'sale.completed', 'realtime.resync'],
+      (evt) => {
+        if (actionLoading) return;
+        if (evt.type !== 'realtime.resync' && session?.id && evt.tableSessionId && evt.tableSessionId !== session.id) {
+          return;
+        }
+        refreshTableDetails();
+      }
+    );
+
+    return () => {
+      if (timer) clearInterval(timer);
+      unsubRealtime();
+    };
+  }, [refreshTableDetails, actionLoading, isRealtimeConnected, subscribeRealtime, session?.id]);
 
   // 5. Debounced Server-Authoritative Live Cart Calculation Preview (250ms)
   useEffect(() => {

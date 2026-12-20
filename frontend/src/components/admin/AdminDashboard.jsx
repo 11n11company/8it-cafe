@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { useRealtime } from '../../context/RealtimeContext';
 import { api } from '../../services/api';
 import { CompanyBrandAdmin } from './CompanyBrandAdmin';
 import { ProductCategoryAdmin } from './ProductCategoryAdmin';
@@ -76,6 +77,7 @@ const PAGE_META = {
 
 export function AdminDashboard({ onOpenSwitchCashier }) {
   const { user, company, hasRole, hasPermission, logout } = useAuth();
+  const { isConnected: isRealtimeConnected, subscribe: subscribeRealtime } = useRealtime();
   const isAdmin = hasRole('ADMIN');
   const hour = new Date().getHours();
   const greeting = hour < 12 ? 'Good Morning' : hour < 17 ? 'Good Afternoon' : 'Good Evening';
@@ -490,18 +492,37 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
     loadStats();
     loadKots();
 
-    // Operational refresh every 15s (visible tab only, noRetry)
-    const opsInterval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
+    // Adaptive fallback polling: disabled when WebSocket is healthy
+    const opsInterval = !isRealtimeConnected
+      ? setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden) return;
+          loadOrdersAndInvoices({ noRetry: true });
+          loadKots({ noRetry: true });
+        }, 15000)
+      : null;
+
+    const statsInterval = !isRealtimeConnected
+      ? setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden) return;
+          loadStats({ noRetry: true });
+        }, 60000)
+      : null;
+
+    const unsubOrders = subscribeRealtime(
+      ['sale.completed', 'invoice.created', 'invoice.deleted', 'invoice.refunded', 'payment.updated'],
+      () => loadOrdersAndInvoices({ noRetry: true })
+    );
+    const unsubKots = subscribeRealtime(['kot.created', 'kot.cancelled'], () =>
+      loadKots({ noRetry: true })
+    );
+    const unsubStats = subscribeRealtime(['reports.invalidate'], () =>
+      loadStats({ noRetry: true })
+    );
+    const unsubResync = subscribeRealtime(['realtime.resync'], () => {
       loadOrdersAndInvoices({ noRetry: true });
       loadKots({ noRetry: true });
-    }, 15000);
-
-    // Conservative financial stats fallback refresh every 60s (visible tab only, noRetry)
-    const statsInterval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
       loadStats({ noRetry: true });
-    }, 60000);
+    });
 
     const handleSaleCompleted = () => {
       loadOrdersAndInvoices();
@@ -524,14 +545,18 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
     return () => {
-      clearInterval(opsInterval);
-      clearInterval(statsInterval);
+      if (opsInterval) clearInterval(opsInterval);
+      if (statsInterval) clearInterval(statsInterval);
+      unsubOrders();
+      unsubKots();
+      unsubStats();
+      unsubResync();
       window.removeEventListener('sale_completed', handleSaleCompleted);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [loadOrdersAndInvoices, loadStats, loadKots]);
+  }, [loadOrdersAndInvoices, loadStats, loadKots, isRealtimeConnected, subscribeRealtime]);
 
   const handleRefresh = async () => {
     setRefreshing(true);

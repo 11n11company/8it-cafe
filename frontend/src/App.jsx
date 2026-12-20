@@ -1,5 +1,6 @@
 import React, { useState, useEffect, Suspense } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { RealtimeProvider } from './context/RealtimeContext';
 import { LoginScreen } from './components/auth/LoginScreen';
 import { Header } from './components/layout/Header';
 import { POSScreen } from './components/pos/POSScreen';
@@ -252,9 +253,11 @@ function MainApp() {
 export function App() {
   return (
     <AuthProvider>
-      <NetworkStatusBanner />
-      <PwaNotificationBanner />
-      <MainApp />
+      <RealtimeProvider>
+        <NetworkStatusBanner />
+        <PwaNotificationBanner />
+        <MainApp />
+      </RealtimeProvider>
     </AuthProvider>
   );
 }
