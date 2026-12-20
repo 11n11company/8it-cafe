@@ -348,11 +348,11 @@ describe('Multi-Session Table Billing Integration Tests', () => {
     assert.equal(kotARes.body.data.tableName, 'Table 4A');
     assert.equal(kotBRes.body.data.tableName, 'Table 4B');
 
-    // Verify KOT print job payloads carry Table 4A and Table 4B respectively
+    // Verify KOT print job payloads carry '4A' and '4B' (no duplicate 'Table Table 4A' in EscPosBuilder)
     const jobARow = await pool.query(`SELECT payload FROM print_jobs WHERE id = $1`, [kotARes.body.data.printJobId]);
     const jobBRow = await pool.query(`SELECT payload FROM print_jobs WHERE id = $1`, [kotBRes.body.data.printJobId]);
-    assert.equal(jobARow.rows[0].payload.tableNumber, 'Table 4A');
-    assert.equal(jobBRow.rows[0].payload.tableNumber, 'Table 4B');
+    assert.equal(jobARow.rows[0].payload.tableNumber, '4A');
+    assert.equal(jobBRow.rows[0].payload.tableNumber, '4B');
 
     // Checkout 4A while 4B stays active
     const prevARes = await apiRequest(`/api/v1/tax-rates/calculate-preview`, {
@@ -402,5 +402,87 @@ describe('Multi-Session Table Billing Integration Tests', () => {
     });
     assert.equal(chkB.status, 200, JSON.stringify(chkB.body));
     assert.equal(chkB.body.data.invoice.table_number_snapshot, 'Table 4B');
+  });
+
+  it('6. Converting single-group table to multi-group while active preserves existing order as Table 1A, and cancellations/deletions stay isolated', async () => {
+    // Open single-group Table 1 and add an item + send KOT
+    const open1 = await apiRequest(`/api/v1/tables/${singleTableId}/open`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { guestCount: 2 }
+    });
+    assert.equal(open1.status, 201);
+    const s1AId = open1.body.data.sessionId;
+
+    await apiRequest(`/api/v1/tables/sessions/${s1AId}/items`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { items: [{ productId: prodLatteId, quantity: 1 }] }
+    });
+    await apiRequest(`/api/v1/tables/sessions/${s1AId}/send-kot`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` }
+    });
+
+    // Convert Table 1 from 1 group to 3 groups while s1A is active
+    const convRes = await apiRequest(`/api/v1/tables/${singleTableId}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: { billingGroupCount: 3 }
+    });
+    assert.equal(convRes.status, 200);
+    assert.deepEqual(convRes.body.data.billingGroups.map((g) => g.displayLabel), ['Table 1A', 'Table 1B', 'Table 1C']);
+
+    // Open Table 1B concurrently while Table 1A is still active
+    const g1BId = convRes.body.data.billingGroups[1].id;
+    const open1B = await apiRequest(`/api/v1/tables/${singleTableId}/open`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { billingGroupId: g1BId }
+    });
+    assert.equal(open1B.status, 201);
+    const s1BId = open1B.body.data.sessionId;
+
+    await apiRequest(`/api/v1/tables/sessions/${s1BId}/items`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { items: [{ productId: prodSandwichId, quantity: 1 }] }
+    });
+    await apiRequest(`/api/v1/tables/sessions/${s1BId}/send-kot`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` }
+    });
+
+    // Cancel Table 1B and verify Table 1A remains OCCUPIED and unaffected
+    const cancel1B = await apiRequest(`/api/v1/tables/sessions/${s1BId}/cancel`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: { reason: 'Customer left before serving' }
+    });
+    assert.equal(cancel1B.status, 200);
+
+    const t1State = await apiRequest(`/api/v1/tables/${singleTableId}`, {
+      headers: { Authorization: `Bearer ${cashierToken}` }
+    });
+    assert.equal(t1State.body.data.billingGroups[0].status, 'OCCUPIED');
+    assert.equal(t1State.body.data.billingGroups[1].status, 'AVAILABLE');
+
+    // Settle Table 1A cleanly
+    const prev1A = await apiRequest(`/api/v1/tax-rates/calculate-preview`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: { items: [{ productId: prodLatteId, quantity: 1 }] }
+    });
+    const grand1A = Number(prev1A.body?.data?.grandTotal || 180);
+    const chk1A = await apiRequest(`/api/v1/tables/sessions/${s1AId}/checkout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: {
+        tenders: [{ method: 'CASH', amount: grand1A, tenderedAmount: grand1A }],
+        idempotencyKey: `chk-1a-${Date.now()}`
+      }
+    });
+    assert.equal(chk1A.status, 200);
+    assert.equal(chk1A.body.data.invoice.table_number_snapshot, 'Table 1A');
   });
 });

@@ -21,6 +21,12 @@ class TableError extends Error {
   }
 }
 
+function formatPrintTableNumber(label) {
+  if (!label) return null;
+  const cleaned = String(label).replace(/^Table\s+/i, '').trim();
+  return cleaned || String(label).trim();
+}
+
 function getGroupSuffix(groupIndex, totalCount) {
   if (totalCount <= 1) return '';
   return String.fromCharCode(64 + groupIndex);
@@ -696,7 +702,7 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
                 jobType: 'KOT_CANCELLATION',
                 title: '*** KOT CANCELLATION / REDUCTION ***',
                 header: "Seri's Hub & 8it Cafe",
-                tableNumber: session.table_name,
+                tableNumber: formatPrintTableNumber(session.table_name),
                 waiterName: session.waiter_name || session.waiter_username || 'Staff',
                 cancellationReason: item.reason || item.notes || `Quantity reduced from ${prevSent} to ${newQuantity} by waiter`,
                 createdAt: new Date().toISOString(),
@@ -1141,7 +1147,7 @@ async function sendKotForTableSession(companyId, sessionId, waiterId, idempotenc
       kotId,
       kotNumber,
       orderType: 'DINE_IN',
-      tableNumber: session.table_name,
+      tableNumber: formatPrintTableNumber(session.table_name),
       waiterName,
       batchNumber,
       isReprint: false,
@@ -2031,7 +2037,7 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
       cancellationScope: isFullCancel ? 'FULL_ORDER' : 'PARTIAL_ITEMS',
       orderReference: tableRef,
       tableSessionId: sessionId,
-      tableNumber: session.table_number || session.table_name,
+      tableNumber: formatPrintTableNumber(session.table_name || session.table_number),
       originalKotId: origKot?.id || null,
       originalKotNumber: origKot?.kot_number || null,
       reason: cleanReason,
