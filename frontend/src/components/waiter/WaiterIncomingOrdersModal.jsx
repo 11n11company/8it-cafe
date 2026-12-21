@@ -235,6 +235,11 @@ export function WaiterIncomingOrdersModal({
                           {isRevisionWait ? 'Awaiting Customer Confirmation' : 'Pending Approval'}
                         </span>
                       </div>
+                      {ord.customerName && (
+                        <div style={{ fontSize: '0.86rem', fontWeight: 700, color: '#0A3D29', marginTop: '4px' }}>
+                          Customer: {ord.customerName}
+                        </div>
+                      )}
                       <div className="text-xs text-muted" style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '3px' }}>
                         <Clock size={12} /> {new Date(ord.createdAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
                       </div>

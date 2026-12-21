@@ -35,6 +35,23 @@ function generateOpaqueToken(bytes = 16) {
   return crypto.randomBytes(bytes).toString('hex');
 }
 
+function sanitizeCustomerName(rawName, { required = false } = {}) {
+  if (rawName === undefined || rawName === null || String(rawName).trim() === '') {
+    if (required) {
+      throw new DigitalMenuError('Please enter your name to continue.', 'CUSTOMER_NAME_REQUIRED', 400);
+    }
+    return null;
+  }
+  const cleaned = String(rawName)
+    .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length < 1 || cleaned.length > 60) {
+    throw new DigitalMenuError('Name must be between 1 and 60 characters.', 'INVALID_CUSTOMER_NAME', 400);
+  }
+  return cleaned;
+}
+
 // ============================================================================
 // 1. ADMIN — DIGITAL MENU SETTINGS, CATALOG & TABLE QR CODES
 // ============================================================================
@@ -44,7 +61,8 @@ async function getDigitalMenuSettings(companyId, dbPool = pool) {
     `SELECT c.trade_name, c.legal_name,
             s.digital_ordering_enabled, s.browse_only_mode,
             s.brand_name, s.logo_url AS custom_logo_url,
-            s.ordering_instructions, s.pending_request_expiry_minutes
+            s.ordering_instructions, s.pending_request_expiry_minutes,
+            s.call_waiter_enabled, s.call_waiter_message, s.call_waiter_cooldown_seconds
      FROM companies c
      LEFT JOIN digital_menu_settings s ON s.company_id = c.id
      WHERE c.id = $1`,
@@ -62,7 +80,10 @@ async function getDigitalMenuSettings(companyId, dbPool = pool) {
     brandName: r.brand_name || r.trade_name || r.legal_name || "Seri's Hub & 8it Cafe",
     logoUrl: r.custom_logo_url || null,
     orderingInstructions: r.ordering_instructions || 'Browse our menu and place your order. A waiter will confirm your table before sending it to the kitchen.',
-    pendingRequestExpiryMinutes: Number(r.pending_request_expiry_minutes || 30)
+    pendingRequestExpiryMinutes: Number(r.pending_request_expiry_minutes || 30),
+    callWaiterEnabled: r.call_waiter_enabled !== null ? Boolean(r.call_waiter_enabled) : true,
+    callWaiterMessage: r.call_waiter_message || 'Your waiter has been notified. Please wait, someone will assist you shortly.',
+    callWaiterCooldownSeconds: Number(r.call_waiter_cooldown_seconds || 60)
   };
 }
 
@@ -86,16 +107,30 @@ async function updateDigitalMenuSettings(companyId, userId, data = {}, dbPool = 
   const expiryMinutes = data.pendingRequestExpiryMinutes !== undefined
     ? Number(data.pendingRequestExpiryMinutes)
     : current.pendingRequestExpiryMinutes;
+  const callWaiterEnabled = data.callWaiterEnabled !== undefined
+    ? Boolean(data.callWaiterEnabled)
+    : current.callWaiterEnabled;
+  const callWaiterMessage = data.callWaiterMessage !== undefined
+    ? (String(data.callWaiterMessage || '').trim().slice(0, 300) || null)
+    : current.callWaiterMessage;
+  const callWaiterCooldownSeconds = data.callWaiterCooldownSeconds !== undefined
+    ? Number(data.callWaiterCooldownSeconds)
+    : current.callWaiterCooldownSeconds;
 
   if (!Number.isInteger(expiryMinutes) || expiryMinutes < 5 || expiryMinutes > 240) {
     throw new DigitalMenuError('Pending request expiry must be between 5 and 240 minutes.', 'VALIDATION_FAILED', 400);
+  }
+  if (!Number.isInteger(callWaiterCooldownSeconds) || callWaiterCooldownSeconds < 15 || callWaiterCooldownSeconds > 600) {
+    throw new DigitalMenuError('Call waiter cooldown must be between 15 and 600 seconds.', 'VALIDATION_FAILED', 400);
   }
 
   await dbPool.query(
     `INSERT INTO digital_menu_settings (
        company_id, digital_ordering_enabled, browse_only_mode, brand_name, logo_url,
-       ordering_instructions, pending_request_expiry_minutes, updated_by, updated_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP)
+       ordering_instructions, pending_request_expiry_minutes,
+       call_waiter_enabled, call_waiter_message, call_waiter_cooldown_seconds,
+       updated_by, updated_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CURRENT_TIMESTAMP)
      ON CONFLICT (company_id) DO UPDATE SET
        digital_ordering_enabled = EXCLUDED.digital_ordering_enabled,
        browse_only_mode = EXCLUDED.browse_only_mode,
@@ -103,9 +138,17 @@ async function updateDigitalMenuSettings(companyId, userId, data = {}, dbPool = 
        logo_url = EXCLUDED.logo_url,
        ordering_instructions = EXCLUDED.ordering_instructions,
        pending_request_expiry_minutes = EXCLUDED.pending_request_expiry_minutes,
+       call_waiter_enabled = EXCLUDED.call_waiter_enabled,
+       call_waiter_message = EXCLUDED.call_waiter_message,
+       call_waiter_cooldown_seconds = EXCLUDED.call_waiter_cooldown_seconds,
        updated_by = EXCLUDED.updated_by,
        updated_at = CURRENT_TIMESTAMP`,
-    [companyId, digitalOrderingEnabled, browseOnlyMode, brandName, logoUrl, orderingInstructions, expiryMinutes, userId]
+    [
+      companyId, digitalOrderingEnabled, browseOnlyMode, brandName, logoUrl,
+      orderingInstructions, expiryMinutes,
+      callWaiterEnabled, callWaiterMessage, callWaiterCooldownSeconds,
+      userId
+    ]
   );
 
   await recordAuditEvent({
@@ -417,7 +460,8 @@ async function resolveTableRowByToken(tableToken, dbPool = pool) {
             c.trade_name, c.legal_name,
             s.digital_ordering_enabled, s.browse_only_mode,
             s.brand_name, s.logo_url AS custom_logo_url,
-            s.ordering_instructions, s.pending_request_expiry_minutes
+            s.ordering_instructions, s.pending_request_expiry_minutes,
+            s.call_waiter_enabled, s.call_waiter_message, s.call_waiter_cooldown_seconds
      FROM restaurant_tables t
      JOIN companies c ON c.id = t.company_id
      LEFT JOIN digital_menu_settings s ON s.company_id = t.company_id
@@ -520,6 +564,7 @@ async function resolveTableByQrToken(tableToken, guestToken = null, dbPool = poo
       restoredSession = {
         guestSessionId: currentGuest.id,
         guestToken,
+        customerName: currentGuest.customer_name || null,
         tableNumber: row.table_number,
         tableName: row.name,
         billingGroupCount: Number(row.billing_group_count || 1),
@@ -543,12 +588,16 @@ async function resolveTableByQrToken(tableToken, guestToken = null, dbPool = poo
     restoredSession,
     digitalOrderingEnabled: row.digital_ordering_enabled !== null ? Boolean(row.digital_ordering_enabled) : true,
     browseOnlyMode: Boolean(row.browse_only_mode),
-    orderingInstructions: row.ordering_instructions || 'Select your items and submit. A waiter will confirm your table before sending to the kitchen.'
+    orderingInstructions: row.ordering_instructions || 'Select your items and submit. A waiter will confirm your table before sending to the kitchen.',
+    callWaiterEnabled: row.call_waiter_enabled !== null ? Boolean(row.call_waiter_enabled) : true,
+    callWaiterMessage: row.call_waiter_message || 'Your waiter has been notified. Please wait, someone will assist you shortly.',
+    callWaiterCooldownSeconds: Number(row.call_waiter_cooldown_seconds || 60)
   };
 }
 
-async function confirmCustomerTable(tableToken, { requestedBillingGroupId = null, existingGuestToken = null } = {}, dbPool = pool) {
+async function confirmCustomerTable(tableToken, { customerName = null, requestedBillingGroupId = null, existingGuestToken = null } = {}, dbPool = pool) {
   const row = await resolveTableRowByToken(tableToken, dbPool);
+  const cleanName = sanitizeCustomerName(customerName, { required: false });
 
   let validGroupId = null;
   let validGroupLabel = null;
@@ -580,7 +629,7 @@ async function confirmCustomerTable(tableToken, { requestedBillingGroupId = null
   if (existingGuestToken) {
     const existingHash = hashToken(existingGuestToken);
     const gsRes = await dbPool.query(
-      `SELECT gs.id, gs.table_id, gs.requested_billing_group_id, gs.authorized_table_session_id,
+      `SELECT gs.id, gs.table_id, gs.customer_name, gs.requested_billing_group_id, gs.authorized_table_session_id,
               gs.authorized_billing_group_id, ts.closed_at
        FROM qr_guest_sessions gs
        LEFT JOIN table_sessions ts ON ts.id = gs.authorized_table_session_id
@@ -596,17 +645,20 @@ async function confirmCustomerTable(tableToken, { requestedBillingGroupId = null
       if (!gs.authorized_table_session_id || !gs.closed_at) {
         // Never allow an already-authorized guest to switch to a different occupied group
         const effectiveReqGroupId = gs.authorized_billing_group_id || validGroupId || gs.requested_billing_group_id;
+        const effectiveName = cleanName || gs.customer_name || null;
         await dbPool.query(
           `UPDATE qr_guest_sessions
            SET requested_billing_group_id = COALESCE($1, requested_billing_group_id),
+               customer_name = COALESCE($2, customer_name),
                last_seen_at = CURRENT_TIMESTAMP,
                expires_at = GREATEST(expires_at, CURRENT_TIMESTAMP + INTERVAL '12 hours')
-           WHERE id = $2`,
-          [gs.authorized_table_session_id ? gs.authorized_billing_group_id : validGroupId, gs.id]
+           WHERE id = $3`,
+          [gs.authorized_table_session_id ? gs.authorized_billing_group_id : validGroupId, cleanName, gs.id]
         );
         return {
           guestSessionId: gs.id,
           guestToken: existingGuestToken,
+          customerName: effectiveName,
           tableNumber: row.table_number,
           tableName: row.name,
           billingGroupCount: Number(row.billing_group_count || 1),
@@ -640,15 +692,16 @@ async function confirmCustomerTable(tableToken, { requestedBillingGroupId = null
   const tokenHash = hashToken(rawGuestToken);
   const insRes = await dbPool.query(
     `INSERT INTO qr_guest_sessions (
-       company_id, table_id, guest_token_hash, requested_billing_group_id
-     ) VALUES ($1, $2, $3, $4)
+       company_id, table_id, guest_token_hash, requested_billing_group_id, customer_name
+     ) VALUES ($1, $2, $3, $4, $5)
      RETURNING id`,
-    [row.company_id, row.id, tokenHash, validGroupId]
+    [row.company_id, row.id, tokenHash, validGroupId, cleanName]
   );
 
   return {
     guestSessionId: insRes.rows[0].id,
     guestToken: rawGuestToken,
+    customerName: cleanName,
     tableNumber: row.table_number,
     tableName: row.name,
     billingGroupCount: Number(row.billing_group_count || 1),
@@ -664,7 +717,7 @@ async function validateGuestSession(tableRow, guestToken, dbPool = pool) {
     throw new DigitalMenuError('Please confirm your table before ordering.', 'GUEST_SESSION_REQUIRED', 401);
   }
   const gsRes = await dbPool.query(
-    `SELECT gs.id, gs.company_id, gs.table_id, gs.requested_billing_group_id,
+    `SELECT gs.id, gs.company_id, gs.table_id, gs.customer_name, gs.requested_billing_group_id,
             gs.authorized_table_session_id, gs.authorized_billing_group_id,
             ts.closed_at AS authorized_session_closed_at
      FROM qr_guest_sessions gs
@@ -816,11 +869,13 @@ async function computeAuthoritativeOrderItems(dbClient, companyId, rawItems) {
 async function formatQrRequestById(requestId, companyId, dbClient) {
   const reqRes = await dbClient.query(
     `SELECT r.*, t.table_number, t.name AS table_name,
+            gs.customer_name,
             rg.display_label AS requested_group_label,
             ag.display_label AS approved_group_label,
             u.full_name AS waiter_name
      FROM qr_order_requests r
      JOIN restaurant_tables t ON t.id = r.table_id
+     JOIN qr_guest_sessions gs ON gs.id = r.qr_guest_session_id
      LEFT JOIN table_billing_groups rg ON rg.id = r.requested_billing_group_id
      LEFT JOIN table_billing_groups ag ON ag.id = r.approved_billing_group_id
      LEFT JOIN users u ON u.id = r.waiter_id
@@ -844,6 +899,7 @@ async function formatQrRequestById(requestId, companyId, dbClient) {
     tableNumber: r.table_number,
     tableName: r.table_name,
     guestSessionId: r.qr_guest_session_id,
+    customerName: r.customer_name || null,
     requestedBillingGroupId: r.requested_billing_group_id,
     requestedGroupLabel: r.requested_group_label || null,
     approvedBillingGroupId: r.approved_billing_group_id,
@@ -1232,6 +1288,7 @@ async function getCustomerSessionDetails(tableToken, guestToken, dbPool = pool) 
   return {
     session: {
       guestSessionId: gs.id,
+      customerName: gs.customer_name || null,
       tableNumber: row.table_number,
       tableName: row.name,
       authorizedTableSessionId: gs.authorized_table_session_id || null,
@@ -1795,6 +1852,346 @@ async function listCustomerOrders(tableToken, guestToken, dbPool = pool) {
   return details.orders;
 }
 
+// ============================================================================
+// 4. WAITER SERVICE CALLS ("CALL WAITER")
+// ============================================================================
+
+async function expireStaleServiceCalls(companyId, dbPool = pool) {
+  await dbPool.query(
+    `UPDATE waiter_service_calls
+     SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP
+     WHERE company_id = $1
+       AND status IN ('PENDING', 'ACKNOWLEDGED')
+       AND expires_at < CURRENT_TIMESTAMP`,
+    [companyId]
+  );
+}
+
+async function formatServiceCallById(callId, companyId, dbClient = pool) {
+  const res = await dbClient.query(
+    `SELECT sc.*, t.table_number, t.name AS table_name,
+            bg.display_label AS group_label,
+            ua.full_name AS acknowledged_by_name,
+            ur.full_name AS resolved_by_name
+     FROM waiter_service_calls sc
+     JOIN restaurant_tables t ON t.id = sc.table_id
+     LEFT JOIN table_billing_groups bg ON bg.id = sc.billing_group_id
+     LEFT JOIN users ua ON ua.id = sc.acknowledged_by
+     LEFT JOIN users ur ON ur.id = sc.resolved_by
+     WHERE sc.id = $1 AND sc.company_id = $2`,
+    [callId, companyId]
+  );
+  if (res.rows.length === 0) return null;
+  const r = res.rows[0];
+  return {
+    id: r.id,
+    companyId: r.company_id,
+    tableId: r.table_id,
+    tableNumber: r.table_number,
+    tableName: r.table_name,
+    qrGuestSessionId: r.qr_guest_session_id,
+    tableSessionId: r.table_session_id,
+    billingGroupId: r.billing_group_id,
+    groupLabel: r.group_label || null,
+    customerName: r.customer_name || null,
+    status: r.status,
+    acknowledgedBy: r.acknowledged_by,
+    acknowledgedByName: r.acknowledged_by_name || null,
+    acknowledgedAt: r.acknowledged_at,
+    resolvedBy: r.resolved_by,
+    resolvedByName: r.resolved_by_name || null,
+    resolvedAt: r.resolved_at,
+    expiresAt: r.expires_at,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at
+  };
+}
+
+async function requestWaiterServiceCall(tableToken, guestToken = null, { idempotencyKey = null } = {}, dbPool = pool) {
+  const row = await resolveTableRowByToken(tableToken, dbPool);
+  const callEnabled = row.call_waiter_enabled !== null ? Boolean(row.call_waiter_enabled) : true;
+  if (!callEnabled) {
+    throw new DigitalMenuError('Waiter call service is currently disabled.', 'CALL_WAITER_DISABLED', 403);
+  }
+
+  await expireStaleServiceCalls(row.company_id, dbPool);
+
+  // Only attach session/group/name if guestToken is verified for this exact physical table
+  let verifiedGuest = null;
+  if (guestToken && typeof guestToken === 'string') {
+    try {
+      verifiedGuest = await validateGuestSession(row, guestToken, dbPool);
+    } catch {
+      verifiedGuest = null;
+    }
+  }
+
+  const tableSessionId = verifiedGuest?.authorized_table_session_id || null;
+  const billingGroupId = verifiedGuest?.authorized_billing_group_id || null;
+  const customerName = verifiedGuest?.customer_name || null;
+  const qrGuestSessionId = verifiedGuest?.id || null;
+  const cooldownSec = Number(row.call_waiter_cooldown_seconds || 60);
+  const confirmationMsg = row.call_waiter_message || 'Your waiter has been notified. Please wait, someone will assist you shortly.';
+
+  const findExistingActive = async (client) => {
+    if (tableSessionId) {
+      return client.query(
+        `SELECT id FROM waiter_service_calls
+         WHERE table_session_id = $1 AND company_id = $2 AND status IN ('PENDING', 'ACKNOWLEDGED')
+         LIMIT 1`,
+        [tableSessionId, row.company_id]
+      );
+    }
+    return client.query(
+      `SELECT id FROM waiter_service_calls
+       WHERE table_id = $1 AND table_session_id IS NULL AND company_id = $2 AND status IN ('PENDING', 'ACKNOWLEDGED')
+       LIMIT 1`,
+      [row.id, row.company_id]
+    );
+  };
+
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
+
+    // Cooldown check: also prevent rapid-fire resolved->new spam within cooldown window
+    const existingRes = await findExistingActive(client);
+    if (existingRes.rows.length > 0) {
+      await client.query('COMMIT');
+      const existingCall = await formatServiceCallById(existingRes.rows[0].id, row.company_id, dbPool);
+      return {
+        call: existingCall,
+        alreadyActive: true,
+        message: existingCall.status === 'ACKNOWLEDGED'
+          ? 'Your waiter is on the way.'
+          : confirmationMsg
+      };
+    }
+
+    const recentCoolRes = await client.query(
+      `SELECT created_at FROM waiter_service_calls
+       WHERE table_id = $1 AND company_id = $2
+         AND ($3::uuid IS NULL OR table_session_id = $3)
+         AND created_at > CURRENT_TIMESTAMP - ($4 || ' seconds')::INTERVAL
+       ORDER BY created_at DESC LIMIT 1`,
+      [row.id, row.company_id, tableSessionId, String(cooldownSec)]
+    );
+    if (recentCoolRes.rows.length > 0) {
+      const elapsed = Math.floor((Date.now() - new Date(recentCoolRes.rows[0].created_at).getTime()) / 1000);
+      const remaining = Math.max(1, cooldownSec - elapsed);
+      throw new DigitalMenuError(
+        `A waiter was recently called. Please wait ${remaining}s before calling again.`,
+        'CALL_WAITER_COOLDOWN',
+        429
+      );
+    }
+
+    const callId = crypto.randomUUID();
+    const cleanIdemp = idempotencyKey ? String(idempotencyKey).trim().slice(0, 120) : null;
+    await client.query(
+      `INSERT INTO waiter_service_calls (
+         id, company_id, table_id, qr_guest_session_id, table_session_id, billing_group_id,
+         customer_name, status, idempotency_key, expires_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', $8, CURRENT_TIMESTAMP + INTERVAL '60 minutes')`,
+      [callId, row.company_id, row.id, qrGuestSessionId, tableSessionId, billingGroupId, customerName, cleanIdemp]
+    );
+
+    const formatted = await formatServiceCallById(callId, row.company_id, client);
+    await publishEventTx(client, {
+      companyId: row.company_id,
+      eventType: 'service_call.created',
+      aggregateId: callId,
+      tableSessionId,
+      payload: formatted
+    });
+
+    await client.query('COMMIT');
+    return {
+      call: formatted,
+      alreadyActive: false,
+      message: confirmationMsg
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (err.code === '23505') {
+      const existingRes = await findExistingActive(dbPool);
+      if (existingRes.rows.length > 0) {
+        const existingCall = await formatServiceCallById(existingRes.rows[0].id, row.company_id, dbPool);
+        return {
+          call: existingCall,
+          alreadyActive: true,
+          message: existingCall.status === 'ACKNOWLEDGED'
+            ? 'Your waiter is on the way.'
+            : confirmationMsg
+        };
+      }
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function getCustomerServiceCallStatus(tableToken, guestToken = null, callId = null, dbPool = pool) {
+  const row = await resolveTableRowByToken(tableToken, dbPool);
+  await expireStaleServiceCalls(row.company_id, dbPool);
+
+  let verifiedGuest = null;
+  if (guestToken && typeof guestToken === 'string') {
+    try { verifiedGuest = await validateGuestSession(row, guestToken, dbPool); } catch { verifiedGuest = null; }
+  }
+
+  let res;
+  if (verifiedGuest?.authorized_table_session_id) {
+    res = await dbPool.query(
+      `SELECT id FROM waiter_service_calls
+       WHERE table_session_id = $1 AND company_id = $2
+         AND status IN ('PENDING', 'ACKNOWLEDGED')
+       ORDER BY created_at DESC LIMIT 1`,
+      [verifiedGuest.authorized_table_session_id, row.company_id]
+    );
+  } else if (callId) {
+    res = await dbPool.query(
+      `SELECT id FROM waiter_service_calls
+       WHERE id = $1 AND table_id = $2 AND company_id = $3
+       LIMIT 1`,
+      [callId, row.id, row.company_id]
+    );
+  } else {
+    res = await dbPool.query(
+      `SELECT id FROM waiter_service_calls
+       WHERE table_id = $1 AND table_session_id IS NULL AND company_id = $2
+         AND status IN ('PENDING', 'ACKNOWLEDGED')
+       ORDER BY created_at DESC LIMIT 1`,
+      [row.id, row.company_id]
+    );
+  }
+
+  if (res.rows.length === 0) return null;
+  return formatServiceCallById(res.rows[0].id, row.company_id, dbPool);
+}
+
+async function listWaiterServiceCalls(companyId, { status = null } = {}, dbPool = pool) {
+  await expireStaleServiceCalls(companyId, dbPool);
+  const params = [companyId];
+  let whereExtra = `AND (status IN ('PENDING', 'ACKNOWLEDGED') OR created_at >= CURRENT_TIMESTAMP - INTERVAL '2 hours')`;
+  if (status) {
+    params.push(status);
+    whereExtra = `AND status = $2`;
+  }
+  const res = await dbPool.query(
+    `SELECT id FROM waiter_service_calls
+     WHERE company_id = $1 ${whereExtra}
+     ORDER BY
+       CASE WHEN status = 'PENDING' THEN 0 WHEN status = 'ACKNOWLEDGED' THEN 1 ELSE 2 END,
+       created_at ASC
+     LIMIT 50`,
+    params
+  );
+  const list = [];
+  for (const r of res.rows) {
+    const formatted = await formatServiceCallById(r.id, companyId, dbPool);
+    if (formatted) list.push(formatted);
+  }
+  return list;
+}
+
+async function acknowledgeServiceCall(companyId, waiterId, waiterRole, callId, dbPool = pool) {
+  assertWaiterCanApprove(waiterRole);
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
+    const upd = await client.query(
+      `UPDATE waiter_service_calls
+       SET status = 'ACKNOWLEDGED',
+           acknowledged_by = $1,
+           acknowledged_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2 AND company_id = $3 AND status = 'PENDING'
+       RETURNING id`,
+      [waiterId, callId, companyId]
+    );
+    if (upd.rows.length === 0) {
+      const check = await client.query(
+        `SELECT status FROM waiter_service_calls WHERE id = $1 AND company_id = $2`,
+        [callId, companyId]
+      );
+      if (check.rows.length === 0) {
+        throw new DigitalMenuError('Service call not found.', 'SERVICE_CALL_NOT_FOUND', 404);
+      }
+      throw new DigitalMenuError(
+        `This service call is already ${check.rows[0].status.toLowerCase()}.`,
+        'ALREADY_PROCESSED',
+        409
+      );
+    }
+
+    const formatted = await formatServiceCallById(callId, companyId, client);
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'service_call.updated',
+      aggregateId: callId,
+      tableSessionId: formatted.tableSessionId,
+      payload: { ...formatted, guestSessionId: formatted.qrGuestSessionId }
+    });
+    await client.query('COMMIT');
+    return formatted;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function resolveServiceCall(companyId, waiterId, waiterRole, callId, dbPool = pool) {
+  assertWaiterCanApprove(waiterRole);
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
+    const upd = await client.query(
+      `UPDATE waiter_service_calls
+       SET status = 'RESOLVED',
+           resolved_by = $1,
+           resolved_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2 AND company_id = $3 AND status IN ('PENDING', 'ACKNOWLEDGED')
+       RETURNING id`,
+      [waiterId, callId, companyId]
+    );
+    if (upd.rows.length === 0) {
+      const check = await client.query(
+        `SELECT status FROM waiter_service_calls WHERE id = $1 AND company_id = $2`,
+        [callId, companyId]
+      );
+      if (check.rows.length === 0) {
+        throw new DigitalMenuError('Service call not found.', 'SERVICE_CALL_NOT_FOUND', 404);
+      }
+      throw new DigitalMenuError(
+        `This service call is already ${check.rows[0].status.toLowerCase()}.`,
+        'ALREADY_PROCESSED',
+        409
+      );
+    }
+
+    const formatted = await formatServiceCallById(callId, companyId, client);
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'service_call.updated',
+      aggregateId: callId,
+      tableSessionId: formatted.tableSessionId,
+      payload: { ...formatted, guestSessionId: formatted.qrGuestSessionId }
+    });
+    await client.query('COMMIT');
+    return formatted;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 module.exports = {
   DigitalMenuError,
   getDigitalMenuSettings,
@@ -1818,5 +2215,10 @@ module.exports = {
   listWaiterIncomingOrders,
   approveQrOrderRequest,
   reviseQrOrderRequest,
-  rejectQrOrderRequest
+  rejectQrOrderRequest,
+  requestWaiterServiceCall,
+  getCustomerServiceCallStatus,
+  listWaiterServiceCalls,
+  acknowledgeServiceCall,
+  resolveServiceCall
 };

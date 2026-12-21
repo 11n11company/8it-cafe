@@ -13,6 +13,8 @@ const EVENT_CONTRACTS = Object.freeze({
   'order.updated': { version: EVENT_VERSION, aggregateType: 'ORDER', minRole: 'CUSTOMER' },
   'digital_order.created': { version: EVENT_VERSION, aggregateType: 'QR_ORDER', minRole: 'STAFF' },
   'digital_order.updated': { version: EVENT_VERSION, aggregateType: 'QR_ORDER', minRole: 'CUSTOMER' },
+  'service_call.created': { version: EVENT_VERSION, aggregateType: 'SERVICE_CALL', minRole: 'STAFF' },
+  'service_call.updated': { version: EVENT_VERSION, aggregateType: 'SERVICE_CALL', minRole: 'CUSTOMER' },
   'kot.created': { version: EVENT_VERSION, aggregateType: 'KOT', minRole: 'STAFF' },
   'kot.cancelled': { version: EVENT_VERSION, aggregateType: 'KOT', minRole: 'STAFF' },
   'sale.completed': { version: EVENT_VERSION, aggregateType: 'INVOICE', minRole: 'STAFF' },
@@ -45,7 +47,7 @@ function isPrincipalAuthorizedForEvent(principal, event) {
 
   if (principal.principalType === 'CUSTOMER') {
     if (event.type === 'menu.availability_changed') return true;
-    if (event.type === 'digital_order.updated' && principal.guestSessionId && event.payload?.guestSessionId) {
+    if ((event.type === 'digital_order.updated' || event.type === 'service_call.updated') && principal.guestSessionId && event.payload?.guestSessionId) {
       return principal.guestSessionId === event.payload.guestSessionId;
     }
     if (event.type === 'order.updated' && principal.tableSessionId && event.tableSessionId) {

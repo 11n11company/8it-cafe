@@ -1102,7 +1102,10 @@ export const api = {
     listOrders: (params = {}) => request(`/digital-menu/orders${qs(params) ? `?${qs(params)}` : ''}`),
     approveOrder: (requestId, data = {}) => request(`/digital-menu/orders/${requestId}/approve`, { method: 'POST', body: data }),
     reviseOrder: (requestId, data = {}) => request(`/digital-menu/orders/${requestId}/revise`, { method: 'POST', body: data }),
-    rejectOrder: (requestId, data = {}) => request(`/digital-menu/orders/${requestId}/reject`, { method: 'POST', body: data })
+    rejectOrder: (requestId, data = {}) => request(`/digital-menu/orders/${requestId}/reject`, { method: 'POST', body: data }),
+    listServiceCalls: (params = {}) => request(`/digital-menu/service-calls${qs(params) ? `?${qs(params)}` : ''}`),
+    acknowledgeServiceCall: (callId) => request(`/digital-menu/service-calls/${callId}/acknowledge`, { method: 'POST' }),
+    resolveServiceCall: (callId) => request(`/digital-menu/service-calls/${callId}/resolve`, { method: 'POST' })
   },
 
   // Public Customer QR Digital Menu (Unauthenticated + X-Guest-Token)
@@ -1152,6 +1155,19 @@ export const api = {
     cancelOrder: (tableToken, guestToken, requestId) =>
       request(`/public/menu/${encodeURIComponent(tableToken)}/orders/${requestId}/cancel`, {
         method: 'POST',
+        headers: guestToken ? { 'X-Guest-Token': guestToken } : {}
+      }),
+    callWaiter: (tableToken, guestToken = null, idempotencyKey = null) =>
+      request(`/public/menu/${encodeURIComponent(tableToken)}/service-calls`, {
+        method: 'POST',
+        headers: {
+          ...(guestToken ? { 'X-Guest-Token': guestToken } : {}),
+          ...(idempotencyKey ? { 'X-Idempotency-Key': idempotencyKey } : {})
+        }
+      }),
+    getActiveServiceCall: (tableToken, guestToken = null, callId = null) =>
+      request(`/public/menu/${encodeURIComponent(tableToken)}/service-calls/active${callId ? `?callId=${encodeURIComponent(callId)}` : ''}`, {
+        noRetry: true,
         headers: guestToken ? { 'X-Guest-Token': guestToken } : {}
       })
   }
