@@ -34,7 +34,8 @@ function toDecimalString(val, decimals = 4) {
  */
 async function getDefaultStockLocation(client, companyId) {
   const locRes = await client.query(
-    `SELECT id, name, code FROM stock_locations
+    `SELECT id, name, code, COALESCE(inventory_tracking_enabled, TRUE) AS inventory_tracking_enabled
+     FROM stock_locations
      WHERE company_id = $1 AND is_default = TRUE AND is_active = TRUE
      LIMIT 1`,
     [companyId]
@@ -46,7 +47,8 @@ async function getDefaultStockLocation(client, companyId) {
 
   // Fallback to any active location
   const fallbackRes = await client.query(
-    `SELECT id, name, code FROM stock_locations
+    `SELECT id, name, code, COALESCE(inventory_tracking_enabled, TRUE) AS inventory_tracking_enabled
+     FROM stock_locations
      WHERE company_id = $1 AND is_active = TRUE
      ORDER BY created_at ASC LIMIT 1`,
     [companyId]
@@ -58,10 +60,10 @@ async function getDefaultStockLocation(client, companyId) {
 
   // Create default MAIN_STORE
   const insRes = await client.query(
-    `INSERT INTO stock_locations (company_id, name, code, is_default, is_active)
-     VALUES ($1, 'Main Store', 'MAIN_STORE', TRUE, TRUE)
+    `INSERT INTO stock_locations (company_id, name, code, is_default, is_active, inventory_tracking_enabled)
+     VALUES ($1, 'Main Store', 'MAIN_STORE', TRUE, TRUE, TRUE)
      ON CONFLICT (company_id, code) DO UPDATE SET is_active = TRUE
-     RETURNING id, name, code`,
+     RETURNING id, name, code, COALESCE(inventory_tracking_enabled, TRUE) AS inventory_tracking_enabled`,
     [companyId]
   );
   return insRes.rows[0];
@@ -1021,7 +1023,15 @@ async function recordStockMovementTx(client, {
   recipeVersion = null,
   userId = null,
   reason = null,
-  notes = null
+  notes = null,
+  inputQuantity = null,
+  inputUomId = null,
+  conversionFactorSnapshot = null,
+  conversionLabelSnapshot = null,
+  effectiveDate = null,
+  expiryDate = null,
+  batchNumber = null,
+  costMissing = false
 }) {
   const qtyNum = Number(quantity);
   const costNum = Number(unitCost);
@@ -1091,12 +1101,16 @@ async function recordStockMovementTx(client, {
        company_id, inventory_item_id, location_id, movement_type,
        quantity, balance_after, unit_cost, total_cost,
        source_type, source_id, source_reference,
-       recipe_id, recipe_version, created_by, reason, notes
+       recipe_id, recipe_version, created_by, reason, notes,
+       input_quantity, input_uom_id, conversion_factor_snapshot, conversion_label_snapshot,
+       effective_date, expiry_date, batch_number, cost_missing
      ) VALUES (
        $1, $2, $3, $4,
        $5, $6, $7, $8,
        $9, $10, $11,
-       $12, $13, $14, $15, $16
+       $12, $13, $14, $15, $16,
+       $17, $18, $19, $20,
+       COALESCE($21::date, CURRENT_DATE), $22::date, $23, $24
      ) RETURNING *`,
     [
       companyId, inventoryItemId, locationId, movementType,
@@ -1105,7 +1119,15 @@ async function recordStockMovementTx(client, {
       toDecimalString(costNum > 0 ? costNum : currentAvgCost, 4),
       toDecimalString(totalCost, 4),
       sourceType, sourceId, sourceReference,
-      recipeId, recipeVersion, userId, reason, notes
+      recipeId, recipeVersion, userId, reason, notes,
+      inputQuantity !== null ? toDecimalString(inputQuantity, 4) : null,
+      inputUomId || null,
+      conversionFactorSnapshot !== null ? toDecimalString(conversionFactorSnapshot, 6) : null,
+      conversionLabelSnapshot || null,
+      effectiveDate || null,
+      expiryDate || null,
+      batchNumber || null,
+      Boolean(costMissing)
     ]
   );
 
@@ -1598,6 +1620,9 @@ async function consumeStockForInvoiceTx(client, { companyId, invoiceId, userId }
   );
 
   const defaultLoc = await getDefaultStockLocation(client, companyId);
+  if (defaultLoc.inventory_tracking_enabled === false) {
+    return { consumed: false, reason: 'OUTLET_TRACKING_DISABLED' };
+  }
 
   // Collect all stock requirements before deducting
   // Key: inventoryItemId, Value: { item, requiredQty }
@@ -2510,6 +2535,8 @@ async function activateInventoryTracking(companyId, userId, enabled = true) {
 
 module.exports = {
   InventoryError,
+  toDecimalString,
+  recordAuditEventTx,
   listUnitsOfMeasurement,
   createUnitOfMeasurement,
   updateUnitOfMeasurement,

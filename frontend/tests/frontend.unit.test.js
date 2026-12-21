@@ -2115,5 +2115,17 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(dashCode.includes('INVENTORY') && dashCode.includes('inventory_setup') && dashCode.includes('measurement_units'), 'AdminDashboard sidebar includes INVENTORY section');
       assert.ok(apiCode.includes('seedStarterUoms') && apiCode.includes('createConversion') && apiCode.includes('getSetupStatus'), 'api.inventory exposes Phase 1 endpoints');
     });
+
+    it('38.2 InventoryStockOps and CashierStockManagement wire Phase 2 stock operations', () => {
+      const opsCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/InventoryStockOps.jsx'), 'utf8');
+      const cashCode = fs.readFileSync(path.join(__dirname, '../src/components/cashier/CashierStockManagement.jsx'), 'utf8');
+      const hdrCode = fs.readFileSync(path.join(__dirname, '../src/components/layout/Header.jsx'), 'utf8');
+      const appCode = fs.readFileSync(path.join(__dirname, '../src/App.jsx'), 'utf8');
+
+      assert.ok(opsCode.includes('Opening Stock Initialization') && opsCode.includes('Supplier Management'), 'Admin stock ops includes opening stock and suppliers');
+      assert.ok(opsCode.includes('Complete Costing') && opsCode.includes('reviewStockCount'), 'Admin stock ops includes missing costing and count review');
+      assert.ok(cashCode.includes('Stock Received') && cashCode.includes('Physical Stock Count') && cashCode.includes('Record Wastage'), 'CashierStockManagement exposes daily stock tabs');
+      assert.ok(hdrCode.includes('Stock Management') && appCode.includes('CashierStockManagement'), 'Cashier header and App wire Stock Management');
+    });
   });
 });

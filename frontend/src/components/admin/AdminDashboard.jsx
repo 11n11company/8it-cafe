@@ -67,6 +67,9 @@ const PAGE_META = {
   inventory_categories: { title: 'Ingredient Categories', desc: 'Organize raw ingredients and packaging materials.' },
   measurement_units: { title: 'Measurement Units', desc: 'Weight, volume, quantity, packaging, and kitchen units.' },
   ingredients: { title: 'Ingredients & Conversions', desc: 'Manage ingredients and ingredient-specific packaging conversions.' },
+  suppliers: { title: 'Supplier Management', desc: 'Manage suppliers, payment terms, purchase history, and payables.' },
+  stock_purchases: { title: 'Stock Purchases & Receiving', desc: 'Record supplier purchases, receive goods, and complete costing.' },
+  stock_count: { title: 'Physical Stock Count', desc: 'Review cashier stock counts and reconcile inventory variances.' },
   stock_movements: { title: 'Stock Movements', desc: 'Stock adjustments and transfers ledger.' },
   wastage: { title: 'Wastage Log', desc: 'Record and review wastage and spoilage.' },
   brands: { title: 'Brand Management', desc: 'Operating brands under your company.' },
@@ -897,6 +900,33 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             >
               <span className="saas-nav-icon"><Package className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Ingredients</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'suppliers' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('suppliers')}
+            >
+              <span className="saas-nav-icon"><Users className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Suppliers</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'stock_purchases' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('stock_purchases')}
+            >
+              <span className="saas-nav-icon"><ReceiptText className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Stock Purchases</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'stock_count' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('stock_count')}
+            >
+              <span className="saas-nav-icon"><ClipboardList className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Stock Count</span>
             </button>
 
             <button
@@ -2339,6 +2369,9 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
           {activeTab === 'inventory_categories' && <InventoryAdmin initialSubTab="categories" />}
           {activeTab === 'measurement_units' && <InventoryAdmin initialSubTab="units" />}
           {activeTab === 'ingredients' && <InventoryAdmin initialSubTab="items" />}
+          {activeTab === 'suppliers' && <InventoryAdmin initialSubTab="suppliers" />}
+          {activeTab === 'stock_purchases' && <InventoryAdmin initialSubTab="purchases" />}
+          {activeTab === 'stock_count' && <InventoryAdmin initialSubTab="counts" />}
           {activeTab === 'stock_movements' && <InventoryAdmin initialSubTab="adjustments" />}
           {activeTab === 'wastage' && <InventoryAdmin initialSubTab="wastage" />}
           {activeTab === 'brands' && <CompanyBrandAdmin />}

@@ -963,6 +963,41 @@ export const api = {
     getSetupStatus: () => request('/inventory/setup-status'),
     activateTracking: (enabled = true) =>
       request('/inventory/setup-activate', { method: 'POST', body: { enabled } }),
+    initializeOpeningStock: (data) =>
+      request('/inventory/opening-stock/initialize', { method: 'POST', body: data }),
+    listSuppliers: (params = {}) => {
+      const q = new URLSearchParams(params);
+      const qs = q.toString();
+      return request(`/inventory/suppliers${qs ? `?${qs}` : ''}`);
+    },
+    getSupplier: (id) => request(`/inventory/suppliers/${id}`),
+    createSupplier: (data) => request('/inventory/suppliers', { method: 'POST', body: data }),
+    updateSupplier: (id, data) => request(`/inventory/suppliers/${id}`, { method: 'PATCH', body: data }),
+    recordSupplierPayment: (supplierId, data) =>
+      request(`/inventory/suppliers/${supplierId}/payments`, { method: 'POST', body: data }),
+    listPurchases: (params = {}) => {
+      const q = new URLSearchParams(params);
+      const qs = q.toString();
+      return request(`/inventory/purchases${qs ? `?${qs}` : ''}`);
+    },
+    getPurchase: (id) => request(`/inventory/purchases/${id}`),
+    createPurchase: (data) => request('/inventory/purchases', { method: 'POST', body: data }),
+    receivePurchase: (id) => request(`/inventory/purchases/${id}/receive`, { method: 'POST' }),
+    completePurchaseCosting: (id, items) =>
+      request(`/inventory/purchases/${id}/complete-costing`, { method: 'POST', body: { items } }),
+    listStockCounts: (params = {}) => {
+      const q = new URLSearchParams(params);
+      const qs = q.toString();
+      return request(`/inventory/stock-counts${qs ? `?${qs}` : ''}`);
+    },
+    submitStockCount: (data) => request('/inventory/stock-counts/submit', { method: 'POST', body: data }),
+    reviewStockCount: (sessionId, data) =>
+      request(`/inventory/stock-counts/${sessionId}/review`, { method: 'POST', body: data }),
+    submitWastageAdjustment: (data) =>
+      request('/inventory/wastage-adjustments', { method: 'POST', body: data }),
+    getDashboard: (locationId = '') =>
+      request(`/inventory/dashboard${locationId ? `?locationId=${encodeURIComponent(locationId)}` : ''}`),
+    getCashierContext: () => request('/inventory/cashier/context'),
     listAlerts: () => request('/inventory/reports/low-stock'),
     listHistory: (params = {}) => {
       const q = new URLSearchParams(params);
