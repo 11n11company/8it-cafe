@@ -4,6 +4,7 @@ import { useRealtime } from '../../context/RealtimeContext';
 import { api } from '../../services/api';
 import { CompanyBrandAdmin } from './CompanyBrandAdmin';
 import { ProductCategoryAdmin } from './ProductCategoryAdmin';
+import { DigitalMenuAdmin } from './DigitalMenuAdmin';
 import { TaxAdmin } from './TaxAdmin';
 import { UserAdmin } from './UserAdmin';
 import { InventoryAdmin } from './InventoryAdmin';
@@ -43,6 +44,7 @@ import {
   Settings,
   ShoppingBag,
   Smartphone,
+  QrCode,
   Tag,
   TrendingUp,
   Undo2,
@@ -66,6 +68,7 @@ const PAGE_META = {
   brands: { title: 'Brand Management', desc: 'Operating brands under your company.' },
   catalog: { title: 'Product Management', desc: 'Manage the unified product catalogue.' },
   categories: { title: 'Category Management', desc: 'Organise products into menu categories.' },
+  digital_menu: { title: 'Digital Menu', desc: 'Manage QR digital menu visibility, table QR stickers and ordering settings.' },
   tax: { title: 'Tax Configuration', desc: 'Configure GST slabs applied at billing.' },
   company_settings: { title: 'Company Settings', desc: 'Legal entity, GSTIN and brand details.' },
   users: { title: 'Staff Management', desc: 'Manage staff accounts, roles and PINs.' },
@@ -831,6 +834,15 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             >
               <span className="saas-nav-icon"><FolderTree className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Categories</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'digital_menu' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('digital_menu')}
+            >
+              <span className="saas-nav-icon"><QrCode className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Digital Menu</span>
             </button>
           </div>
 
@@ -2265,6 +2277,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
           {activeTab === 'brands' && <CompanyBrandAdmin />}
           {activeTab === 'catalog' && <ProductCategoryAdmin initialTab="products" />}
           {activeTab === 'categories' && <ProductCategoryAdmin initialTab="categories" />}
+          {activeTab === 'digital_menu' && <DigitalMenuAdmin onOpenProductsTab={() => handleSelectTab('catalog')} />}
           {activeTab === 'tax' && <TaxAdmin />}
           {activeTab === 'company_settings' && <CompanyBrandAdmin />}
           {activeTab === 'users' && <UserAdmin />}

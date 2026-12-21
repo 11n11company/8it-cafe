@@ -1,0 +1,718 @@
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { api, generateUUID } from '../../services/api';
+import { Search, ShoppingBag, CheckCircle2, Clock, XCircle, AlertTriangle, Plus, Minus, ChevronRight, Utensils } from 'lucide-react';
+
+const STATUS_DISPLAY = {
+  PENDING_APPROVAL: {
+    label: 'Awaiting Waiter Approval',
+    bg: '#FFFBEB',
+    color: '#B45309',
+    border: '#FDE68A',
+    Icon: Clock
+  },
+  REVISION_PENDING_CUSTOMER: {
+    label: 'Confirm Waiter Changes',
+    bg: '#EFF6FF',
+    color: '#1D4ED8',
+    border: '#BFDBFE',
+    Icon: AlertTriangle
+  },
+  APPROVED: {
+    label: 'Accepted',
+    bg: '#ECFDF5',
+    color: '#065F46',
+    border: '#A7F3D0',
+    Icon: CheckCircle2
+  },
+  REJECTED: {
+    label: 'Rejected',
+    bg: '#FEF2F2',
+    color: '#B91C1C',
+    border: '#FECACA',
+    Icon: XCircle
+  },
+  CANCELLED: {
+    label: 'Cancelled',
+    bg: '#F1F5F9',
+    color: '#475569',
+    border: '#CBD5E1',
+    Icon: XCircle
+  },
+  EXPIRED: {
+    label: 'Expired',
+    bg: '#F1F5F9',
+    color: '#64748B',
+    border: '#CBD5E1',
+    Icon: Clock
+  }
+};
+
+function DietaryBadge({ type }) {
+  if (!type || type === 'NONE') return null;
+  const isVeg = type === 'VEG' || type === 'VEGAN';
+  const color = isVeg ? '#15803D' : type === 'EGG' ? '#D97706' : '#DC2626';
+  const label = type === 'NON_VEG' ? 'Non-Veg' : type === 'VEG' ? 'Veg' : type === 'VEGAN' ? 'Vegan' : 'Egg';
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.7rem', fontWeight: 700, color }}>
+      <span style={{ width: '10px', height: '10px', border: `1.5px solid ${color}`, borderRadius: '2px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+        <span style={{ width: '5px', height: '5px', borderRadius: '50%', background: color }} />
+      </span>
+      {label}
+    </span>
+  );
+}
+
+export function PublicDigitalMenu({ tableToken }) {
+  const storageKey = `8it_qr_guest_${tableToken}`;
+  const [phase, setPhase] = useState('loading'); // 'loading' | 'error' | 'confirm_table' | 'menu'
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const [tableInfo, setTableInfo] = useState(null);
+  const [selectedGroupId, setSelectedGroupId] = useState(null); // null = 'Not sure — ask waiter'
+  const [guestToken, setGuestToken] = useState(() => {
+    try { return sessionStorage.getItem(storageKey) || null; } catch { return null; }
+  });
+  const [confirmedSession, setConfirmedSession] = useState(null);
+
+  const [catalog, setCatalog] = useState({ categories: [], products: [] });
+  const [activeCategoryId, setActiveCategoryId] = useState('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [cart, setCart] = useState({}); // productId -> { product, quantity }
+  const [specialInstructions, setSpecialInstructions] = useState('');
+  const [cartOpen, setCartOpen] = useState(false);
+  const [ordersOpen, setOrdersOpen] = useState(false);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState(null);
+  const [submitNotice, setSubmitNotice] = useState(null);
+  const [orders, setOrders] = useState([]);
+
+  const idempKeyRef = useRef(generateUUID());
+
+  // 1. Resolve QR token on mount
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const res = await api.publicMenu.resolveTable(tableToken);
+        if (!mounted) return;
+        setTableInfo(res.data);
+        if (res.data.billingGroupCount === 1 && res.data.billingGroups?.[0]) {
+          setSelectedGroupId(res.data.billingGroups[0].id);
+        }
+        setPhase('confirm_table');
+      } catch (err) {
+        if (!mounted) return;
+        setErrorMsg(err.message || 'Invalid or disabled QR code. Please scan the QR code on your table.');
+        setPhase('error');
+      }
+    })();
+    return () => { mounted = false; };
+  }, [tableToken]);
+
+  const fetchOrders = useCallback(async (tok = guestToken) => {
+    if (!tok) return;
+    try {
+      const res = await api.publicMenu.listOrders(tableToken, tok);
+      setOrders(res?.data || []);
+    } catch {
+      // ignore transient errors
+    }
+  }, [tableToken, guestToken]);
+
+  // 2. Confirm table & load menu catalog
+  const handleConfirmTable = async () => {
+    setSubmitting(true);
+    setErrorMsg('');
+    try {
+      const confRes = await api.publicMenu.confirmTable(
+        tableToken,
+        { requestedBillingGroupId: selectedGroupId },
+        guestToken
+      );
+      const sess = confRes.data;
+      setGuestToken(sess.guestToken);
+      setConfirmedSession(sess);
+      try { sessionStorage.setItem(storageKey, sess.guestToken); } catch { /* ignore */ }
+
+      const catRes = await api.publicMenu.getCatalog(tableToken);
+      setCatalog(catRes?.data || { categories: [], products: [] });
+      setPhase('menu');
+      fetchOrders(sess.guestToken);
+    } catch (err) {
+      setErrorMsg(err.message || 'Could not confirm your table. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // 3. Lightweight status polling for active customer requests (paused when hidden)
+  useEffect(() => {
+    if (phase !== 'menu' || !guestToken) return;
+    const hasPending = orders.some((o) => o.status === 'PENDING_APPROVAL' || o.status === 'REVISION_PENDING_CUSTOMER');
+    const intervalMs = hasPending ? 4000 : 12000;
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchOrders(guestToken);
+    }, intervalMs);
+
+    const onVis = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        fetchOrders(guestToken);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [phase, guestToken, orders, fetchOrders]);
+
+  const updateQty = (product, delta) => {
+    if (!product.available) return;
+    setCart((prev) => {
+      const cur = prev[product.id]?.quantity || 0;
+      const next = cur + delta;
+      if (next <= 0) {
+        const copy = { ...prev };
+        delete copy[product.id];
+        return copy;
+      }
+      return { ...prev, [product.id]: { product, quantity: Math.min(50, next) } };
+    });
+  };
+
+  const cartItems = Object.values(cart);
+  const cartCount = cartItems.reduce((s, it) => s + it.quantity, 0);
+  const cartTotal = cartItems.reduce((s, it) => s + Number(it.product.price) * it.quantity, 0);
+
+  const handlePlaceOrder = async () => {
+    if (cartItems.length === 0 || submitting) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const payload = {
+        requestedBillingGroupId: selectedGroupId,
+        items: cartItems.map((it) => ({ productId: it.product.id, quantity: it.quantity })),
+        specialInstructions,
+        idempotencyKey: idempKeyRef.current
+      };
+      await api.publicMenu.submitOrder(tableToken, guestToken, payload, idempKeyRef.current);
+      idempKeyRef.current = generateUUID();
+      setCart({});
+      setSpecialInstructions('');
+      setCartOpen(false);
+      setSubmitNotice('Your order request has been sent to the waiter. Please wait for confirmation.');
+      setOrdersOpen(true);
+      await fetchOrders(guestToken);
+    } catch (err) {
+      setSubmitError(err.message || 'Could not submit your order. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleConfirmRevision = async (requestId) => {
+    try {
+      await api.publicMenu.confirmRevision(tableToken, guestToken, requestId);
+      await fetchOrders(guestToken);
+    } catch (err) {
+      alert(err.message || 'Could not confirm revision.');
+    }
+  };
+
+  const handleCancelOrder = async (requestId) => {
+    try {
+      await api.publicMenu.cancelOrder(tableToken, guestToken, requestId);
+      await fetchOrders(guestToken);
+    } catch (err) {
+      alert(err.message || 'Could not cancel order.');
+    }
+  };
+
+  if (phase === 'loading') {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#F8FAFC', fontFamily: 'system-ui, sans-serif' }}>
+        <div style={{ textAlign: 'center', color: '#0A3D29' }}>
+          <Utensils size={32} />
+          <p style={{ marginTop: '10px', fontWeight: 600 }}>Loading Digital Menu...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === 'error') {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', background: '#F8FAFC', fontFamily: 'system-ui, sans-serif' }}>
+        <div style={{ maxWidth: '400px', width: '100%', background: '#FFFFFF', borderRadius: '16px', padding: '24px', textAlign: 'center', border: '1px solid #FECACA' }}>
+          <XCircle size={40} color="#DC2626" style={{ margin: '0 auto 12px' }} />
+          <h2 style={{ margin: '0 0 8px', color: '#991B1B', fontSize: '1.2rem' }}>QR Code Unavailable</h2>
+          <p style={{ margin: 0, color: '#475569', fontSize: '0.92rem' }}>{errorMsg}</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === 'confirm_table' && tableInfo) {
+    const isMulti = Number(tableInfo.billingGroupCount || 1) > 1;
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', background: 'linear-gradient(180deg, #ECFDF5 0%, #F8FAFC 100%)', fontFamily: 'system-ui, sans-serif' }}>
+        <div style={{ maxWidth: '420px', width: '100%', background: '#FFFFFF', borderRadius: '18px', padding: '28px 24px', boxShadow: '0 10px 30px rgba(10, 61, 41, 0.08)', border: '1px solid #D1FAE5' }}>
+          <div style={{ textAlign: 'center', marginBottom: '20px' }}>
+            {tableInfo.logoUrl && (
+              <img src={tableInfo.logoUrl} alt={tableInfo.brandName} style={{ width: '56px', height: '56px', objectFit: 'contain', marginBottom: '8px' }} />
+            )}
+            <div style={{ fontSize: '0.9rem', fontWeight: 700, color: '#047857', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+              Welcome to {tableInfo.brandName}
+            </div>
+            <h1 style={{ margin: '8px 0 6px', fontSize: '1.6rem', color: '#0F172A' }}>
+              You are at Table {tableInfo.tableNumber}
+            </h1>
+            <p style={{ margin: 0, color: '#64748B', fontSize: '0.9rem' }}>
+              Confirm your table to continue. If this is not your table, please scan the QR sticker on your table.
+            </p>
+          </div>
+
+          {isMulti && (
+            <div style={{ marginBottom: '20px' }}>
+              <div style={{ fontSize: '0.85rem', fontWeight: 700, color: '#334155', marginBottom: '8px' }}>
+                Select your seating group (optional):
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {tableInfo.billingGroups.map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => setSelectedGroupId(g.id)}
+                    style={{
+                      padding: '12px 14px',
+                      borderRadius: '10px',
+                      border: selectedGroupId === g.id ? '2px solid #0A3D29' : '1px solid #CBD5E1',
+                      background: selectedGroupId === g.id ? '#ECFDF5' : '#FFFFFF',
+                      fontWeight: 700,
+                      color: '#0F172A',
+                      textAlign: 'left',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {g.displayLabel}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setSelectedGroupId(null)}
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    border: selectedGroupId === null ? '2px solid #0A3D29' : '1px solid #CBD5E1',
+                    background: selectedGroupId === null ? '#ECFDF5' : '#FFFFFF',
+                    fontWeight: 600,
+                    color: '#475569',
+                    textAlign: 'left',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Not sure — ask waiter
+                </button>
+              </div>
+            </div>
+          )}
+
+          {errorMsg && (
+            <div style={{ marginBottom: '12px', padding: '10px', borderRadius: '8px', background: '#FEF2F2', color: '#B91C1C', fontSize: '0.85rem' }}>
+              {errorMsg}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={handleConfirmTable}
+            disabled={submitting}
+            style={{
+              width: '100%',
+              padding: '14px',
+              borderRadius: '12px',
+              border: 'none',
+              background: '#0A3D29',
+              color: '#FFFFFF',
+              fontSize: '1rem',
+              fontWeight: 700,
+              cursor: submitting ? 'wait' : 'pointer'
+            }}
+          >
+            {submitting ? 'Confirming...' : `Confirm Table ${tableInfo.tableNumber} & View Menu`}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const canOrder = Boolean(tableInfo?.digitalOrderingEnabled) && !Boolean(tableInfo?.browseOnlyMode);
+  const filteredProducts = catalog.products.filter((p) => {
+    if (activeCategoryId !== 'ALL' && p.categoryId !== activeCategoryId) return false;
+    if (searchQuery.trim() && !p.name.toLowerCase().includes(searchQuery.toLowerCase())) return false;
+    return true;
+  });
+
+  const activeOrdersCount = orders.filter((o) => o.status === 'PENDING_APPROVAL' || o.status === 'REVISION_PENDING_CUSTOMER').length;
+  const confirmedLabel = confirmedSession?.requestedGroupLabel || `Table ${tableInfo?.tableNumber}`;
+
+  return (
+    <div style={{ minHeight: '100vh', background: '#F8FAFC', paddingBottom: '90px', fontFamily: 'system-ui, sans-serif' }}>
+      {/* Sticky Header */}
+      <header style={{ position: 'sticky', top: 0, zIndex: 20, background: '#FFFFFF', borderBottom: '1px solid #E2E8F0', padding: '12px 16px' }}>
+        <div style={{ maxWidth: '720px', margin: '0 auto', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+          <div>
+            <div style={{ fontWeight: 800, fontSize: '1.05rem', color: '#0A3D29' }}>{tableInfo?.brandName}</div>
+            <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#047857' }}>
+              {confirmedLabel}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => { setOrdersOpen(true); fetchOrders(guestToken); }}
+            style={{
+              padding: '8px 12px',
+              borderRadius: '999px',
+              border: '1px solid #CBD5E1',
+              background: activeOrdersCount > 0 ? '#ECFDF5' : '#FFFFFF',
+              color: '#0A3D29',
+              fontWeight: 700,
+              fontSize: '0.82rem',
+              cursor: 'pointer'
+            }}
+          >
+            My Orders ({orders.length})
+          </button>
+        </div>
+
+        {/* Search & Categories */}
+        <div style={{ maxWidth: '720px', margin: '10px auto 0' }}>
+          <div style={{ position: 'relative' }}>
+            <Search size={16} color="#64748B" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
+            <input
+              type="text"
+              placeholder="Search coffee, snacks, desserts..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              style={{
+                width: '100%',
+                padding: '10px 12px 10px 36px',
+                borderRadius: '10px',
+                border: '1px solid #CBD5E1',
+                fontSize: '0.9rem',
+                boxSizing: 'border-box'
+              }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingTop: '10px', paddingBottom: '2px' }}>
+            <button
+              type="button"
+              onClick={() => setActiveCategoryId('ALL')}
+              style={{
+                padding: '6px 14px',
+                borderRadius: '999px',
+                border: 'none',
+                background: activeCategoryId === 'ALL' ? '#0A3D29' : '#E2E8F0',
+                color: activeCategoryId === 'ALL' ? '#FFFFFF' : '#334155',
+                fontWeight: 700,
+                fontSize: '0.8rem',
+                whiteSpace: 'nowrap',
+                cursor: 'pointer'
+              }}
+            >
+              All ({catalog.products.length})
+            </button>
+            {catalog.categories.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setActiveCategoryId(c.id)}
+                style={{
+                  padding: '6px 14px',
+                  borderRadius: '999px',
+                  border: 'none',
+                  background: activeCategoryId === c.id ? '#0A3D29' : '#E2E8F0',
+                  color: activeCategoryId === c.id ? '#FFFFFF' : '#334155',
+                  fontWeight: 700,
+                  fontSize: '0.8rem',
+                  whiteSpace: 'nowrap',
+                  cursor: 'pointer'
+                }}
+              >
+                {c.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      </header>
+
+      <main style={{ maxWidth: '720px', margin: '0 auto', padding: '14px 16px' }}>
+        {!canOrder && (
+          <div style={{ marginBottom: '12px', padding: '12px', borderRadius: '10px', background: '#FFFBEB', border: '1px solid #FDE68A', color: '#92400E', fontSize: '0.86rem', fontWeight: 600 }}>
+            Menu is in browse-only mode. Please place your order directly with a waiter.
+          </div>
+        )}
+
+        {submitNotice && (
+          <div style={{ marginBottom: '12px', padding: '12px', borderRadius: '10px', background: '#ECFDF5', border: '1px solid #A7F3D0', color: '#065F46', fontSize: '0.88rem', fontWeight: 600 }}>
+            {submitNotice}
+          </div>
+        )}
+
+        {/* Product List */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          {filteredProducts.map((p) => {
+            const qty = cart[p.id]?.quantity || 0;
+            return (
+              <div
+                key={p.id}
+                style={{
+                  display: 'flex',
+                  gap: '12px',
+                  padding: '12px',
+                  borderRadius: '14px',
+                  background: '#FFFFFF',
+                  border: '1px solid #E2E8F0',
+                  opacity: p.available ? 1 : 0.6
+                }}
+              >
+                {p.imageUrl && (
+                  <img
+                    src={p.imageUrl}
+                    alt={p.name}
+                    loading="lazy"
+                    style={{ width: '84px', height: '84px', borderRadius: '10px', objectFit: 'cover', flexShrink: 0 }}
+                  />
+                )}
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+                      <strong style={{ fontSize: '0.98rem', color: '#0F172A' }}>{p.name}</strong>
+                      <DietaryBadge type={p.dietaryType} />
+                    </div>
+                    {p.description && (
+                      <p style={{ margin: '4px 0 0', fontSize: '0.8rem', color: '#64748B', lineHeight: 1.35 }}>
+                        {p.description}
+                      </p>
+                    )}
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px' }}>
+                    <strong style={{ fontSize: '1rem', color: '#0A3D29' }}>₹{p.price}</strong>
+                    {!p.available ? (
+                      <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#DC2626', background: '#FEF2F2', padding: '4px 10px', borderRadius: '8px' }}>
+                        Sold Out
+                      </span>
+                    ) : canOrder ? (
+                      qty === 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => updateQty(p, 1)}
+                          style={{
+                            padding: '6px 16px',
+                            borderRadius: '8px',
+                            border: '1px solid #0A3D29',
+                            background: '#ECFDF5',
+                            color: '#0A3D29',
+                            fontWeight: 700,
+                            fontSize: '0.85rem',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          + Add
+                        </button>
+                      ) : (
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '10px', background: '#0A3D29', color: '#FFFFFF', borderRadius: '8px', padding: '4px 8px' }}>
+                          <button type="button" onClick={() => updateQty(p, -1)} aria-label="Decrease" style={{ background: 'none', border: 'none', color: '#FFFFFF', cursor: 'pointer', display: 'flex' }}>
+                            <Minus size={15} />
+                          </button>
+                          <strong style={{ fontSize: '0.9rem', minWidth: '16px', textAlign: 'center' }}>{qty}</strong>
+                          <button type="button" onClick={() => updateQty(p, 1)} aria-label="Increase" style={{ background: 'none', border: 'none', color: '#FFFFFF', cursor: 'pointer', display: 'flex' }}>
+                            <Plus size={15} />
+                          </button>
+                        </div>
+                      )
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </main>
+
+      {/* Sticky Bottom Cart Bar */}
+      {canOrder && cartCount > 0 && (
+        <div style={{ position: 'fixed', bottom: '14px', left: '16px', right: '16px', zIndex: 30, maxWidth: '688px', margin: '0 auto' }}>
+          <button
+            type="button"
+            onClick={() => setCartOpen(true)}
+            style={{
+              width: '100%',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              padding: '14px 18px',
+              borderRadius: '14px',
+              border: 'none',
+              background: '#0A3D29',
+              color: '#FFFFFF',
+              boxShadow: '0 8px 24px rgba(10, 61, 41, 0.25)',
+              cursor: 'pointer'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <ShoppingBag size={20} />
+              <strong>{cartCount} {cartCount === 1 ? 'item' : 'items'} · ₹{cartTotal.toFixed(2)}</strong>
+            </div>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 700 }}>
+              View Cart <ChevronRight size={18} />
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* Cart & Place Order Sheet */}
+      {cartOpen && (
+        <div onClick={() => setCartOpen(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.5)', zIndex: 50, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ background: '#FFFFFF', width: '100%', maxWidth: '540px', borderTopLeftRadius: '18px', borderTopRightRadius: '18px', padding: '20px', maxHeight: '85vh', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+              <h3 style={{ margin: 0 }}>Your Order — {confirmedLabel}</h3>
+              <button type="button" onClick={() => setCartOpen(false)} style={{ background: 'none', border: 'none', fontSize: '1.2rem', cursor: 'pointer' }}>✕</button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '14px' }}>
+              {cartItems.map(({ product, quantity }) => (
+                <div key={product.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '8px', borderBottom: '1px solid #F1F5F9' }}>
+                  <div>
+                    <strong>{product.name}</strong>
+                    <div style={{ fontSize: '0.8rem', color: '#64748B' }}>₹{product.price} × {quantity}</div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <button type="button" onClick={() => updateQty(product, -1)} style={{ padding: '4px 10px', borderRadius: '6px', border: '1px solid #CBD5E1', background: '#FFFFFF' }}>−</button>
+                    <strong>{quantity}</strong>
+                    <button type="button" onClick={() => updateQty(product, 1)} style={{ padding: '4px 10px', borderRadius: '6px', border: '1px solid #CBD5E1', background: '#FFFFFF' }}>+</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div style={{ marginBottom: '14px' }}>
+              <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, marginBottom: '4px' }}>Special Instructions (optional)</label>
+              <input
+                type="text"
+                placeholder="e.g. Less sugar, no ice, extra spicy..."
+                value={specialInstructions}
+                onChange={(e) => setSpecialInstructions(e.target.value)}
+                style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #CBD5E1', boxSizing: 'border-box' }}
+              />
+            </div>
+            {submitError && (
+              <div style={{ marginBottom: '12px', padding: '10px', borderRadius: '8px', background: '#FEF2F2', color: '#B91C1C', fontSize: '0.85rem' }}>
+                {submitError}
+              </div>
+            )}
+            <button
+              type="button"
+              disabled={submitting || cartItems.length === 0}
+              onClick={handlePlaceOrder}
+              style={{
+                width: '100%',
+                padding: '14px',
+                borderRadius: '12px',
+                border: 'none',
+                background: '#0A3D29',
+                color: '#FFFFFF',
+                fontSize: '1rem',
+                fontWeight: 700,
+                cursor: submitting ? 'wait' : 'pointer'
+              }}
+            >
+              {submitting ? 'Sending to Waiter...' : `Place Order · ₹${cartTotal.toFixed(2)}`}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Customer Order Tracking Sheet */}
+      {ordersOpen && (
+        <div onClick={() => setOrdersOpen(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.5)', zIndex: 50, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ background: '#FFFFFF', width: '100%', maxWidth: '540px', borderTopLeftRadius: '18px', borderTopRightRadius: '18px', padding: '20px', maxHeight: '85vh', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+              <h3 style={{ margin: 0 }}>My Orders — {confirmedLabel}</h3>
+              <button type="button" onClick={() => setOrdersOpen(false)} style={{ background: 'none', border: 'none', fontSize: '1.2rem', cursor: 'pointer' }}>✕</button>
+            </div>
+            {orders.length === 0 ? (
+              <p style={{ color: '#64748B', textAlign: 'center', padding: '24px 0' }}>You have not placed any orders yet.</p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {orders.map((ord) => {
+                  const st = STATUS_DISPLAY[ord.status] || STATUS_DISPLAY.PENDING_APPROVAL;
+                  const StIcon = st.Icon;
+                  return (
+                    <div key={ord.id} style={{ border: `1px solid ${st.border}`, background: st.bg, borderRadius: '12px', padding: '14px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 800, color: st.color, fontSize: '0.88rem' }}>
+                          <StIcon size={16} /> {st.label}
+                        </span>
+                        <strong>₹{ord.totalAmount}</strong>
+                      </div>
+                      {ord.status === 'PENDING_APPROVAL' && (
+                        <p style={{ margin: '0 0 8px', fontSize: '0.82rem', color: '#92400E' }}>
+                          Your order request has been sent to the waiter. Please wait for confirmation.
+                        </p>
+                      )}
+                      {ord.status === 'APPROVED' && (
+                        <p style={{ margin: '0 0 8px', fontSize: '0.82rem', color: '#065F46', fontWeight: 600 }}>
+                          Your order has been accepted and sent to the kitchen.
+                        </p>
+                      )}
+                      {ord.status === 'REJECTED' && ord.rejectionReason && (
+                        <p style={{ margin: '0 0 8px', fontSize: '0.82rem', color: '#991B1B' }}>
+                          Reason: {ord.rejectionReason}
+                        </p>
+                      )}
+                      {ord.status === 'REVISION_PENDING_CUSTOMER' && (
+                        <p style={{ margin: '0 0 8px', fontSize: '0.82rem', color: '#1E40AF', fontWeight: 600 }}>
+                          Waiter updated your order{ord.waiterNotes ? `: "${ord.waiterNotes}"` : '.'} Please confirm below.
+                        </p>
+                      )}
+                      <div style={{ fontSize: '0.84rem', color: '#1E293B' }}>
+                        {ord.items.map((it) => (
+                          <div key={it.id} style={{ display: 'flex', justifyContent: 'space-between' }}>
+                            <span>{it.quantity} × {it.productName}</span>
+                            <span>₹{it.lineTotal}</span>
+                          </div>
+                        ))}
+                      </div>
+                      {(ord.status === 'PENDING_APPROVAL' || ord.status === 'REVISION_PENDING_CUSTOMER') && (
+                        <div style={{ display: 'flex', gap: '8px', marginTop: '10px' }}>
+                          {ord.status === 'REVISION_PENDING_CUSTOMER' && (
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmRevision(ord.id)}
+                              style={{ flex: 1, padding: '8px', borderRadius: '8px', border: 'none', background: '#0A3D29', color: '#FFFFFF', fontWeight: 700, cursor: 'pointer' }}
+                            >
+                              Accept Revised Order
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleCancelOrder(ord.id)}
+                            style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid #CBD5E1', background: '#FFFFFF', color: '#475569', fontWeight: 600, cursor: 'pointer' }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

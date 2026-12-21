@@ -31,6 +31,7 @@ const { createPrinterRouter } = require('./routes/printer.routes');
 const { createAuditRouter } = require('./routes/audit.routes');
 const { createBackupRouter } = require('./routes/backup.routes');
 const { createRealtimeRouter } = require('./routes/realtime.routes');
+const { createDigitalMenuStaffRouter, createPublicDigitalMenuRouter } = require('./routes/digital-menu.routes');
 const { apiRateLimiter } = require('./middleware/rate-limiter');
 const path = require('path');
 const fs = require('fs');
@@ -98,7 +99,8 @@ function createApp(options = {}) {
       'Authorization',
       'X-Requested-With',
       'X-Request-Id',
-      'X-Idempotency-Key'
+      'X-Idempotency-Key',
+      'X-Guest-Token'
     ],
     optionsSuccessStatus: 204,
     ...(options.corsConfig || {})
@@ -223,6 +225,12 @@ function createApp(options = {}) {
     getHubMetrics: () => (typeof app.locals.getRealtimeMetrics === 'function' ? app.locals.getRealtimeMetrics() : null)
   });
   app.use(`${config.API_PREFIX}/realtime`, realtimeRouter);
+
+  const digitalMenuStaffRouter = createDigitalMenuStaffRouter({ dbPool: options.dbPool });
+  app.use(`${config.API_PREFIX}/digital-menu`, digitalMenuStaffRouter);
+
+  const publicDigitalMenuRouter = createPublicDigitalMenuRouter({ dbPool: options.dbPool });
+  app.use(`${config.API_PREFIX}/public/menu`, publicDigitalMenuRouter);
 
   // 1. Static dashboard UI (standalone operational dashboard)
   const dashboardPublicDir = path.join(__dirname, '../../frontend/public/dashboard');

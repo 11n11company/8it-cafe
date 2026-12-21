@@ -19,6 +19,9 @@ const AdminDashboard = React.lazy(() =>
 const ParcelOrdersView = React.lazy(() =>
   import('./components/pos/ParcelOrdersView').then((m) => ({ default: m.ParcelOrdersView }))
 );
+const PublicDigitalMenu = React.lazy(() =>
+  import('./components/menu/PublicDigitalMenu').then((m) => ({ default: m.PublicDigitalMenu }))
+);
 
 function MainApp() {
   const { isAuthenticated, loading, company, hasRole } = useAuth();
@@ -55,6 +58,7 @@ function MainApp() {
   // Enforce authoritative role-based URL routing & redirects
   useEffect(() => {
     if (loading) return;
+    if (window.location.pathname.startsWith('/menu/')) return;
 
     if (!isAuthenticated) {
       if (window.location.pathname !== '/login' && window.location.pathname !== '/') {
@@ -98,6 +102,16 @@ function MainApp() {
       }
     }
   }, [isAuthenticated, loading, isAdminOrManager, isWaiter]);
+
+  // 0. Public Customer QR Digital Menu (unauthenticated route: /menu/:tableToken)
+  if (currentPath.startsWith('/menu/')) {
+    const token = currentPath.slice('/menu/'.length).split('/')[0];
+    return (
+      <Suspense fallback={<div style={{ padding: '32px', textAlign: 'center' }}>Loading Digital Menu...</div>}>
+        <PublicDigitalMenu tableToken={token} />
+      </Suspense>
+    );
+  }
 
   if (loading) {
     return (
