@@ -831,6 +831,15 @@ describe('QR Digital Menu & Waiter-Approved Ordering Integration Tests', () => {
     assert.strictEqual(phoneCSess.status, 200);
     assert.strictEqual(Number(phoneCSess.body.data.currentBill.grandTotal), 380);
 
+    // Stale JOIN_SESSION request created before settlement must be rejected after settlement + reopening
+    const stalePhone = await apiRequest(`/api/v1/public/menu/${t4Token}/confirm-table`, { method: 'POST', body: {} });
+    const staleJoinReq = await apiRequest(`/api/v1/public/menu/${t4Token}/join-request`, {
+      method: 'POST',
+      headers: { 'X-Guest-Token': stalePhone.body.data.guestToken },
+      body: { billingGroupId: multiGroupAId }
+    });
+    assert.strictEqual(staleJoinReq.status, 201);
+
     // Cashier settles 4A -> 4A becomes AVAILABLE, 4B stays OCCUPIED, winnerToken & tokC invalidated
     const chk4A = await apiRequest(`/api/v1/tables/sessions/${sessAId}/checkout`, {
       method: 'POST',
@@ -865,5 +874,19 @@ describe('QR Digital Menu & Waiter-Approved Ordering Integration Tests', () => {
     assert.strictEqual(newCustSess.status, 200);
     assert.strictEqual(newCustSess.body.data.currentBill, null);
     assert.strictEqual(newCustSess.body.data.orders.length, 0);
+
+    // Reopen 4A for the new customer and verify the old stale JOIN_SESSION request is rejected (409)
+    const reopen4A = await apiRequest(`/api/v1/tables/${multiTableId}/open`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { billingGroupId: multiGroupAId, guestCount: 2 }
+    });
+    assert.strictEqual(reopen4A.status, 201);
+    const staleJoinApprove = await apiRequest(`/api/v1/digital-menu/orders/${staleJoinReq.body.data.id}/approve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: {}
+    });
+    assert.strictEqual(staleJoinApprove.status, 409);
   });
 });

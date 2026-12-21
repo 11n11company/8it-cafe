@@ -1125,11 +1125,20 @@ async function requestJoinOccupiedGroup(tableToken, guestToken, { billingGroupId
     const expiryMinutes = Number(row.pending_request_expiry_minutes || 30);
     await client.query(
       `INSERT INTO qr_order_requests (
-         id, company_id, table_id, qr_guest_session_id, requested_billing_group_id,
+         id, company_id, table_id, qr_guest_session_id, requested_billing_group_id, approved_table_session_id,
          status, special_instructions, subtotal_amount, estimated_tax_amount, total_amount,
          is_initial_reservation, request_type, expires_at
-       ) VALUES ($1, $2, $3, $4, $5, 'PENDING_APPROVAL', $6, 0, 0, 0, FALSE, 'JOIN_SESSION', CURRENT_TIMESTAMP + ($7 || ' minutes')::INTERVAL)`,
-      [requestId, row.company_id, row.id, gs.id, billingGroupId, note ? String(note).trim().slice(0, 200) : 'Customer requested to link phone to active group', String(expiryMinutes)]
+       ) VALUES ($1, $2, $3, $4, $5, $6, 'PENDING_APPROVAL', $7, 0, 0, 0, FALSE, 'JOIN_SESSION', CURRENT_TIMESTAMP + ($8 || ' minutes')::INTERVAL)`,
+      [
+        requestId,
+        row.company_id,
+        row.id,
+        gs.id,
+        billingGroupId,
+        grpRes.rows[0].active_session_id,
+        note ? String(note).trim().slice(0, 200) : 'Customer requested to link phone to active group',
+        String(expiryMinutes)
+      ]
     );
     await publishEventTx(client, {
       companyId: row.company_id,
@@ -1436,6 +1445,18 @@ async function approveQrOrderRequest(companyId, waiterId, waiterRole, requestId,
         throw new DigitalMenuError(`${resolvedGroup.display_label} does not have an active dining session to join.`, 'SESSION_NOT_FOUND', 409);
       }
       const activeSessionId = openSessRes.rows[0].id;
+      if (reqRow.approved_table_session_id && reqRow.approved_table_session_id !== activeSessionId) {
+        await client.query(
+          `UPDATE qr_order_requests SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+          [requestId]
+        );
+        await client.query('COMMIT');
+        throw new DigitalMenuError(
+          'This phone-link request was for a previous session that has already closed.',
+          'STALE_JOIN_REQUEST',
+          409
+        );
+      }
       await client.query(
         `UPDATE qr_order_requests
          SET status = 'APPROVED',
