@@ -14,7 +14,8 @@ const { normalizeRole } = require('../middleware/authorize');
 const {
   openTableSession,
   addOrUpdateTableItems,
-  sendKotForTableSession
+  sendKotForTableSession,
+  getTableById
 } = require('./table.service');
 
 class DigitalMenuError extends Error {
@@ -436,15 +437,101 @@ async function resolveTableRowByToken(tableToken, dbPool = pool) {
   return row;
 }
 
-async function resolveTableByQrToken(tableToken, dbPool = pool) {
+async function resolveTableByQrToken(tableToken, guestToken = null, dbPool = pool) {
   const row = await resolveTableRowByToken(tableToken, dbPool);
+  await expireStaleRequests(row.company_id, dbPool);
+
+  let currentGuest = null;
+  if (guestToken && typeof guestToken === 'string') {
+    try {
+      currentGuest = await validateGuestSession(row, guestToken, dbPool);
+      await dbPool.query(
+        `UPDATE qr_guest_sessions
+         SET last_seen_at = CURRENT_TIMESTAMP,
+             expires_at = GREATEST(expires_at, CURRENT_TIMESTAMP + INTERVAL '12 hours')
+         WHERE id = $1`,
+        [currentGuest.id]
+      );
+    } catch {
+      currentGuest = null;
+    }
+  }
+
   const groupsRes = await dbPool.query(
-    `SELECT id, group_index, group_suffix, display_label
-     FROM table_billing_groups
-     WHERE table_id = $1 AND company_id = $2 AND is_active = TRUE
-     ORDER BY group_index ASC`,
+    `SELECT g.id, g.group_index, g.group_suffix, g.display_label,
+            ts.id AS active_session_id,
+            ts.status AS active_session_status,
+            req.id AS reserved_request_id,
+            req.qr_guest_session_id AS reserved_guest_session_id
+     FROM table_billing_groups g
+     LEFT JOIN table_sessions ts
+       ON ts.billing_group_id = g.id AND ts.company_id = g.company_id AND ts.closed_at IS NULL
+     LEFT JOIN qr_order_requests req
+       ON req.requested_billing_group_id = g.id
+      AND req.company_id = g.company_id
+      AND req.is_initial_reservation = TRUE
+      AND req.status IN ('PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER')
+      AND req.expires_at > CURRENT_TIMESTAMP
+     WHERE g.table_id = $1 AND g.company_id = $2 AND g.is_active = TRUE
+     ORDER BY g.group_index ASC`,
     [row.id, row.company_id]
   );
+
+  const billingGroups = groupsRes.rows.map((g) => {
+    let occupancyStatus = 'AVAILABLE';
+    if (g.active_session_id) {
+      occupancyStatus = g.active_session_status === 'BILL_REQUESTED' ? 'BILL_REQUESTED' : 'OCCUPIED';
+    } else if (g.reserved_request_id) {
+      occupancyStatus = 'RESERVED';
+    }
+    const isOwnSession = Boolean(
+      currentGuest && (
+        (currentGuest.authorized_table_session_id && g.active_session_id === currentGuest.authorized_table_session_id) ||
+        (g.reserved_guest_session_id && g.reserved_guest_session_id === currentGuest.id)
+      )
+    );
+    return {
+      id: g.id,
+      groupIndex: Number(g.group_index),
+      groupSuffix: g.group_suffix,
+      displayLabel: g.display_label,
+      occupancyStatus,
+      isAvailable: occupancyStatus === 'AVAILABLE',
+      isOwnSession
+    };
+  });
+
+  let restoredSession = null;
+  if (currentGuest) {
+    const authGroup = currentGuest.authorized_billing_group_id
+      ? billingGroups.find((g) => g.id === currentGuest.authorized_billing_group_id)
+      : null;
+    const reqGroup = currentGuest.requested_billing_group_id
+      ? billingGroups.find((g) => g.id === currentGuest.requested_billing_group_id)
+      : null;
+    const hasPendingRes = await dbPool.query(
+      `SELECT id FROM qr_order_requests
+       WHERE qr_guest_session_id = $1 AND company_id = $2
+         AND status IN ('PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER')
+       LIMIT 1`,
+      [currentGuest.id, row.company_id]
+    );
+    if (currentGuest.authorized_table_session_id || hasPendingRes.rows.length > 0) {
+      restoredSession = {
+        guestSessionId: currentGuest.id,
+        guestToken,
+        tableNumber: row.table_number,
+        tableName: row.name,
+        billingGroupCount: Number(row.billing_group_count || 1),
+        requestedBillingGroupId: currentGuest.requested_billing_group_id,
+        requestedGroupLabel: reqGroup?.displayLabel || null,
+        authorizedTableSessionId: currentGuest.authorized_table_session_id || null,
+        authorizedBillingGroupId: currentGuest.authorized_billing_group_id || null,
+        authorizedGroupLabel: authGroup?.displayLabel || null,
+        sessionStatus: authGroup?.occupancyStatus || 'RESERVED'
+      };
+    }
+  }
 
   return {
     brandName: row.brand_name || row.trade_name || row.legal_name || "Seri's Hub & 8it Cafe",
@@ -452,12 +539,8 @@ async function resolveTableByQrToken(tableToken, dbPool = pool) {
     tableNumber: row.table_number,
     tableName: row.name,
     billingGroupCount: Number(row.billing_group_count || 1),
-    billingGroups: groupsRes.rows.map((g) => ({
-      id: g.id,
-      groupIndex: Number(g.group_index),
-      groupSuffix: g.group_suffix,
-      displayLabel: g.display_label
-    })),
+    billingGroups,
+    restoredSession,
     digitalOrderingEnabled: row.digital_ordering_enabled !== null ? Boolean(row.digital_ordering_enabled) : true,
     browseOnlyMode: Boolean(row.browse_only_mode),
     orderingInstructions: row.ordering_instructions || 'Select your items and submit. A waiter will confirm your table before sending to the kitchen.'
@@ -511,12 +594,15 @@ async function confirmCustomerTable(tableToken, { requestedBillingGroupId = null
     if (gsRes.rows.length > 0) {
       const gs = gsRes.rows[0];
       if (!gs.authorized_table_session_id || !gs.closed_at) {
+        // Never allow an already-authorized guest to switch to a different occupied group
+        const effectiveReqGroupId = gs.authorized_billing_group_id || validGroupId || gs.requested_billing_group_id;
         await dbPool.query(
           `UPDATE qr_guest_sessions
            SET requested_billing_group_id = COALESCE($1, requested_billing_group_id),
-               last_seen_at = CURRENT_TIMESTAMP
+               last_seen_at = CURRENT_TIMESTAMP,
+               expires_at = GREATEST(expires_at, CURRENT_TIMESTAMP + INTERVAL '12 hours')
            WHERE id = $2`,
-          [validGroupId, gs.id]
+          [gs.authorized_table_session_id ? gs.authorized_billing_group_id : validGroupId, gs.id]
         );
         return {
           guestSessionId: gs.id,
@@ -524,12 +610,29 @@ async function confirmCustomerTable(tableToken, { requestedBillingGroupId = null
           tableNumber: row.table_number,
           tableName: row.name,
           billingGroupCount: Number(row.billing_group_count || 1),
-          requestedBillingGroupId: validGroupId || gs.requested_billing_group_id,
+          requestedBillingGroupId: effectiveReqGroupId,
           requestedGroupLabel: validGroupLabel,
           authorizedTableSessionId: gs.authorized_table_session_id || null,
           authorizedBillingGroupId: gs.authorized_billing_group_id || null
         };
       }
+    }
+  }
+
+  // For a brand-new guest selecting a specific group, verify that group is currently AVAILABLE
+  if (validGroupId) {
+    const occRes = await dbPool.query(
+      `SELECT
+         (SELECT id FROM table_sessions WHERE billing_group_id = $1 AND company_id = $2 AND closed_at IS NULL LIMIT 1) AS active_sess,
+         (SELECT id FROM qr_order_requests WHERE requested_billing_group_id = $1 AND company_id = $2 AND is_initial_reservation = TRUE AND status IN ('PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER') AND expires_at > CURRENT_TIMESTAMP LIMIT 1) AS reserved_req`,
+      [validGroupId, row.company_id]
+    );
+    if (occRes.rows[0]?.active_sess || occRes.rows[0]?.reserved_req) {
+      throw new DigitalMenuError(
+        `${validGroupLabel || 'This seating group'} is currently occupied or reserved. Please choose another available group or ask your waiter.`,
+        'GROUP_UNAVAILABLE',
+        409
+      );
     }
   }
 
@@ -758,6 +861,8 @@ async function formatQrRequestById(requestId, companyId, dbClient) {
     rejectionReason: r.rejection_reason || null,
     revisionCount: Number(r.revision_count || 0),
     source: 'QR_MENU',
+    requestType: r.request_type || 'ORDER',
+    isInitialReservation: Boolean(r.is_initial_reservation),
     expiresAt: r.expires_at,
     reviewedAt: r.reviewed_at,
     createdAt: r.created_at,
@@ -781,6 +886,11 @@ async function submitCustomerOrderRequest(tableToken, guestToken, { requestedBil
   }
 
   const gs = await validateGuestSession(row, guestToken, dbPool);
+  await expireStaleRequests(row.company_id, dbPool);
+
+  if (gs.authorized_billing_group_id && requestedBillingGroupId && requestedBillingGroupId !== gs.authorized_billing_group_id) {
+    throw new DigitalMenuError('You cannot submit orders to another billing group.', 'GROUP_FORBIDDEN', 403);
+  }
 
   let effectiveGroupId = gs.authorized_billing_group_id || requestedBillingGroupId || gs.requested_billing_group_id || null;
   if (effectiveGroupId) {
@@ -789,7 +899,7 @@ async function submitCustomerOrderRequest(tableToken, guestToken, { requestedBil
       [effectiveGroupId, row.id, row.company_id]
     );
     if (gCheck.rows.length === 0) {
-      effectiveGroupId = null;
+      throw new DigitalMenuError('Selected subtable/group is invalid for this table.', 'INVALID_BILLING_GROUP', 400);
     }
   }
 
@@ -809,6 +919,81 @@ async function submitCustomerOrderRequest(tableToken, guestToken, { requestedBil
   try {
     await client.query('BEGIN');
 
+    // Re-lock guest session & check atomic billing-group reservation/occupancy
+    const gsLockRes = await client.query(
+      `SELECT gs.id, gs.authorized_table_session_id, gs.authorized_billing_group_id, ts.closed_at
+       FROM qr_guest_sessions gs
+       LEFT JOIN table_sessions ts ON ts.id = gs.authorized_table_session_id
+       WHERE gs.id = $1 AND gs.company_id = $2 AND gs.is_active = TRUE
+       FOR UPDATE OF gs`,
+      [gs.id, row.company_id]
+    );
+    if (gsLockRes.rows.length === 0 || (gsLockRes.rows[0].authorized_table_session_id && gsLockRes.rows[0].closed_at)) {
+      throw new DigitalMenuError('Your table session has expired or closed. Please scan the QR code again.', 'SESSION_CLOSED', 401);
+    }
+
+    let isInitialReservation = false;
+    if (!gs.authorized_table_session_id && effectiveGroupId) {
+      // Lock the billing group row to serialize concurrent claims on the same group
+      const grpLock = await client.query(
+        `SELECT id, display_label FROM table_billing_groups
+         WHERE id = $1 AND table_id = $2 AND company_id = $3 AND is_active = TRUE
+         FOR UPDATE`,
+        [effectiveGroupId, row.id, row.company_id]
+      );
+      if (grpLock.rows.length === 0) {
+        throw new DigitalMenuError('Selected subtable/group is invalid.', 'INVALID_BILLING_GROUP', 400);
+      }
+
+      const activeSessRes = await client.query(
+        `SELECT id FROM table_sessions WHERE billing_group_id = $1 AND company_id = $2 AND closed_at IS NULL LIMIT 1`,
+        [effectiveGroupId, row.company_id]
+      );
+      if (activeSessRes.rows.length > 0) {
+        throw new DigitalMenuError(
+          `${grpLock.rows[0].display_label} is currently occupied. Please choose another available group or ask your waiter.`,
+          'GROUP_OCCUPIED',
+          409
+        );
+      }
+
+      // Check if this guest already holds the initial reservation for this group
+      const ownReservedRes = await client.query(
+        `SELECT id, requested_billing_group_id FROM qr_order_requests
+         WHERE qr_guest_session_id = $1 AND company_id = $2
+           AND is_initial_reservation = TRUE
+           AND status IN ('PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER')
+           AND expires_at > CURRENT_TIMESTAMP
+         LIMIT 1`,
+        [gs.id, row.company_id]
+      );
+
+      if (ownReservedRes.rows.length > 0) {
+        if (ownReservedRes.rows[0].requested_billing_group_id !== effectiveGroupId) {
+          throw new DigitalMenuError('You already have a pending order for another seating group.', 'GROUP_CONFLICT', 409);
+        }
+        isInitialReservation = false;
+      } else {
+        const otherReservedRes = await client.query(
+          `SELECT id FROM qr_order_requests
+           WHERE requested_billing_group_id = $1 AND company_id = $2
+             AND is_initial_reservation = TRUE
+             AND status IN ('PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER')
+             AND expires_at > CURRENT_TIMESTAMP
+           LIMIT 1`,
+          [effectiveGroupId, row.company_id]
+        );
+        if (otherReservedRes.rows.length > 0) {
+          throw new DigitalMenuError(
+            `${grpLock.rows[0].display_label} is currently reserved and awaiting waiter approval. Please choose another available group.`,
+            'GROUP_RESERVED',
+            409
+          );
+        }
+        isInitialReservation = true;
+      }
+    }
+
     const { resolvedItems, subtotalAmount, estimatedTaxAmount, totalAmount } =
       await computeAuthoritativeOrderItems(client, row.company_id, items);
 
@@ -820,8 +1005,8 @@ async function submitCustomerOrderRequest(tableToken, guestToken, { requestedBil
       `INSERT INTO qr_order_requests (
          id, company_id, table_id, qr_guest_session_id, requested_billing_group_id,
          idempotency_key, status, special_instructions, subtotal_amount, estimated_tax_amount, total_amount,
-         expires_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, 'PENDING_APPROVAL', $7, $8, $9, $10, CURRENT_TIMESTAMP + ($11 || ' minutes')::INTERVAL)`,
+         is_initial_reservation, request_type, expires_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, 'PENDING_APPROVAL', $7, $8, $9, $10, $11, 'ORDER', CURRENT_TIMESTAMP + ($12 || ' minutes')::INTERVAL)`,
       [
         requestId,
         row.company_id,
@@ -833,8 +1018,17 @@ async function submitCustomerOrderRequest(tableToken, guestToken, { requestedBil
         subtotalAmount,
         estimatedTaxAmount,
         totalAmount,
+        isInitialReservation,
         String(expiryMinutes)
       ]
+    );
+
+    await client.query(
+      `UPDATE qr_guest_sessions
+       SET last_seen_at = CURRENT_TIMESTAMP,
+           expires_at = GREATEST(expires_at, CURRENT_TIMESTAMP + INTERVAL '12 hours')
+       WHERE id = $1`,
+      [gs.id]
     );
 
     for (const it of resolvedItems) {
@@ -859,19 +1053,103 @@ async function submitCustomerOrderRequest(tableToken, guestToken, { requestedBil
       }
     });
 
+    await publishEventTx(client, {
+      companyId: row.company_id,
+      eventType: 'table.updated',
+      aggregateId: row.id,
+      payload: { tableId: row.id, billingGroupId: effectiveGroupId, action: 'qr_reserved' }
+    });
+
     await client.query('COMMIT');
     return formatQrRequestById(requestId, row.company_id, dbPool);
   } catch (err) {
     await client.query('ROLLBACK');
-    if (err.code === '23505' && cleanIdemp) {
-      const dupRes = await dbPool.query(
-        `SELECT id FROM qr_order_requests WHERE company_id = $1 AND qr_guest_session_id = $2 AND idempotency_key = $3`,
-        [row.company_id, gs.id, cleanIdemp]
-      );
-      if (dupRes.rows.length > 0) {
-        return formatQrRequestById(dupRes.rows[0].id, row.company_id, dbPool);
+    if (err.code === '23505') {
+      if (err.constraint === 'uq_qr_initial_reservation_per_group' || String(err.message || '').includes('uq_qr_initial_reservation_per_group')) {
+        throw new DigitalMenuError(
+          'This seating group was just reserved by another customer. Please choose another available group.',
+          'GROUP_RESERVED',
+          409
+        );
+      }
+      if (cleanIdemp) {
+        const dupRes = await dbPool.query(
+          `SELECT id FROM qr_order_requests WHERE company_id = $1 AND qr_guest_session_id = $2 AND idempotency_key = $3`,
+          [row.company_id, gs.id, cleanIdemp]
+        );
+        if (dupRes.rows.length > 0) {
+          return formatQrRequestById(dupRes.rows[0].id, row.company_id, dbPool);
+        }
       }
     }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function requestJoinOccupiedGroup(tableToken, guestToken, { billingGroupId, note = '' } = {}, dbPool = pool) {
+  const row = await resolveTableRowByToken(tableToken, dbPool);
+  const gs = await validateGuestSession(row, guestToken, dbPool);
+  if (!billingGroupId) {
+    throw new DigitalMenuError('Please select the seating group you wish to join.', 'VALIDATION_FAILED', 400);
+  }
+
+  const grpRes = await dbPool.query(
+    `SELECT g.id, g.display_label, ts.id AS active_session_id
+     FROM table_billing_groups g
+     JOIN table_sessions ts ON ts.billing_group_id = g.id AND ts.company_id = g.company_id AND ts.closed_at IS NULL
+     WHERE g.id = $1 AND g.table_id = $2 AND g.company_id = $3 AND g.is_active = TRUE`,
+    [billingGroupId, row.id, row.company_id]
+  );
+  if (grpRes.rows.length === 0) {
+    throw new DigitalMenuError('No active dining session found for the selected group.', 'SESSION_NOT_FOUND', 404);
+  }
+
+  const existingJoin = await dbPool.query(
+    `SELECT id FROM qr_order_requests
+     WHERE qr_guest_session_id = $1 AND company_id = $2
+       AND request_type = 'JOIN_SESSION'
+       AND requested_billing_group_id = $3
+       AND status = 'PENDING_APPROVAL'`,
+    [gs.id, row.company_id, billingGroupId]
+  );
+  if (existingJoin.rows.length > 0) {
+    return formatQrRequestById(existingJoin.rows[0].id, row.company_id, dbPool);
+  }
+
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
+    const requestId = crypto.randomUUID();
+    const expiryMinutes = Number(row.pending_request_expiry_minutes || 30);
+    await client.query(
+      `INSERT INTO qr_order_requests (
+         id, company_id, table_id, qr_guest_session_id, requested_billing_group_id, approved_table_session_id,
+         status, special_instructions, subtotal_amount, estimated_tax_amount, total_amount,
+         is_initial_reservation, request_type, expires_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, 'PENDING_APPROVAL', $7, 0, 0, 0, FALSE, 'JOIN_SESSION', CURRENT_TIMESTAMP + ($8 || ' minutes')::INTERVAL)`,
+      [
+        requestId,
+        row.company_id,
+        row.id,
+        gs.id,
+        billingGroupId,
+        grpRes.rows[0].active_session_id,
+        note ? String(note).trim().slice(0, 200) : 'Customer requested to link phone to active group',
+        String(expiryMinutes)
+      ]
+    );
+    await publishEventTx(client, {
+      companyId: row.company_id,
+      eventType: 'digital_order.created',
+      aggregateId: requestId,
+      payload: { requestId, tableId: row.id, tableNumber: row.table_number, requestedBillingGroupId: billingGroupId, requestType: 'JOIN_SESSION' }
+    });
+    await client.query('COMMIT');
+    return formatQrRequestById(requestId, row.company_id, dbPool);
+  } catch (err) {
+    await client.query('ROLLBACK');
     throw err;
   } finally {
     client.release();
@@ -889,16 +1167,24 @@ async function expireStaleRequests(companyId, dbPool = pool) {
   );
 }
 
-async function listCustomerOrders(tableToken, guestToken, dbPool = pool) {
+async function getCustomerSessionDetails(tableToken, guestToken, dbPool = pool) {
   const row = await resolveTableRowByToken(tableToken, dbPool);
   const gs = await validateGuestSession(row, guestToken, dbPool);
   await expireStaleRequests(row.company_id, dbPool);
+
+  await dbPool.query(
+    `UPDATE qr_guest_sessions
+     SET last_seen_at = CURRENT_TIMESTAMP,
+         expires_at = GREATEST(expires_at, CURRENT_TIMESTAMP + INTERVAL '12 hours')
+     WHERE id = $1`,
+    [gs.id]
+  );
 
   const reqsRes = await dbPool.query(
     `SELECT id FROM qr_order_requests
      WHERE company_id = $1 AND qr_guest_session_id = $2
      ORDER BY created_at DESC
-     LIMIT 20`,
+     LIMIT 30`,
     [row.company_id, gs.id]
   );
 
@@ -907,7 +1193,56 @@ async function listCustomerOrders(tableToken, guestToken, dbPool = pool) {
     const formatted = await formatQrRequestById(r.id, row.company_id, dbPool);
     if (formatted) orders.push(formatted);
   }
-  return orders;
+
+  let currentBill = null;
+  let authorizedGroupLabel = null;
+  let sessionStatus = null;
+
+  if (gs.authorized_table_session_id) {
+    const tableDetails = await getTableById(row.company_id, row.id, dbPool, {
+      billingGroupId: gs.authorized_billing_group_id,
+      sessionId: gs.authorized_table_session_id
+    });
+    const activeSess = tableDetails?.activeSession;
+    if (activeSess && activeSess.id === gs.authorized_table_session_id) {
+      authorizedGroupLabel = activeSess.groupLabel || tableDetails.name;
+      sessionStatus = activeSess.status;
+      currentBill = {
+        tableSessionId: activeSess.id,
+        billingGroupId: activeSess.billingGroupId || gs.authorized_billing_group_id,
+        groupLabel: authorizedGroupLabel,
+        status: activeSess.status,
+        subtotal: Number(activeSess.subtotal || 0).toFixed(2),
+        taxAmount: Number(activeSess.taxAmount || 0).toFixed(2),
+        discountAmount: Number(activeSess.discountAmount || 0).toFixed(2),
+        grandTotal: Number(activeSess.totalAmount || 0).toFixed(2),
+        items: (activeSess.items || []).map((it) => ({
+          id: it.id,
+          productId: it.productId,
+          productName: it.productName,
+          quantity: Number(it.quantity),
+          unitPrice: Number(it.unitPrice).toFixed(2),
+          lineTotal: Number(it.lineTotal).toFixed(2),
+          kotBatchNumber: it.kotBatchNumber || null
+        }))
+      };
+    }
+  }
+
+  return {
+    session: {
+      guestSessionId: gs.id,
+      tableNumber: row.table_number,
+      tableName: row.name,
+      authorizedTableSessionId: gs.authorized_table_session_id || null,
+      authorizedBillingGroupId: gs.authorized_billing_group_id || null,
+      authorizedGroupLabel,
+      requestedBillingGroupId: gs.requested_billing_group_id || null,
+      sessionStatus
+    },
+    currentBill,
+    orders
+  };
 }
 
 async function confirmRevisedCustomerOrder(tableToken, guestToken, requestId, dbPool = pool) {
@@ -1098,7 +1433,74 @@ async function approveQrOrderRequest(companyId, waiterId, waiterRole, requestId,
       );
     }
 
-    // 3. Load and re-validate items against live product availability & prices
+    // 3. Handle JOIN_SESSION (waiter-verified device linking to an already-occupied group)
+    if (reqRow.request_type === 'JOIN_SESSION') {
+      const openSessRes = await client.query(
+        `SELECT id FROM table_sessions
+         WHERE billing_group_id = $1 AND company_id = $2 AND closed_at IS NULL
+         FOR UPDATE`,
+        [resolvedGroup.id, companyId]
+      );
+      if (openSessRes.rows.length === 0) {
+        throw new DigitalMenuError(`${resolvedGroup.display_label} does not have an active dining session to join.`, 'SESSION_NOT_FOUND', 409);
+      }
+      const activeSessionId = openSessRes.rows[0].id;
+      if (reqRow.approved_table_session_id && reqRow.approved_table_session_id !== activeSessionId) {
+        await client.query(
+          `UPDATE qr_order_requests SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+          [requestId]
+        );
+        await client.query('COMMIT');
+        throw new DigitalMenuError(
+          'This phone-link request was for a previous session that has already closed.',
+          'STALE_JOIN_REQUEST',
+          409
+        );
+      }
+      await client.query(
+        `UPDATE qr_order_requests
+         SET status = 'APPROVED',
+             approved_billing_group_id = $1,
+             approved_table_session_id = $2,
+             waiter_id = $3,
+             waiter_notes = $4,
+             reviewed_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $5`,
+        [resolvedGroup.id, activeSessionId, waiterId, notes || 'Phone linked by waiter', requestId]
+      );
+      await client.query(
+        `UPDATE qr_guest_sessions
+         SET authorized_table_session_id = $1,
+             authorized_billing_group_id = $2,
+             last_seen_at = CURRENT_TIMESTAMP,
+             expires_at = GREATEST(expires_at, CURRENT_TIMESTAMP + INTERVAL '12 hours')
+         WHERE id = $3 AND company_id = $4`,
+        [activeSessionId, resolvedGroup.id, reqRow.qr_guest_session_id, companyId]
+      );
+      await publishEventTx(client, {
+        companyId,
+        eventType: 'digital_order.updated',
+        aggregateId: requestId,
+        tableSessionId: activeSessionId,
+        payload: {
+          requestId,
+          guestSessionId: reqRow.qr_guest_session_id,
+          status: 'APPROVED',
+          requestType: 'JOIN_SESSION',
+          tableId: reqRow.table_id,
+          billingGroupId: resolvedGroup.id,
+          groupLabel: resolvedGroup.display_label
+        }
+      });
+      await client.query('COMMIT');
+      return {
+        request: await formatQrRequestById(requestId, companyId, dbPool),
+        kot: null
+      };
+    }
+
+    // 4. Load and re-validate items against live product availability & prices
     const reqItemsRes = await client.query(
       `SELECT product_id, quantity, notes
        FROM qr_order_request_items
@@ -1111,7 +1513,7 @@ async function approveQrOrderRequest(companyId, waiterId, waiterRole, requestId,
       reqItemsRes.rows.map((i) => ({ productId: i.product_id, quantity: i.quantity, notes: i.notes }))
     );
 
-    // 4. Find existing open session for this billing group or open a new session atomically
+    // 5. Find existing open session for this billing group or open a new session atomically
     let activeSessionId = null;
     const openSessRes = await client.query(
       `SELECT id FROM table_sessions
@@ -1121,13 +1523,25 @@ async function approveQrOrderRequest(companyId, waiterId, waiterRole, requestId,
     );
 
     if (openSessRes.rows.length > 0) {
+      if (!reqRow.guest_auth_session_id || reqRow.guest_auth_session_id !== openSessRes.rows[0].id) {
+        throw new DigitalMenuError(
+          `${resolvedGroup.display_label} is already occupied by another customer session. Please assign this order to an available billing group.`,
+          'GROUP_OCCUPIED',
+          409
+        );
+      }
       activeSessionId = openSessRes.rows[0].id;
     } else {
       const opened = await openTableSession(
         companyId,
         reqRow.table_id,
         waiterId,
-        { billingGroupId: resolvedGroup.id, guestCount: 2, notes: reqRow.special_instructions || null },
+        {
+          billingGroupId: resolvedGroup.id,
+          guestCount: 2,
+          notes: reqRow.special_instructions || null,
+          allowQrApproval: true
+        },
         client
       );
       activeSessionId = opened.sessionId;
@@ -1376,6 +1790,11 @@ async function rejectQrOrderRequest(companyId, waiterId, waiterRole, requestId, 
   }
 }
 
+async function listCustomerOrders(tableToken, guestToken, dbPool = pool) {
+  const details = await getCustomerSessionDetails(tableToken, guestToken, dbPool);
+  return details.orders;
+}
+
 module.exports = {
   DigitalMenuError,
   getDigitalMenuSettings,
@@ -1391,6 +1810,8 @@ module.exports = {
   confirmCustomerTable,
   getPublicMenuCatalog,
   submitCustomerOrderRequest,
+  requestJoinOccupiedGroup,
+  getCustomerSessionDetails,
   listCustomerOrders,
   confirmRevisedCustomerOrder,
   cancelCustomerOrderRequest,

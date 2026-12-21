@@ -210,13 +210,14 @@ export function WaiterIncomingOrdersModal({
               const tbl = tables.find((t) => t.id === ord.tableId);
               const isMulti = tbl && Number(tbl.billingGroupCount || 1) > 1;
               const isRevisionWait = ord.status === 'REVISION_PENDING_CUSTOMER';
+              const isJoinReq = ord.requestType === 'JOIN_SESSION';
 
               return (
                 <div
                   key={ord.id}
                   style={{
-                    border: `1px solid ${isRevisionWait ? '#BFDBFE' : '#FDE68A'}`,
-                    background: isRevisionWait ? '#EFF6FF' : '#FFFBEB',
+                    border: `1px solid ${isJoinReq ? '#DDD6FE' : isRevisionWait ? '#BFDBFE' : '#FDE68A'}`,
+                    background: isJoinReq ? '#F5F3FF' : isRevisionWait ? '#EFF6FF' : '#FFFBEB',
                     borderRadius: '12px',
                     padding: '14px'
                   }}
@@ -227,8 +228,8 @@ export function WaiterIncomingOrdersModal({
                         <strong style={{ fontSize: '1.05rem' }}>
                           Table {ord.tableNumber}{ord.requestedGroupLabel ? ` (${ord.requestedGroupLabel})` : ''}
                         </strong>
-                        <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: '#0A3D29', color: '#FFFFFF' }}>
-                          QR Digital Menu
+                        <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: isJoinReq ? '#6D28D9' : '#0A3D29', color: '#FFFFFF' }}>
+                          {isJoinReq ? 'Phone Link Request' : (ord.isInitialReservation ? 'New QR Session' : 'Additional QR Order')}
                         </span>
                         <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: isRevisionWait ? '#DBEAFE' : '#FEF3C7', color: isRevisionWait ? '#1E40AF' : '#92400E' }}>
                           {isRevisionWait ? 'Awaiting Customer Confirmation' : 'Pending Approval'}
@@ -238,17 +239,23 @@ export function WaiterIncomingOrdersModal({
                         <Clock size={12} /> {new Date(ord.createdAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
                       </div>
                     </div>
-                    <strong style={{ fontSize: '1.1rem', color: '#0F172A' }}>₹{ord.totalAmount}</strong>
+                    {!isJoinReq && <strong style={{ fontSize: '1.1rem', color: '#0F172A' }}>₹{ord.totalAmount}</strong>}
                   </div>
 
                   <div style={{ background: '#FFFFFF', borderRadius: '8px', padding: '10px', marginBottom: '10px', fontSize: '0.88rem' }}>
-                    {ord.items.map((it) => (
-                      <div key={it.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0' }}>
-                        <span><strong>{it.quantity} ×</strong> {it.productName}</span>
-                        <span>₹{it.lineTotal}</span>
+                    {isJoinReq ? (
+                      <div style={{ color: '#4C1D95', fontWeight: 600 }}>
+                        Customer requested to link this phone to {ord.requestedGroupLabel || `Table ${ord.tableNumber}`}. Verify they are seated with the party before linking.
                       </div>
-                    ))}
-                    {ord.specialInstructions && (
+                    ) : (
+                      ord.items.map((it) => (
+                        <div key={it.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0' }}>
+                          <span><strong>{it.quantity} ×</strong> {it.productName}</span>
+                          <span>₹{it.lineTotal}</span>
+                        </div>
+                      ))
+                    )}
+                    {ord.specialInstructions && !isJoinReq && (
                       <div style={{ marginTop: '6px', paddingTop: '6px', borderTop: '1px dashed #E2E8F0', fontSize: '0.82rem', color: '#B45309' }}>
                         Instructions: {ord.specialInstructions}
                       </div>
@@ -275,12 +282,14 @@ export function WaiterIncomingOrdersModal({
                   <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                     {!isRevisionWait && (
                       <Button variant="primary" size="sm" loading={busyId === ord.id} onClick={() => handleApprove(ord)}>
-                        <Check className="ui-icon" aria-hidden="true" /> Approve &amp; Send KOT
+                        <Check className="ui-icon" aria-hidden="true" /> {isJoinReq ? 'Verify & Link Phone' : 'Approve & Send KOT'}
                       </Button>
                     )}
-                    <Button variant="outline" size="sm" disabled={busyId === ord.id} onClick={() => openEdit(ord)}>
-                      <Edit3 className="ui-icon" aria-hidden="true" /> Edit Order
-                    </Button>
+                    {!isJoinReq && (
+                      <Button variant="outline" size="sm" disabled={busyId === ord.id} onClick={() => openEdit(ord)}>
+                        <Edit3 className="ui-icon" aria-hidden="true" /> Edit Order
+                      </Button>
+                    )}
                     <Button variant="danger" size="sm" disabled={busyId === ord.id} onClick={() => { setRejectingOrderId(ord.id); setRejectReason(''); }}>
                       <XCircle className="ui-icon" aria-hidden="true" /> Reject
                     </Button>

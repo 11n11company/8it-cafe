@@ -1107,7 +1107,11 @@ export const api = {
 
   // Public Customer QR Digital Menu (Unauthenticated + X-Guest-Token)
   publicMenu: {
-    resolveTable: (tableToken) => request(`/public/menu/${encodeURIComponent(tableToken)}`, { noRetry: true }),
+    resolveTable: (tableToken, guestToken = null) =>
+      request(`/public/menu/${encodeURIComponent(tableToken)}`, {
+        noRetry: true,
+        headers: guestToken ? { 'X-Guest-Token': guestToken } : {}
+      }),
     confirmTable: (tableToken, data = {}, guestToken = null) =>
       request(`/public/menu/${encodeURIComponent(tableToken)}/confirm-table`, {
         method: 'POST',
@@ -1115,6 +1119,17 @@ export const api = {
         headers: guestToken ? { 'X-Guest-Token': guestToken } : {}
       }),
     getCatalog: (tableToken) => request(`/public/menu/${encodeURIComponent(tableToken)}/catalog`),
+    getSession: (tableToken, guestToken) =>
+      request(`/public/menu/${encodeURIComponent(tableToken)}/session`, {
+        noRetry: true,
+        headers: guestToken ? { 'X-Guest-Token': guestToken } : {}
+      }),
+    requestJoin: (tableToken, guestToken, data = {}) =>
+      request(`/public/menu/${encodeURIComponent(tableToken)}/join-request`, {
+        method: 'POST',
+        body: data,
+        headers: guestToken ? { 'X-Guest-Token': guestToken } : {}
+      }),
     submitOrder: (tableToken, guestToken, data, idempotencyKey) =>
       request(`/public/menu/${encodeURIComponent(tableToken)}/orders`, {
         method: 'POST',

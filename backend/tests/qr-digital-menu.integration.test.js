@@ -662,5 +662,231 @@ describe('QR Digital Menu & Waiter-Approved Ordering Integration Tests', () => {
       body: { items: [{ productId: prodLatteId, quantity: 1 }] }
     });
     assert.strictEqual(blockedOrder.status, 403);
+
+    // Re-enable ordering for subsequent persistent session tests
+    await apiRequest('/api/v1/digital-menu/settings', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: { browseOnlyMode: false, digitalOrderingEnabled: true }
+    });
+  });
+
+  it('25-31. Persistent dining sessions, atomic group reservation, exclusive occupancy, waiter manual item, and post-settlement isolation', async () => {
+    // Clean up any open sessions on multiTableId from earlier tests
+    await pool.query(
+      `UPDATE table_sessions SET closed_at = CURRENT_TIMESTAMP, status = 'CANCELLED'
+       WHERE table_id = $1 AND company_id = $2 AND closed_at IS NULL`,
+      [multiTableId, companyAId]
+    );
+    await pool.query(
+      `UPDATE qr_guest_sessions SET is_active = FALSE WHERE table_id = $1 AND company_id = $2`,
+      [multiTableId, companyAId]
+    );
+    await pool.query(
+      `UPDATE qr_order_requests SET status = 'EXPIRED'
+       WHERE table_id = $1 AND company_id = $2 AND status IN ('PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER')`,
+      [multiTableId, companyAId]
+    );
+
+    const qrList = await apiRequest('/api/v1/digital-menu/qr-codes', {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    const t4Token = qrList.body.data.find((t) => t.id === multiTableId).qrToken;
+
+    // Concurrent reservation on 4A: 2 customers try to submit initial order for 4A simultaneously
+    const cA = await apiRequest(`/api/v1/public/menu/${t4Token}/confirm-table`, {
+      method: 'POST',
+      body: { requestedBillingGroupId: multiGroupAId }
+    });
+    assert.strictEqual(cA.status, 200);
+    const tokA = cA.body.data.guestToken;
+
+    const cB = await apiRequest(`/api/v1/public/menu/${t4Token}/confirm-table`, {
+      method: 'POST',
+      body: { requestedBillingGroupId: multiGroupAId }
+    });
+    assert.strictEqual(cB.status, 200);
+    const tokB = cB.body.data.guestToken;
+
+    const [subA, subB] = await Promise.all([
+      apiRequest(`/api/v1/public/menu/${t4Token}/orders`, {
+        method: 'POST',
+        headers: { 'X-Guest-Token': tokA },
+        body: { requestedBillingGroupId: multiGroupAId, items: [{ productId: prodLatteId, quantity: 1 }] }
+      }),
+      apiRequest(`/api/v1/public/menu/${t4Token}/orders`, {
+        method: 'POST',
+        headers: { 'X-Guest-Token': tokB },
+        body: { requestedBillingGroupId: multiGroupAId, items: [{ productId: prodLatteId, quantity: 1 }] }
+      })
+    ]);
+    const subStatuses = [subA.status, subB.status].sort((x, y) => x - y);
+    assert.deepStrictEqual(subStatuses, [201, 409]);
+
+    const winnerToken = subA.status === 201 ? tokA : tokB;
+    const winnerReqId = subA.status === 201 ? subA.body.data.id : subB.body.data.id;
+
+    // Waiter cannot open a walk-in session on RESERVED 4A
+    const walkinReserved = await apiRequest(`/api/v1/tables/${multiTableId}/open`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { billingGroupId: multiGroupAId, guestCount: 2 }
+    });
+    assert.strictEqual(walkinReserved.status, 409);
+
+    // Waiter approves winner for 4A
+    const appA = await apiRequest(`/api/v1/digital-menu/orders/${winnerReqId}/approve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: {}
+    });
+    assert.strictEqual(appA.status, 200);
+    const sessAId = appA.body.data.request.approvedTableSessionId;
+
+    // Browser closure & rescanning: resolveTable with winnerToken returns restoredSession
+    const rescanA = await apiRequest(`/api/v1/public/menu/${t4Token}`, {
+      headers: { 'X-Guest-Token': winnerToken }
+    });
+    assert.strictEqual(rescanA.status, 200);
+    assert.ok(rescanA.body.data.restoredSession);
+    assert.strictEqual(rescanA.body.data.restoredSession.authorizedBillingGroupId, multiGroupAId);
+
+    // Unrelated customer scanning Table 4 sees 4A OCCUPIED (isAvailable: false) and 4B AVAILABLE
+    const rescanOther = await apiRequest(`/api/v1/public/menu/${t4Token}`);
+    const grpA = rescanOther.body.data.billingGroups.find((g) => g.id === multiGroupAId);
+    const grpB = rescanOther.body.data.billingGroups.find((g) => g.id === multiGroupBId);
+    assert.strictEqual(grpA.isAvailable, false);
+    assert.strictEqual(grpA.occupancyStatus, 'OCCUPIED');
+    assert.strictEqual(grpB.isAvailable, true);
+
+    // Unrelated customer cannot confirm or order into 4A
+    const blockedConfirm4A = await apiRequest(`/api/v1/public/menu/${t4Token}/confirm-table`, {
+      method: 'POST',
+      body: { requestedBillingGroupId: multiGroupAId }
+    });
+    assert.strictEqual(blockedConfirm4A.status, 409);
+
+    // Waiter adds a manual item to Customer A's active session; Customer A's /session reflects it
+    const manualAdd = await apiRequest(`/api/v1/tables/sessions/${sessAId}/items`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { items: [{ productId: prodLatteId, quantity: 1 }] }
+    });
+    assert.strictEqual(manualAdd.status, 200);
+
+    const sessDetails = await apiRequest(`/api/v1/public/menu/${t4Token}/session`, {
+      headers: { 'X-Guest-Token': winnerToken }
+    });
+    assert.strictEqual(sessDetails.status, 200);
+    assert.strictEqual(Number(sessDetails.body.data.currentBill.grandTotal), 380);
+    assert.strictEqual(sessDetails.body.data.currentBill.items[0].quantity, 2);
+
+    // Waiter cannot create a second independent session on occupied 4A
+    const secondSess = await apiRequest(`/api/v1/tables/${multiTableId}/open`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { billingGroupId: multiGroupAId, guestCount: 2 }
+    });
+    assert.strictEqual(secondSess.status, 409);
+
+    // Customer B takes 4B while 4A is occupied
+    const cB2 = await apiRequest(`/api/v1/public/menu/${t4Token}/confirm-table`, {
+      method: 'POST',
+      body: { requestedBillingGroupId: multiGroupBId }
+    });
+    assert.strictEqual(cB2.status, 200);
+    const tokB2 = cB2.body.data.guestToken;
+    const ordB2 = await apiRequest(`/api/v1/public/menu/${t4Token}/orders`, {
+      method: 'POST',
+      headers: { 'X-Guest-Token': tokB2 },
+      body: { requestedBillingGroupId: multiGroupBId, items: [{ productId: prodLatteId, quantity: 1 }] }
+    });
+    assert.strictEqual(ordB2.status, 201);
+    const appB2 = await apiRequest(`/api/v1/digital-menu/orders/${ordB2.body.data.id}/approve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: {}
+    });
+    assert.strictEqual(appB2.status, 200);
+
+    // Waiter-verified phone link request to 4A
+    const phoneC = await apiRequest(`/api/v1/public/menu/${t4Token}/confirm-table`, { method: 'POST', body: {} });
+    const tokC = phoneC.body.data.guestToken;
+    const joinReq = await apiRequest(`/api/v1/public/menu/${t4Token}/join-request`, {
+      method: 'POST',
+      headers: { 'X-Guest-Token': tokC },
+      body: { billingGroupId: multiGroupAId }
+    });
+    assert.strictEqual(joinReq.status, 201);
+    const joinApp = await apiRequest(`/api/v1/digital-menu/orders/${joinReq.body.data.id}/approve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: {}
+    });
+    assert.strictEqual(joinApp.status, 200);
+
+    const phoneCSess = await apiRequest(`/api/v1/public/menu/${t4Token}/session`, {
+      headers: { 'X-Guest-Token': tokC }
+    });
+    assert.strictEqual(phoneCSess.status, 200);
+    assert.strictEqual(Number(phoneCSess.body.data.currentBill.grandTotal), 380);
+
+    // Stale JOIN_SESSION request created before settlement must be rejected after settlement + reopening
+    const stalePhone = await apiRequest(`/api/v1/public/menu/${t4Token}/confirm-table`, { method: 'POST', body: {} });
+    const staleJoinReq = await apiRequest(`/api/v1/public/menu/${t4Token}/join-request`, {
+      method: 'POST',
+      headers: { 'X-Guest-Token': stalePhone.body.data.guestToken },
+      body: { billingGroupId: multiGroupAId }
+    });
+    assert.strictEqual(staleJoinReq.status, 201);
+
+    // Cashier settles 4A -> 4A becomes AVAILABLE, 4B stays OCCUPIED, winnerToken & tokC invalidated
+    const chk4A = await apiRequest(`/api/v1/tables/sessions/${sessAId}/checkout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: {
+        expectedBillingGroupId: multiGroupAId,
+        tenders: [{ method: 'CASH', amount: 380, tenderedAmount: 380 }],
+        idempotencyKey: `chk-4a-persist-${Date.now()}`
+      }
+    });
+    assert.strictEqual(chk4A.status, 200);
+
+    const afterChkResolve = await apiRequest(`/api/v1/public/menu/${t4Token}`);
+    assert.strictEqual(afterChkResolve.body.data.billingGroups.find((g) => g.id === multiGroupAId).isAvailable, true);
+    assert.strictEqual(afterChkResolve.body.data.billingGroups.find((g) => g.id === multiGroupBId).isAvailable, false);
+
+    // Old customer tokens are invalidated and cannot access new session
+    const oldSessTry = await apiRequest(`/api/v1/public/menu/${t4Token}/session`, {
+      headers: { 'X-Guest-Token': winnerToken }
+    });
+    assert.strictEqual(oldSessTry.status, 401);
+
+    // New customer occupies released 4A -> fresh session with zero old items
+    const newCust4A = await apiRequest(`/api/v1/public/menu/${t4Token}/confirm-table`, {
+      method: 'POST',
+      body: { requestedBillingGroupId: multiGroupAId }
+    });
+    assert.strictEqual(newCust4A.status, 200);
+    const newCustSess = await apiRequest(`/api/v1/public/menu/${t4Token}/session`, {
+      headers: { 'X-Guest-Token': newCust4A.body.data.guestToken }
+    });
+    assert.strictEqual(newCustSess.status, 200);
+    assert.strictEqual(newCustSess.body.data.currentBill, null);
+    assert.strictEqual(newCustSess.body.data.orders.length, 0);
+
+    // Reopen 4A for the new customer and verify the old stale JOIN_SESSION request is rejected (409)
+    const reopen4A = await apiRequest(`/api/v1/tables/${multiTableId}/open`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { billingGroupId: multiGroupAId, guestCount: 2 }
+    });
+    assert.strictEqual(reopen4A.status, 201);
+    const staleJoinApprove = await apiRequest(`/api/v1/digital-menu/orders/${staleJoinReq.body.data.id}/approve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: {}
+    });
+    assert.strictEqual(staleJoinApprove.status, 409);
   });
 });

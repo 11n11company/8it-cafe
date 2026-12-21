@@ -2059,12 +2059,16 @@ describe('Frontend POS & Administration Interface Tests', () => {
       const cashierCode = fs.readFileSync(path.join(__dirname, '../src/components/cashier/CashierTableView.jsx'), 'utf8');
       assert.ok(waiterCode.includes('<WaiterIncomingOrdersModal'), 'WaiterView mounts WaiterIncomingOrdersModal');
       assert.ok(waiterCode.includes("'digital_order.created'"), 'Subscribes to digital_order.created');
-      assert.ok(modalCode.includes('Approve &amp; Send KOT'), 'Waiter modal has Approve & Send KOT button');
+      assert.ok(modalCode.includes('Approve & Send KOT'), 'Waiter modal has Approve & Send KOT button');
       assert.ok(!cashierCode.includes('WaiterIncomingOrdersModal'), 'Cashier view does not manage QR order approvals');
     });
 
-    it('37.4 PublicDigitalMenu handles table confirmation, cart, tracking, and revision confirmation', () => {
+    it('37.4 PublicDigitalMenu handles persistent localStorage sessions, Your Orders, Order More Items, and revision confirmation', () => {
       const pubCode = fs.readFileSync(path.join(__dirname, '../src/components/menu/PublicDigitalMenu.jsx'), 'utf8');
+      assert.ok(pubCode.includes('localStorage.getItem(storageKey)'), 'Persists guest token in localStorage');
+      assert.ok(pubCode.includes('api.publicMenu.getSession'), 'Fetches authoritative session & bill');
+      assert.ok(pubCode.includes('Order More Items'), 'Provides Order More Items button');
+      assert.ok(pubCode.includes('Welcome back'), 'Displays Welcome back banner for restored sessions');
       assert.ok(pubCode.includes('api.publicMenu.confirmTable'), 'Calls confirmTable');
       assert.ok(pubCode.includes('api.publicMenu.submitOrder'), 'Calls submitOrder');
       assert.ok(pubCode.includes('api.publicMenu.confirmRevision'), 'Calls confirmRevision');
