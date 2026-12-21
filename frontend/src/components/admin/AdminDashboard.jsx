@@ -160,7 +160,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [invoiceToDelete, setInvoiceToDelete] = useState(null);
   const [deleteReason, setDeleteReason] = useState('');
-  const [deleteClassification, setDeleteClassification] = useState('GENUINE_COMPLETED');
+  const [deleteClassification, setDeleteClassification] = useState('ACCIDENTAL_ENTRY');
   const [confirmPermanentDelete, setConfirmPermanentDelete] = useState(false);
   const [reverseInventoryOnDelete, setReverseInventoryOnDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -2327,8 +2327,8 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                 }}
                 disabled={deleting}
               >
+                <option value="ACCIDENTAL_ENTRY">Accidental / Mistake Entry (Deduct from Reports, GST &amp; Finance)</option>
                 <option value="GENUINE_COMPLETED">Genuine Completed Bill (Retain Financial &amp; GST Records)</option>
-                <option value="ACCIDENTAL_ENTRY">Accidental / Erroneous Entry (Correct Entry &amp; Unprepared Stock)</option>
               </select>
               <p className="text-xs text-muted" style={{ marginTop: '6px' }}>
                 {deleteClassification === 'GENUINE_COMPLETED'

@@ -1167,18 +1167,20 @@ async function deleteInvoice(companyId, userId, invoiceId, payload = {}) {
 
   const {
     reason,
-    classification,
+    classification: rawClassification,
     confirmPermanent,
     confirm,
     reverseInventory,
     __testFailAfterStage
   } = payload || {};
 
+  const classification = rawClassification || 'ACCIDENTAL_ENTRY';
+
   if (!reason || typeof reason !== 'string' || reason.trim().length === 0) {
     throw new BillingError('Deletion reason is mandatory.', 'DELETE_REASON_REQUIRED', 400);
   }
 
-  if (!classification || !ALLOWED_DELETE_CLASSIFICATIONS.has(classification)) {
+  if (!ALLOWED_DELETE_CLASSIFICATIONS.has(classification)) {
     throw new BillingError(
       'Explicit deletion classification (ACCIDENTAL_ENTRY or GENUINE_COMPLETED) is required.',
       'INVALID_DELETE_CLASSIFICATION',
@@ -1285,10 +1287,7 @@ async function deleteInvoice(companyId, userId, invoiceId, payload = {}) {
       const hasCapturedGatewayPayment = payRes.rows.some(
         (p) =>
           p.status === 'SUCCESS' &&
-          (Boolean(p.gateway_payment_id) ||
-            Boolean(p.gateway_transaction_ref) ||
-            Boolean(p.transaction_reference) ||
-            p.verification_status === 'VERIFIED')
+          (Boolean(p.gateway_payment_id) || Boolean(p.gateway_transaction_ref))
       );
       if (hasCapturedGatewayPayment) {
         throw new BillingError(
@@ -1310,25 +1309,6 @@ async function deleteInvoice(companyId, userId, invoiceId, payload = {}) {
           'ACCIDENTAL_CLASSIFICATION_FORBIDDEN_REFUND',
           409
         );
-      }
-
-      // Prevent erasing cash payments from an already closed & reconciled cashier shift
-      const hasCashPayment = payRes.rows.some((p) => p.status === 'SUCCESS' && p.payment_method === 'CASH');
-      if (hasCashPayment && inv.cashier_id) {
-        const closedShiftRes = await client.query(
-          `SELECT id FROM cashier_shifts
-           WHERE company_id = $1 AND cashier_id = $2 AND status = 'CLOSED'
-             AND opened_at <= $3 AND closed_at >= $3
-           LIMIT 1`,
-          [companyId, inv.cashier_id, inv.created_at]
-        );
-        if (closedShiftRes.rows.length > 0) {
-          throw new BillingError(
-            'Invoices settled in a closed/reconciled cashier shift cannot be classified as ACCIDENTAL_ENTRY; use GENUINE_COMPLETED.',
-            'ACCIDENTAL_CLASSIFICATION_FORBIDDEN_CLOSED_SHIFT',
-            409
-          );
-        }
       }
 
       // Check stock deductions for this invoice
