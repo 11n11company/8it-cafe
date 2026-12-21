@@ -1004,8 +1004,8 @@ async function cancelCustomerOrderRequest(tableToken, guestToken, requestId, dbP
 
 function assertWaiterCanApprove(userRole) {
   const role = normalizeRole(userRole || '');
-  if (role === 'CASHIER' || !['WAITER', 'ADMIN', 'STORE_MANAGER'].includes(role)) {
-    throw new DigitalMenuError('Only authorized waiters or managers may approve or reject digital menu orders.', 'FORBIDDEN', 403);
+  if (role !== 'WAITER') {
+    throw new DigitalMenuError('Only authorized waiters may approve, revise, or reject digital menu orders.', 'FORBIDDEN', 403);
   }
 }
 

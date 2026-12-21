@@ -55,10 +55,12 @@ describe('QR Digital Menu & Waiter-Approved Ordering Integration Tests', () => {
 
   let adminUserId;
   let waiterUserId;
+  let waiter2UserId;
   let cashierUserId;
   let adminBUserId;
   let adminToken;
   let waiterToken;
+  let waiter2Token;
   let cashierToken;
   let companyBToken;
 
@@ -106,6 +108,7 @@ describe('QR Digital Menu & Waiter-Approved Ordering Integration Tests', () => {
     receiptPrinterId = crypto.randomUUID();
     adminUserId = crypto.randomUUID();
     waiterUserId = crypto.randomUUID();
+    waiter2UserId = crypto.randomUUID();
     cashierUserId = crypto.randomUUID();
     adminBUserId = crypto.randomUUID();
 
@@ -128,18 +131,21 @@ describe('QR Digital Menu & Waiter-Approved Ordering Integration Tests', () => {
          ($1, $5, $7, $9, 'Admin QR', '$2b$10$dummyhash0000000000000000000000000000000000000000000', TRUE, 1),
          ($2, $5, $8, $10, 'Waiter QR', '$2b$10$dummyhash0000000000000000000000000000000000000000000', TRUE, 1),
          ($3, $5, $12, $11, 'Cashier QR', '$2b$10$dummyhash0000000000000000000000000000000000000000000', TRUE, 1),
-         ($4, $6, $7, $13, 'Admin B QR', '$2b$10$dummyhash0000000000000000000000000000000000000000000', TRUE, 1)`,
+         ($4, $6, $7, $13, 'Admin B QR', '$2b$10$dummyhash0000000000000000000000000000000000000000000', TRUE, 1),
+         ($14, $5, $8, $15, 'Waiter 2 QR', '$2b$10$dummyhash0000000000000000000000000000000000000000000', TRUE, 1)`,
       [
         adminUserId, waiterUserId, cashierUserId, adminBUserId,
         companyAId, companyBId,
         roleAdmin.rows[0].id, roleWaiter.rows[0].id,
         `admin_qr_${uniqueSuffix}`, `waiter_qr_${uniqueSuffix}`, `cashier_qr_${uniqueSuffix}`,
-        roleCashier.rows[0].id, `admin_qrb_${uniqueSuffix}`
+        roleCashier.rows[0].id, `admin_qrb_${uniqueSuffix}`,
+        waiter2UserId, `waiter2_qr_${uniqueSuffix}`
       ]
     );
 
     adminToken = signAccessToken({ sub: adminUserId, username: `admin_qr_${uniqueSuffix}`, companyId: companyAId, role: 'ADMIN', tokenVersion: 1 });
     waiterToken = signAccessToken({ sub: waiterUserId, username: `waiter_qr_${uniqueSuffix}`, companyId: companyAId, role: 'WAITER', tokenVersion: 1 });
+    waiter2Token = signAccessToken({ sub: waiter2UserId, username: `waiter2_qr_${uniqueSuffix}`, companyId: companyAId, role: 'WAITER', tokenVersion: 1 });
     cashierToken = signAccessToken({ sub: cashierUserId, username: `cashier_qr_${uniqueSuffix}`, companyId: companyAId, role: 'CASHIER', tokenVersion: 1 });
     companyBToken = signAccessToken({ sub: adminBUserId, username: `admin_qrb_${uniqueSuffix}`, companyId: companyBId, role: 'ADMIN', tokenVersion: 1 });
 
@@ -358,7 +364,7 @@ describe('QR Digital Menu & Waiter-Approved Ordering Integration Tests', () => {
     assert.strictEqual(dupRes.status, 201);
     assert.strictEqual(dupRes.body.data.id, requestId);
 
-    // 12. Cashier strictly forbidden from viewing or approving QR orders (403)
+    // 12. Cashier AND Admin/Manager strictly forbidden from viewing or approving QR orders (403, WAITER only)
     const cashierListRes = await apiRequest('/api/v1/digital-menu/orders', {
       headers: { Authorization: `Bearer ${cashierToken}` }
     });
@@ -370,6 +376,13 @@ describe('QR Digital Menu & Waiter-Approved Ordering Integration Tests', () => {
       body: {}
     });
     assert.strictEqual(cashierApproveRes.status, 403);
+
+    const adminApproveRes = await apiRequest(`/api/v1/digital-menu/orders/${requestId}/approve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: {}
+    });
+    assert.strictEqual(adminApproveRes.status, 403);
 
     // 13. Waiter views & approves -> opens session, adds items, creates KOT (** SOURCE: QR MENU **), queues print job
     const waiterListRes = await apiRequest('/api/v1/digital-menu/orders', {
@@ -550,7 +563,7 @@ describe('QR Digital Menu & Waiter-Approved Ordering Integration Tests', () => {
       }),
       apiRequest(`/api/v1/digital-menu/orders/${revId}/approve`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${adminToken}` },
+        headers: { Authorization: `Bearer ${waiter2Token}` },
         body: {}
       })
     ]);

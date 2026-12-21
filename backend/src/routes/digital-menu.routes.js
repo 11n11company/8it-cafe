@@ -56,16 +56,16 @@ function getRoleCode(req) {
   return normalizeRole(rawRole || '');
 }
 
-function requireWaiterOrManager(req, res, next) {
+function requireWaiterOnly(req, res, next) {
   const role = getRoleCode(req);
-  if (role === 'WAITER' || role === 'ADMIN' || role === 'STORE_MANAGER') {
+  if (role === 'WAITER') {
     return next();
   }
   return res.status(403).json({
     success: false,
     error: {
       code: 'FORBIDDEN',
-      message: 'Only authorized waiters or managers may review digital menu orders.'
+      message: 'Only authorized waiters may review or approve digital menu orders.'
     },
     meta: { timestamp: new Date().toISOString(), requestId: req.id || null }
   });
@@ -140,9 +140,10 @@ function createDigitalMenuStaffRouter(dependencies = {}) {
       const tables = await listTableQrCodes(req.tenant.companyId, dbPool);
       const t = tables.find((x) => x.id === req.params.tableId);
       if (!t) throw new DigitalMenuError('Table not found.', 'TABLE_NOT_FOUND', 404);
+      const defaultProdOrigin = process.env.FRONTEND_PUBLIC_URL || 'https://8it-cafe-frontend.vercel.app';
       const origin = (req.query.origin && String(req.query.origin).startsWith('http'))
         ? String(req.query.origin).replace(/\/+$/, '')
-        : `${req.protocol}://${req.get('host')}`;
+        : (process.env.NODE_ENV === 'production' ? defaultProdOrigin : `${req.protocol}://${req.get('host')}`);
       const targetUrl = `${origin}/menu/${t.qrToken}`;
       const format = req.query.format === 'svg' ? 'svg' : 'png';
       const out = await renderQrCode(targetUrl, format);
@@ -155,15 +156,15 @@ function createDigitalMenuStaffRouter(dependencies = {}) {
     } catch (err) { return handleDigitalMenuError(err, req, res, next); }
   });
 
-  // Waiter Incoming Digital Orders (Waiter / Admin / Store Manager ONLY — Cashiers strictly blocked)
-  router.get('/orders', authenticate, requireWaiterOrManager, async (req, res, next) => {
+  // Waiter Incoming Digital Orders (WAITER ONLY — Cashiers and unapproved managers blocked)
+  router.get('/orders', authenticate, requireWaiterOnly, async (req, res, next) => {
     try {
       const data = await listWaiterIncomingOrders(req.tenant.companyId, { status: req.query.status || null }, dbPool);
       return res.status(200).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
     } catch (err) { return handleDigitalMenuError(err, req, res, next); }
   });
 
-  router.post('/orders/:requestId/approve', authenticate, requireWaiterOrManager, async (req, res, next) => {
+  router.post('/orders/:requestId/approve', authenticate, requireWaiterOnly, async (req, res, next) => {
     try {
       const data = await approveQrOrderRequest(
         req.tenant.companyId,
@@ -177,7 +178,7 @@ function createDigitalMenuStaffRouter(dependencies = {}) {
     } catch (err) { return handleDigitalMenuError(err, req, res, next); }
   });
 
-  router.post('/orders/:requestId/revise', authenticate, requireWaiterOrManager, async (req, res, next) => {
+  router.post('/orders/:requestId/revise', authenticate, requireWaiterOnly, async (req, res, next) => {
     try {
       const data = await reviseQrOrderRequest(
         req.tenant.companyId,
@@ -191,7 +192,7 @@ function createDigitalMenuStaffRouter(dependencies = {}) {
     } catch (err) { return handleDigitalMenuError(err, req, res, next); }
   });
 
-  router.post('/orders/:requestId/reject', authenticate, requireWaiterOrManager, async (req, res, next) => {
+  router.post('/orders/:requestId/reject', authenticate, requireWaiterOnly, async (req, res, next) => {
     try {
       const data = await rejectQrOrderRequest(
         req.tenant.companyId,
