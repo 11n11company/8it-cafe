@@ -326,14 +326,14 @@ function createTableRouter(dependencies = {}) {
         const sessionId = req.params.sessionId;
         const userId = req.user.id;
         const userRole = req.user.role?.code || req.user.role?.name || req.user.role;
-        const { reason, items } = req.body || {};
+        const { reason, items, prepared, wasted } = req.body || {};
 
         const result = await cancelDineInOrder(
           companyId,
           userId,
           userRole,
           sessionId,
-          { reason, items, idempotencyKey },
+          { reason, items, idempotencyKey, prepared, wasted },
           dbPool
         );
 

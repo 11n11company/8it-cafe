@@ -8,6 +8,7 @@ const express = require('express');
 const inventoryService = require('../services/inventory.service');
 const inventoryOpsService = require('../services/inventory-ops.service');
 const recipeService = require('../services/recipe.service');
+const stockLifecycleService = require('../services/stock-lifecycle.service');
 const { authenticate } = require('../middleware/authenticate');
 const { requirePermission, authorizeRoles } = require('../middleware/authorize');
 
@@ -1315,6 +1316,97 @@ function createInventoryRouter() {
         if (err.statusCode) {
           return res.status(err.statusCode).json({ success: false, error: { code: err.code, message: err.message }, meta: { timestamp, requestId } });
         }
+        next(err);
+      }
+    }
+  );
+
+  // --------------------------------------------------------------------------
+  // Phase 4: Batch Production, Stock Shortage Policy & Reservations
+  // --------------------------------------------------------------------------
+  router.post(
+    '/batch-production',
+    authenticate,
+    authorizeRoles('ADMIN', 'STORE_MANAGER', 'CASHIER'),
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+      try {
+        const result = await stockLifecycleService.recordBatchProduction(req.tenant.companyId, req.user.id, req.body);
+        return res.status(201).json({ success: true, data: result, meta: { timestamp, requestId } });
+      } catch (err) {
+        if (err.statusCode) {
+          return res.status(err.statusCode).json({ success: false, error: { code: err.code, message: err.message }, meta: { timestamp, requestId } });
+        }
+        next(err);
+      }
+    }
+  );
+
+  router.get(
+    '/shortage-policy',
+    authenticate,
+    authorizeRoles('ADMIN', 'STORE_MANAGER'),
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+      try {
+        const client = await require('../config/database').pool.connect();
+        try {
+          const data = await stockLifecycleService.getEffectiveStockPolicy(client, req.tenant.companyId, req.query.locationId || null);
+          return res.status(200).json({ success: true, data, meta: { timestamp, requestId } });
+        } finally {
+          client.release();
+        }
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.patch(
+    '/shortage-policy',
+    authenticate,
+    authorizeRoles('ADMIN'),
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+      try {
+        const data = await stockLifecycleService.updateStockShortagePolicy(req.tenant.companyId, req.user.id, req.body);
+        return res.status(200).json({ success: true, data, meta: { timestamp, requestId } });
+      } catch (err) {
+        if (err.statusCode) {
+          return res.status(err.statusCode).json({ success: false, error: { code: err.code, message: err.message }, meta: { timestamp, requestId } });
+        }
+        next(err);
+      }
+    }
+  );
+
+  router.get(
+    '/reservations',
+    authenticate,
+    authorizeRoles('ADMIN', 'STORE_MANAGER'),
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+      try {
+        const { pool } = require('../config/database');
+        const resRows = await pool.query(
+          `SELECT sr.*, i.name AS ingredient_name, i.sku, u.code AS base_uom_code,
+                  p.name AS product_name, sl.name AS location_name
+           FROM stock_reservations sr
+           JOIN inventory_items i ON sr.inventory_item_id = i.id
+           JOIN units_of_measurement u ON i.uom_id = u.id
+           JOIN stock_locations sl ON sr.location_id = sl.id
+           LEFT JOIN products p ON sr.product_id = p.id
+           WHERE sr.company_id = $1 AND sr.status = 'ACTIVE'
+           ORDER BY sr.created_at DESC
+           LIMIT 100`,
+          [req.tenant.companyId]
+        );
+        return res.status(200).json({ success: true, data: resRows.rows, meta: { timestamp, requestId } });
+      } catch (err) {
         next(err);
       }
     }

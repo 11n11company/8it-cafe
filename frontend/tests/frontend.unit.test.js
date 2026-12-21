@@ -2140,5 +2140,15 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(invCode.includes('ProductRecipeManager'), 'InventoryAdmin wires ProductRecipeManager');
       assert.ok(apiCode.includes('getRecipeDashboard') && apiCode.includes('saveRecipe') && apiCode.includes('resolveRecipe'), 'api.inventory exposes Phase 3 recipe endpoints');
     });
+
+    it('38.4 Phase 4 realtime stock sync, shortage policy, and physical/reserved/available columns are wired', () => {
+      const opsCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/InventoryStockOps.jsx'), 'utf8');
+      const cashCode = fs.readFileSync(path.join(__dirname, '../src/components/cashier/CashierStockManagement.jsx'), 'utf8');
+      const apiCode = fs.readFileSync(path.join(__dirname, '../src/services/api.js'), 'utf8');
+
+      assert.ok(opsCode.includes('Stock Shortage Policy') && opsCode.includes('Active Reservations') && opsCode.includes('inventory.updated'), 'Admin InventoryStockOps shows shortage policy, reservations, and WS sync');
+      assert.ok(cashCode.includes('Physical Stock') && cashCode.includes('Reserved') && cashCode.includes('Available Stock') && cashCode.includes('inventory.updated'), 'CashierStockManagement shows Physical, Reserved, Available stock, and WS sync');
+      assert.ok(apiCode.includes('recordBatchProduction') && apiCode.includes('updateShortagePolicy') && apiCode.includes('listReservations'), 'api.inventory exposes Phase 4 endpoints');
+    });
   });
 });

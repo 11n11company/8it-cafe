@@ -1160,9 +1160,10 @@ async function getOutletInventoryDashboard(companyId, filters = {}) {
   const locFilter = locationId ? 'AND sb.location_id = $2' : '';
   const movLocFilter = locationId ? 'AND sml.location_id = $2' : '';
 
-  const [balRes, movAggRes, lowRes, pendingCountsRes, incompleteCostRes] = await Promise.all([
+  const [balRes, movAggRes, lowRes, pendingCountsRes, incompleteCostRes, activeResRes] = await Promise.all([
     pool.query(
       `SELECT COALESCE(SUM(sb.quantity_on_hand * sb.average_cost), 0.0000) AS total_valuation,
+              COALESCE(SUM(sb.reserved_quantity), 0.0000) AS total_reserved_units,
               COUNT(DISTINCT sb.inventory_item_id)::int AS tracked_items
        FROM stock_balances sb
        JOIN inventory_items i ON sb.inventory_item_id = i.id
@@ -1206,12 +1207,20 @@ async function getOutletInventoryDashboard(companyId, filters = {}) {
        FROM stock_purchases
        WHERE company_id = $1 AND costing_incomplete = TRUE AND status = 'RECEIVED'`,
       [companyId]
+    ),
+    pool.query(
+      `SELECT COUNT(*)::int AS cnt
+       FROM stock_reservations
+       WHERE company_id = $1 AND status = 'ACTIVE' ${locationId ? 'AND location_id = $2' : ''}`,
+      locParams
     )
   ]);
 
   return {
     locationId: locationId || null,
     totalValuation: toDecimalString(balRes.rows[0]?.total_valuation || 0, 2),
+    totalReservedUnits: toDecimalString(balRes.rows[0]?.total_reserved_units || 0, 2),
+    activeReservationsCount: activeResRes.rows[0]?.cnt || 0,
     trackedItemsCount: balRes.rows[0]?.tracked_items || 0,
     openingStockValue: toDecimalString(movAggRes.rows[0]?.opening_stock_value || 0, 2),
     receivedStockValue: toDecimalString(movAggRes.rows[0]?.received_stock_value || 0, 2),

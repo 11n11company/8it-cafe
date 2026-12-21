@@ -1016,6 +1016,13 @@ export const api = {
       request(`/inventory/recipes/${recipeId}/duplicate`, { method: 'POST', body: { targetProductId } }),
     resolveRecipe: (productId, data) =>
       request(`/inventory/recipes/${productId}/resolve`, { method: 'POST', body: data }),
+    recordBatchProduction: (data) =>
+      request('/inventory/batch-production', { method: 'POST', body: data }),
+    getShortagePolicy: (locationId = '') =>
+      request(`/inventory/shortage-policy${locationId ? `?locationId=${encodeURIComponent(locationId)}` : ''}`),
+    updateShortagePolicy: (data) =>
+      request('/inventory/shortage-policy', { method: 'PATCH', body: data }),
+    listReservations: () => request('/inventory/reservations'),
     listAlerts: () => request('/inventory/reports/low-stock'),
     listHistory: (params = {}) => {
       const q = new URLSearchParams(params);

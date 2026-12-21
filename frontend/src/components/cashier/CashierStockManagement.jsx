@@ -3,6 +3,7 @@ import { Button } from '../common/Button';
 import { Badge } from '../common/Badge';
 import { Alert } from '../common/Alert';
 import { TableScrollContainer } from '../common/PagePrimitives';
+import { useRealtime } from '../../context/RealtimeContext';
 import { api } from '../../services/api';
 
 const TABS = [
@@ -14,6 +15,7 @@ const TABS = [
 ];
 
 export function CashierStockManagement() {
+  const { subscribe: subscribeRealtime } = useRealtime();
   const [tab, setTab] = useState('receive');
   const [ctx, setCtx] = useState({ items: [], uoms: [], locations: [], suppliers: [], lowStockAlerts: [] });
   const [loading, setLoading] = useState(true);
@@ -72,6 +74,11 @@ export function CashierStockManagement() {
   useEffect(() => {
     loadContext();
   }, [loadContext]);
+
+  useEffect(() => {
+    if (!subscribeRealtime) return undefined;
+    return subscribeRealtime(['inventory.updated'], () => loadContext());
+  }, [subscribeRealtime, loadContext]);
 
   const handleReceiveStock = async (e) => {
     e.preventDefault();
@@ -220,6 +227,8 @@ export function CashierStockManagement() {
                 <tr>
                   <th>SKU</th>
                   <th>Ingredient</th>
+                  <th>Physical Stock</th>
+                  <th>Reserved</th>
                   <th>Available Stock</th>
                   <th>Min Level</th>
                   <th>Status</th>
@@ -228,16 +237,20 @@ export function CashierStockManagement() {
               <tbody>
                 {ctx.items.map((it) => {
                   const onHand = Number(it.total_on_hand || 0);
+                  const reserved = Number(it.total_reserved || 0);
+                  const available = Math.max(onHand - reserved, 0);
                   const min = Number(it.minimum_stock || 0);
                   return (
                     <tr key={it.id}>
                       <td><code>{it.sku}</code></td>
                       <td style={{ fontWeight: 600 }}>{it.name}</td>
                       <td className="mono">{onHand.toFixed(2)} {it.uom_code}</td>
+                      <td className="mono text-muted">{reserved.toFixed(2)} {it.uom_code}</td>
+                      <td className="mono" style={{ fontWeight: 700 }}>{available.toFixed(2)} {it.uom_code}</td>
                       <td className="text-xs">{min} {it.uom_code}</td>
                       <td>
-                        <Badge variant={onHand <= 0 ? 'danger' : (onHand <= min ? 'warning' : 'success')}>
-                          {onHand <= 0 ? 'Out of Stock' : (onHand <= min ? 'Low Stock' : 'In Stock')}
+                        <Badge variant={available <= 0 ? 'danger' : (available <= min ? 'warning' : 'success')}>
+                          {available <= 0 ? 'Out of Stock' : (available <= min ? 'Low Stock' : 'In Stock')}
                         </Badge>
                       </td>
                     </tr>

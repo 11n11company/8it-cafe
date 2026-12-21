@@ -5,6 +5,7 @@
  * and the reusable Phase 4 recipe requirement resolver.
  */
 
+const crypto = require('node:crypto');
 const { pool } = require('../config/database');
 const {
   InventoryError,
@@ -388,6 +389,9 @@ async function saveProductRecipe(companyId, userId, payload) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+
+    const lockHash = crypto.createHash('sha256').update(`${companyId}:recipe:${productId}`).digest().readInt32BE(0);
+    await client.query('SELECT pg_advisory_xact_lock($1)', [lockHash]);
 
     const prodRes = await client.query(
       'SELECT id, name FROM products WHERE id = $1 AND company_id = $2',

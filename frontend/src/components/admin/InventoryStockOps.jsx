@@ -4,9 +4,12 @@ import { Modal } from '../common/Modal';
 import { Badge } from '../common/Badge';
 import { Alert } from '../common/Alert';
 import { TableScrollContainer } from '../common/PagePrimitives';
+import { useRealtime } from '../../context/RealtimeContext';
 import { api } from '../../services/api';
 
 export function InventoryStockOps({ activeSection = 'suppliers' }) {
+  const { subscribe: subscribeRealtime } = useRealtime();
+  const [shortagePolicy, setShortagePolicy] = useState('WARNING_ONLY');
   const [locations, setLocations] = useState([]);
   const [selectedLocation, setSelectedLocation] = useState('');
   const [items, setItems] = useState([]);
@@ -66,14 +69,15 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
     setLoading(true);
     setError(null);
     try {
-      const [locRes, itemRes, uomRes, supRes, purRes, cntRes, dashRes] = await Promise.all([
+      const [locRes, itemRes, uomRes, supRes, purRes, cntRes, dashRes, polRes] = await Promise.all([
         api.inventory.listLocations().catch(() => ({ data: [] })),
         api.inventory.listItems({ limit: 100 }).catch(() => ({ data: [] })),
         api.inventory.listUoms().catch(() => ({ data: [] })),
         api.inventory.listSuppliers().catch(() => ({ data: [] })),
         api.inventory.listPurchases(selectedLocation ? { locationId: selectedLocation } : {}).catch(() => ({ data: [] })),
         api.inventory.listStockCounts(selectedLocation ? { locationId: selectedLocation } : {}).catch(() => ({ data: [] })),
-        api.inventory.getDashboard(selectedLocation).catch(() => ({ data: null }))
+        api.inventory.getDashboard(selectedLocation).catch(() => ({ data: null })),
+        api.inventory.getShortagePolicy(selectedLocation).catch(() => ({ data: null }))
       ]);
       const locs = locRes?.data || [];
       setLocations(locs);
@@ -83,6 +87,7 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
       setPurchases(purRes?.data || []);
       setStockCounts(cntRes?.data || []);
       setDashboard(dashRes?.data || null);
+      if (polRes?.data?.policy) setShortagePolicy(polRes.data.policy);
     } catch (err) {
       setError(err.message || 'Failed to load stock operations');
     } finally {
@@ -93,6 +98,21 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!subscribeRealtime) return undefined;
+    return subscribeRealtime(['inventory.updated'], () => loadData());
+  }, [subscribeRealtime, loadData]);
+
+  const handlePolicyChange = async (nextPolicy) => {
+    try {
+      await api.inventory.updateShortagePolicy({ policy: nextPolicy, locationId: selectedLocation || null });
+      setShortagePolicy(nextPolicy);
+      setNotice(`Stock shortage policy updated to ${nextPolicy}.`);
+    } catch (err) {
+      setError(err.message || 'Failed to update stock shortage policy');
+    }
+  };
 
   // Opening Stock Handler
   const handleInitOpeningStock = async (e) => {
@@ -326,6 +346,21 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
               <span className="stat-card-title">Pending Count Reviews</span>
               <span className="stat-card-val mono">{dashboard.pendingCountReviews}</span>
             </div>
+            <div className="stat-card">
+              <span className="stat-card-title">Active Reservations</span>
+              <span className="stat-card-val mono">{dashboard.activeReservationsCount ?? 0}</span>
+            </div>
+          </div>
+          <div className="card" style={{ padding: '14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+            <div>
+              <strong className="text-xs">Stock Shortage Policy</strong>
+              <div className="text-xs text-muted">Controls order acceptance when available stock is insufficient.</div>
+            </div>
+            <select className="input" style={{ width: 'auto', padding: '6px 10px' }} value={shortagePolicy} onChange={(e) => handlePolicyChange(e.target.value)}>
+              <option value="WARNING_ONLY">Warning Only (Recommended)</option>
+              <option value="BLOCK_ORDER">Block New Orders on Shortage</option>
+              <option value="DISABLED">Tracking Disabled</option>
+            </select>
           </div>
           {dashboard.incompleteCostingReceipts > 0 && (
             <Alert
