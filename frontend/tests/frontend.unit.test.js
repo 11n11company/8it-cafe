@@ -2080,5 +2080,19 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(pubCode.includes('Order More Items'), 'Provides Order More Items button');
       assert.ok(pubCode.includes('Welcome back'), 'Displays Welcome back banner for restored sessions');
     });
+
+    it('37.5 Waiter, Cashier, TableGrid, BillingGroupModal, and CheckoutModal display and sync customerName', () => {
+      const gridCode = fs.readFileSync(path.join(__dirname, '../src/components/tables/TableGrid.jsx'), 'utf8');
+      const modalCode = fs.readFileSync(path.join(__dirname, '../src/components/tables/BillingGroupModal.jsx'), 'utf8');
+      const orderCode = fs.readFileSync(path.join(__dirname, '../src/components/waiter/WaiterOrderScreen.jsx'), 'utf8');
+      const cashierCode = fs.readFileSync(path.join(__dirname, '../src/components/cashier/CashierTableView.jsx'), 'utf8');
+      const chkCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/CheckoutModal.jsx'), 'utf8');
+      assert.ok(gridCode.includes('menuVisitors'), 'TableGrid renders browsing menuVisitors');
+      assert.ok(gridCode.includes('session.customerName'), 'TableGrid renders session.customerName');
+      assert.ok(modalCode.includes('Customer: {session.customerName}'), 'BillingGroupModal renders group customerName');
+      assert.ok(orderCode.includes('api.tables.updateCustomerName'), 'WaiterOrderScreen supports optional customerName update');
+      assert.ok(cashierCode.includes('initialCustomerName={sessionDetails.customerName'), 'CashierTableView passes customerName to CheckoutModal');
+      assert.ok(chkCode.includes('initialCustomerName'), 'CheckoutModal pre-fills initialCustomerName');
+    });
   });
 });

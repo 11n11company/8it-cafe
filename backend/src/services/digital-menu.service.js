@@ -698,6 +698,22 @@ async function confirmCustomerTable(tableToken, { customerName = null, requested
     [row.company_id, row.id, tokenHash, validGroupId, cleanName]
   );
 
+  if (cleanName) {
+    await publishEventTx(dbPool, {
+      companyId: row.company_id,
+      eventType: 'table.updated',
+      aggregateId: row.id,
+      payload: {
+        tableId: row.id,
+        tableNumber: row.table_number,
+        guestSessionId: insRes.rows[0].id,
+        customerName: cleanName,
+        requestedBillingGroupId: validGroupId,
+        action: 'qr_visitor_named'
+      }
+    });
+  }
+
   return {
     guestSessionId: insRes.rows[0].id,
     guestToken: rawGuestToken,
@@ -1441,7 +1457,8 @@ async function approveQrOrderRequest(companyId, waiterId, waiterRole, requestId,
     const reqRes = await client.query(
       `SELECT r.*, t.table_number, COALESCE(t.billing_group_count, 1)::INT AS billing_group_count,
               gs.authorized_table_session_id AS guest_auth_session_id,
-              gs.authorized_billing_group_id AS guest_auth_group_id
+              gs.authorized_billing_group_id AS guest_auth_group_id,
+              gs.customer_name AS guest_customer_name
        FROM qr_order_requests r
        JOIN restaurant_tables t ON t.id = r.table_id
        JOIN qr_guest_sessions gs ON gs.id = r.qr_guest_session_id
@@ -1597,6 +1614,7 @@ async function approveQrOrderRequest(companyId, waiterId, waiterRole, requestId,
           billingGroupId: resolvedGroup.id,
           guestCount: 2,
           notes: reqRow.special_instructions || null,
+          customerName: reqRow.guest_customer_name || null,
           allowQrApproval: true
         },
         client
@@ -1607,9 +1625,10 @@ async function approveQrOrderRequest(companyId, waiterId, waiterRole, requestId,
     // 5. Add approved items to table session (if session was BILL_REQUESTED, reopen inside tx first)
     await client.query(
       `UPDATE table_sessions
-       SET status = CASE WHEN status = 'BILL_REQUESTED' THEN 'OCCUPIED' ELSE status END
+       SET status = CASE WHEN status = 'BILL_REQUESTED' THEN 'OCCUPIED' ELSE status END,
+           customer_name = COALESCE(customer_name, $3)
        WHERE id = $1 AND company_id = $2`,
-      [activeSessionId, companyId]
+      [activeSessionId, companyId, reqRow.guest_customer_name || null]
     );
 
     const itemsPayload = reqItemsRes.rows.map((it) => ({

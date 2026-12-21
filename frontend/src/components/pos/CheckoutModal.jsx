@@ -93,6 +93,7 @@ export function CheckoutModal({
   activeDraftInvoiceNumber = null,
   activeTableSessionId = null,
   expectedBillingGroupId = null,
+  initialCustomerName = '',
   orderType = 'PARCEL',
   parcelOrderNumber = null
 }) {
@@ -123,7 +124,7 @@ export function CheckoutModal({
   useEffect(() => {
     if (isOpen) {
       setIdempotencyKey(generateUUID());
-      setCustomerName('');
+      setCustomerName(initialCustomerName || '');
       setCashTendered(grandTotal > 0 ? grandTotal.toFixed(2) : '');
       setPaymentMethod('CASH');
       setUpiRef('');

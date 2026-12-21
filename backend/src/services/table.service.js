@@ -160,6 +160,7 @@ function buildSessionSummaryFromRow(row) {
     status: row.session_status || 'OCCUPIED',
     waiterId: row.waiter_id,
     waiterName: row.waiter_name || row.waiter_username || 'Staff',
+    customerName: row.customer_name || null,
     guestCount: row.guest_count,
     notes: row.session_notes,
     startedAt: row.started_at,
@@ -201,6 +202,7 @@ async function listTables(companyId, dbPool = pool) {
         s.group_label_snapshot AS group_label,
         s.status AS session_status,
         s.waiter_id,
+        s.customer_name,
         u.full_name AS waiter_name,
         u.username AS waiter_username,
         s.guest_count,
@@ -259,6 +261,27 @@ async function listTables(companyId, dbPool = pool) {
     }
   }
 
+  const visitorsRes = await dbPool.query(
+    `SELECT id, table_id, customer_name, requested_billing_group_id, confirmed_table_at
+     FROM qr_guest_sessions
+     WHERE company_id = $1
+       AND is_active = TRUE
+       AND authorized_table_session_id IS NULL
+       AND expires_at > CURRENT_TIMESTAMP
+       AND customer_name IS NOT NULL
+     ORDER BY confirmed_table_at ASC`,
+    [companyId]
+  );
+  const visitorsByTable = new Map();
+  for (const v of visitorsRes.rows) {
+    if (!visitorsByTable.has(v.table_id)) visitorsByTable.set(v.table_id, []);
+    visitorsByTable.get(v.table_id).push({
+      guestSessionId: v.id,
+      customerName: v.customer_name,
+      requestedBillingGroupId: v.requested_billing_group_id || null
+    });
+  }
+
   return Array.from(tablesMap.values()).map((t) => {
     const activeGroups = t.billingGroups.filter((g) => Boolean(g.activeSession));
     const activeGroupCount = activeGroups.length;
@@ -289,7 +312,8 @@ async function listTables(companyId, dbPool = pool) {
       occupiedSummary: `${activeGroupCount}/${t.billingGroupCount}`,
       totalOrderAmount: t.billingGroupCount === 1 ? totalOrderAmount.toFixed(2) : null,
       totalOrderedItemsCount: t.billingGroupCount === 1 ? totalOrderedItemsCount : 0,
-      activeSession: singleActiveSession
+      activeSession: singleActiveSession,
+      menuVisitors: visitorsByTable.get(t.id) || []
     };
   });
 }
@@ -316,7 +340,7 @@ async function getTableById(companyId, tableId, dbPool = pool, options = {}) {
   const groupsRes = await dbPool.query(
     `SELECT g.id AS group_id, g.group_index, g.group_suffix, g.display_label AS group_display_label,
             s.id AS session_id, s.billing_group_id, s.group_label_snapshot AS group_label,
-            s.status AS session_status, s.waiter_id, s.guest_count, s.notes AS session_notes,
+            s.status AS session_status, s.waiter_id, s.customer_name, s.guest_count, s.notes AS session_notes,
             s.invoice_id, s.started_at, s.bill_requested_at,
             u.full_name AS waiter_name, u.username AS waiter_username,
             COALESCE(SUM(i.quantity * i.unit_price), 0)::NUMERIC(12, 2) AS current_order_amount,
@@ -364,6 +388,7 @@ async function getTableById(companyId, tableId, dbPool = pool, options = {}) {
       groupLabel: targetGroup.displayLabel,
       waiterId: s.waiterId,
       waiterName: s.waiterName,
+      customerName: s.customerName || null,
       status: s.status,
       guestCount: s.guestCount,
       notes: s.notes,
@@ -386,6 +411,18 @@ async function getTableById(companyId, tableId, dbPool = pool, options = {}) {
     status = billingGroups.some((g) => g.status === 'BILL_REQUESTED') ? 'BILL_REQUESTED' : 'OCCUPIED';
   }
 
+  const visitorsRes = await dbPool.query(
+    `SELECT id, customer_name, requested_billing_group_id, confirmed_table_at
+     FROM qr_guest_sessions
+     WHERE company_id = $1 AND table_id = $2
+       AND is_active = TRUE
+       AND authorized_table_session_id IS NULL
+       AND expires_at > CURRENT_TIMESTAMP
+       AND customer_name IS NOT NULL
+     ORDER BY confirmed_table_at ASC`,
+    [companyId, tableId]
+  );
+
   return {
     id: table.id,
     companyId: table.company_id,
@@ -399,7 +436,12 @@ async function getTableById(companyId, tableId, dbPool = pool, options = {}) {
     selectedBillingGroupId: targetGroup?.id || null,
     selectedGroupLabel: targetGroup?.displayLabel || null,
     status,
-    activeSession
+    activeSession,
+    menuVisitors: visitorsRes.rows.map((v) => ({
+      guestSessionId: v.id,
+      customerName: v.customer_name,
+      requestedBillingGroupId: v.requested_billing_group_id || null
+    }))
   };
 }
 
@@ -536,15 +578,18 @@ async function openTableSession(companyId, tableId, waiterId, options = {}, clie
 
     const guestCount = Math.max(1, parseInt(options.guestCount || 2, 10));
     const notes = options.notes ? String(options.notes).trim() : null;
+    const customerName = options.customerName
+      ? String(options.customerName).replace(/[\u0000-\u001F\u007F<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60) || null
+      : null;
 
     let session;
     try {
       const sessionRes = await dbClient.query(
         `INSERT INTO table_sessions (
-            company_id, table_id, billing_group_id, group_label_snapshot, waiter_id, status, guest_count, notes
-         ) VALUES ($1, $2, $3, $4, $5, 'OCCUPIED', $6, $7)
-         RETURNING id, company_id, table_id, billing_group_id, group_label_snapshot, waiter_id, status, guest_count, notes, started_at`,
-        [companyId, tableId, targetGroup.id, targetGroup.display_label, waiterId, guestCount, notes]
+            company_id, table_id, billing_group_id, group_label_snapshot, waiter_id, customer_name, status, guest_count, notes
+         ) VALUES ($1, $2, $3, $4, $5, $6, 'OCCUPIED', $7, $8)
+         RETURNING id, company_id, table_id, billing_group_id, group_label_snapshot, waiter_id, customer_name, status, guest_count, notes, started_at`,
+        [companyId, tableId, targetGroup.id, targetGroup.display_label, waiterId, customerName, guestCount, notes]
       );
       session = sessionRes.rows[0];
     } catch (insErr) {
@@ -1356,7 +1401,7 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
 
     // 1. Lock and validate table session
     const sessionRes = await client.query(
-      `SELECT s.id, s.company_id, s.table_id, s.billing_group_id, s.waiter_id, s.status, s.closed_at, s.invoice_id,
+      `SELECT s.id, s.company_id, s.table_id, s.billing_group_id, s.waiter_id, s.customer_name, s.status, s.closed_at, s.invoice_id,
               t.table_number, COALESCE(t.billing_group_count, 1)::INT AS billing_group_count,
               COALESCE(s.group_label_snapshot, t.name) AS table_name
        FROM table_sessions s
@@ -1424,7 +1469,7 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
       items: itemsPayload,
       tenders,
       counterCode,
-      customerName: customerName || customer_name || null,
+      customerName: customerName || customer_name || session.customer_name || null,
       notes: `Dine-In Settlement: ${session.table_name}`
     };
 
@@ -2228,6 +2273,53 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
   }
 }
 
+async function updateTableSessionCustomerName(companyId, sessionId, userId, rawCustomerName, dbPool = pool) {
+  const cleanName = rawCustomerName
+    ? String(rawCustomerName).replace(/[\u0000-\u001F\u007F<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60) || null
+    : null;
+
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
+    const res = await client.query(
+      `UPDATE table_sessions
+       SET customer_name = $1, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2 AND company_id = $3 AND closed_at IS NULL
+       RETURNING id, table_id, billing_group_id, customer_name`,
+      [cleanName, sessionId, companyId]
+    );
+    if (res.rows.length === 0) {
+      throw new TableError('Active table session not found.', 'SESSION_NOT_FOUND', 404);
+    }
+    const row = res.rows[0];
+    await publishEventTx(client, {
+      companyId,
+      eventType: 'table.updated',
+      aggregateId: row.table_id,
+      tableSessionId: sessionId,
+      payload: {
+        tableId: row.table_id,
+        sessionId,
+        billingGroupId: row.billing_group_id,
+        customerName: row.customer_name,
+        action: 'customer_name_updated'
+      }
+    });
+    await client.query('COMMIT');
+    return {
+      sessionId: row.id,
+      tableId: row.table_id,
+      billingGroupId: row.billing_group_id,
+      customerName: row.customer_name
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 module.exports = {
   TableError,
   createTable,
@@ -2237,6 +2329,7 @@ module.exports = {
   listTables,
   getTableById,
   openTableSession,
+  updateTableSessionCustomerName,
   addOrUpdateTableItems,
   removeTableItem,
   sendKotForTableSession,

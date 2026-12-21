@@ -232,6 +232,14 @@ export function TableGrid({
                           {activeGroupCount}/{totalGroups} active
                         </span>
                       </div>
+                      {(table.billingGroups || []).filter((g) => g.activeSession?.customerName).map((g) => (
+                        <div key={g.id} className="table-meta-row">
+                          <span className="meta-label">{String(g.displayLabel).replace(/^Table\s+/i, '')}</span>
+                          <span className="meta-value" style={{ color: style.textColor, fontWeight: 700 }}>
+                            {g.activeSession.customerName}
+                          </span>
+                        </div>
+                      ))}
                       {hasUnsent && (
                         <div className="table-unsent-badge">
                           Unsent Kitchen Items
@@ -240,6 +248,18 @@ export function TableGrid({
                     </div>
                   ) : session ? (
                     <div className="table-session-meta">
+                      {session.customerName && (
+                        <div className="table-meta-row">
+                          <span className="meta-label">Customer</span>
+                          <span
+                            className="meta-value"
+                            title={session.customerName}
+                            style={{ color: style.textColor, fontWeight: 700 }}
+                          >
+                            {session.customerName}
+                          </span>
+                        </div>
+                      )}
                       <div className="table-meta-row">
                         <span className="meta-label">Waiter</span>
                         <span
@@ -268,6 +288,12 @@ export function TableGrid({
                       )}
                     </div>
                   ) : null}
+
+                  {Array.isArray(table.menuVisitors) && table.menuVisitors.length > 0 && (
+                    <div style={{ marginTop: '6px', padding: '4px 8px', borderRadius: '6px', background: '#EFF6FF', border: '1px solid #BFDBFE', color: '#1E40AF', fontSize: '0.75rem', fontWeight: 700 }}>
+                      Menu Visitor: {table.menuVisitors.map((v) => v.customerName).join(', ')}
+                    </div>
+                  )}
                 </div>
 
                 {/* Footer: Order Amount & Action Prompt */}

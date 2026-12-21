@@ -15,6 +15,7 @@ const {
   listTables,
   getTableById,
   openTableSession,
+  updateTableSessionCustomerName,
   addOrUpdateTableItems,
   removeTableItem,
   sendKotForTableSession,
@@ -509,19 +510,49 @@ function createTableRouter(dependencies = {}) {
         const companyId = req.tenant.companyId;
         const tableId = req.params.id;
         const waiterId = req.user.id;
-        const { guestCount, notes, billingGroupId } = req.body || {};
+        const { guestCount, notes, billingGroupId, customerName } = req.body || {};
 
         const session = await openTableSession(
           companyId,
           tableId,
           waiterId,
-          { guestCount, notes, billingGroupId },
+          { guestCount, notes, billingGroupId, customerName },
           dbPool
         );
 
         return res.status(201).json({
           success: true,
           data: session,
+          meta: { timestamp, requestId }
+        });
+      } catch (err) {
+        return handleError(err, req, res, next);
+      }
+    }
+  );
+
+  /**
+   * PATCH /api/v1/tables/sessions/:sessionId/customer-name
+   * Waiter or Cashier updates optional customer display name on an active table session.
+   */
+  router.patch(
+    '/sessions/:sessionId/customer-name',
+    authenticate,
+    authorizeRoles('WAITER', 'CASHIER', 'ADMIN', 'STORE_MANAGER'),
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+      try {
+        const data = await updateTableSessionCustomerName(
+          req.tenant.companyId,
+          req.params.sessionId,
+          req.user.id,
+          req.body?.customerName,
+          dbPool
+        );
+        return res.status(200).json({
+          success: true,
+          data,
           meta: { timestamp, requestId }
         });
       } catch (err) {

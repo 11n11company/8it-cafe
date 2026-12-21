@@ -760,6 +760,8 @@ export const api = {
       return request(`/tables/${id}${qs}`, rest);
     },
     open: (id, data = {}) => request(`/tables/${id}/open`, { method: 'POST', body: data }),
+    updateCustomerName: (sessionId, customerName) =>
+      request(`/tables/sessions/${sessionId}/customer-name`, { method: 'PATCH', body: { customerName } }),
     updateItems: (sessionId, items) =>
       request(`/tables/sessions/${sessionId}/items`, { method: 'POST', body: { items } }),
     removeItem: (sessionId, itemId) =>

@@ -499,6 +499,27 @@ export function CashierTableView({ company, onOpenPos = null }) {
                     {/* Session Overview Stats */}
                     <div className="drawer-meta-card">
                       <div className="meta-card-row">
+                        <span className="label">Customer:</span>
+                        <strong className="val" style={{ color: sessionDetails.customerName ? '#0A3D29' : '#64748B' }}>
+                          {sessionDetails.customerName || 'Walk-in Guest'}
+                        </strong>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const entered = window.prompt('Enter customer name (optional):', sessionDetails.customerName || '');
+                            if (entered === null) return;
+                            try {
+                              const res = await api.tables.updateCustomerName(sessionDetails.id, entered);
+                              setSessionDetails((prev) => (prev ? { ...prev, customerName: res.data?.customerName || null } : prev));
+                              fetchTables({ noRetry: true });
+                            } catch { /* ignore */ }
+                          }}
+                          style={{ marginLeft: '8px', background: 'none', border: '1px solid #CBD5E1', borderRadius: '6px', padding: '1px 7px', fontSize: '0.72rem', fontWeight: 700, color: '#0A3D29', cursor: 'pointer' }}
+                        >
+                          {sessionDetails.customerName ? 'Edit' : '+ Name'}
+                        </button>
+                      </div>
+                      <div className="meta-card-row">
                         <span className="label">Assigned Waiter:</span>
                         <strong className="val">{sessionDetails.waiterName}</strong>
                       </div>
@@ -673,6 +694,7 @@ export function CashierTableView({ company, onOpenPos = null }) {
           calculation={calcPreview}
           onCheckoutSuccess={handleCheckoutSuccess}
           activeTableSessionId={sessionDetails.id}
+          initialCustomerName={sessionDetails.customerName || ''}
           expectedBillingGroupId={Number(selectedTable?.billingGroupCount || 1) > 1 ? selectedBillingGroupId : null}
         />
       )}
