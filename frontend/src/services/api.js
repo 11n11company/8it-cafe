@@ -1087,5 +1087,57 @@ export const api = {
         noRetry: true
       }),
     getMetrics: (reqOpts = {}) => request('/realtime/metrics', reqOpts)
+  },
+
+  // Digital Menu & Waiter-Approved QR Orders (Staff)
+  digitalMenu: {
+    getSettings: () => request('/digital-menu/settings'),
+    updateSettings: (data) => request('/digital-menu/settings', { method: 'PATCH', body: data }),
+    getCatalog: () => request('/digital-menu/catalog'),
+    updateItem: (productId, data) => request(`/digital-menu/items/${productId}`, { method: 'PATCH', body: data }),
+    updateCategory: (categoryId, data) => request(`/digital-menu/categories/${categoryId}`, { method: 'PATCH', body: data }),
+    listQrCodes: () => request('/digital-menu/qr-codes'),
+    toggleQr: (tableId, enabled) => request(`/digital-menu/qr-codes/${tableId}/toggle`, { method: 'PATCH', body: { enabled } }),
+    regenerateQr: (tableId) => request(`/digital-menu/qr-codes/${tableId}/regenerate`, { method: 'POST' }),
+    listOrders: (params = {}) => request(`/digital-menu/orders${qs(params) ? `?${qs(params)}` : ''}`),
+    approveOrder: (requestId, data = {}) => request(`/digital-menu/orders/${requestId}/approve`, { method: 'POST', body: data }),
+    reviseOrder: (requestId, data = {}) => request(`/digital-menu/orders/${requestId}/revise`, { method: 'POST', body: data }),
+    rejectOrder: (requestId, data = {}) => request(`/digital-menu/orders/${requestId}/reject`, { method: 'POST', body: data })
+  },
+
+  // Public Customer QR Digital Menu (Unauthenticated + X-Guest-Token)
+  publicMenu: {
+    resolveTable: (tableToken) => request(`/public/menu/${encodeURIComponent(tableToken)}`, { noRetry: true }),
+    confirmTable: (tableToken, data = {}, guestToken = null) =>
+      request(`/public/menu/${encodeURIComponent(tableToken)}/confirm-table`, {
+        method: 'POST',
+        body: data,
+        headers: guestToken ? { 'X-Guest-Token': guestToken } : {}
+      }),
+    getCatalog: (tableToken) => request(`/public/menu/${encodeURIComponent(tableToken)}/catalog`),
+    submitOrder: (tableToken, guestToken, data, idempotencyKey) =>
+      request(`/public/menu/${encodeURIComponent(tableToken)}/orders`, {
+        method: 'POST',
+        body: data,
+        headers: {
+          ...(guestToken ? { 'X-Guest-Token': guestToken } : {}),
+          ...(idempotencyKey ? { 'X-Idempotency-Key': idempotencyKey } : {})
+        }
+      }),
+    listOrders: (tableToken, guestToken) =>
+      request(`/public/menu/${encodeURIComponent(tableToken)}/orders`, {
+        noRetry: true,
+        headers: guestToken ? { 'X-Guest-Token': guestToken } : {}
+      }),
+    confirmRevision: (tableToken, guestToken, requestId) =>
+      request(`/public/menu/${encodeURIComponent(tableToken)}/orders/${requestId}/confirm-revision`, {
+        method: 'POST',
+        headers: guestToken ? { 'X-Guest-Token': guestToken } : {}
+      }),
+    cancelOrder: (tableToken, guestToken, requestId) =>
+      request(`/public/menu/${encodeURIComponent(tableToken)}/orders/${requestId}/cancel`, {
+        method: 'POST',
+        headers: guestToken ? { 'X-Guest-Token': guestToken } : {}
+      })
   }
 };

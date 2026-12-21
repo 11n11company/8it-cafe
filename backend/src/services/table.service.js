@@ -453,7 +453,7 @@ async function getSessionItems(companyId, sessionId, dbPool = pool) {
  * Strictly prevents two waiters from occupying the same table simultaneously using row locks.
  */
 async function openTableSession(companyId, tableId, waiterId, options = {}, client = null) {
-  const isPool = !client || typeof client.connect === 'function';
+  const isPool = !client || typeof client.release !== 'function';
   const dbClient = isPool ? await (client || pool).connect() : client;
   const shouldCommit = isPool;
 
@@ -959,7 +959,7 @@ async function removeTableItem(companyId, sessionId, itemId, userId, dbPool = po
  * Excludes packaged retail items.
  * Uses atomic row locking, sequence-based KOT numbering, and idempotency.
  */
-async function sendKotForTableSession(companyId, sessionId, waiterId, idempotencyKey = null, client = null) {
+async function sendKotForTableSession(companyId, sessionId, waiterId, idempotencyKey = null, client = null, kotOptions = {}) {
   const dbClient = client || await pool.connect();
   const shouldCommit = !client;
 
@@ -1144,6 +1144,10 @@ async function sendKotForTableSession(companyId, sessionId, waiterId, idempotenc
       categoryId: i.categoryId
     }));
 
+    const watermarkText = kotOptions.orderSource === 'QR_MENU'
+      ? (isAdditional ? `** ADDITIONAL QR ORDER (BATCH #${batchNumber}) **` : '** SOURCE: QR MENU **')
+      : (isAdditional ? `** ADDITIONAL ORDER (BATCH #${batchNumber}) **` : null);
+
     const dispatchResult = await dispatchKotToKitchenPrinters(dbClient, {
       companyId,
       kotId,
@@ -1154,7 +1158,7 @@ async function sendKotForTableSession(companyId, sessionId, waiterId, idempotenc
       batchNumber,
       isReprint: false,
       items: printerItems,
-      watermark: isAdditional ? `** ADDITIONAL ORDER (BATCH #${batchNumber}) **` : null
+      watermark: watermarkText
     });
 
     // 12. Update table session status to OCCUPIED
@@ -1424,6 +1428,14 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
            updated_at = CURRENT_TIMESTAMP
        WHERE id = $2`,
       [settledInvoice.id, sessionId]
+    );
+
+    // Invalidate any QR guest sessions bound to this closed table session
+    await client.query(
+      `UPDATE qr_guest_sessions
+       SET is_active = FALSE
+       WHERE authorized_table_session_id = $1 AND company_id = $2`,
+      [sessionId, companyId]
     );
 
     // Ensure settled invoice has order_type = 'DINE_IN' and table references
@@ -2072,6 +2084,15 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1`,
         [sessionId]
+      );
+    }
+
+    if (isFullCancel) {
+      await client.query(
+        `UPDATE qr_guest_sessions
+         SET is_active = FALSE
+         WHERE authorized_table_session_id = $1 AND company_id = $2`,
+        [sessionId, companyId]
       );
     }
 

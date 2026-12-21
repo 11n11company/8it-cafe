@@ -5,8 +5,9 @@ import { api } from '../../services/api';
 import { TableGrid } from '../tables/TableGrid';
 import { BillingGroupModal } from '../tables/BillingGroupModal';
 import { WaiterOrderScreen } from './WaiterOrderScreen';
+import { WaiterIncomingOrdersModal } from './WaiterIncomingOrdersModal';
 import { useFullscreen } from '../../hooks/useFullscreen';
-import { Maximize, Minimize } from 'lucide-react';
+import { Maximize, Minimize, Bell } from 'lucide-react';
 
 export function WaiterView() {
   const { user, company, logout } = useAuth();
@@ -21,6 +22,8 @@ export function WaiterView() {
   const [activeTable, setActiveTable] = useState(null);
   const [groupSelectorTable, setGroupSelectorTable] = useState(null);
   const [groupSelectorLoading, setGroupSelectorLoading] = useState(false);
+  const [incomingOrders, setIncomingOrders] = useState([]);
+  const [incomingModalOpen, setIncomingModalOpen] = useState(false);
 
   // Seating Modal State
   const [seatingModalOpen, setSeatingModalOpen] = useState(false);
@@ -63,18 +66,35 @@ export function WaiterView() {
     }
   }, []);
 
+  // Fetch incoming QR digital menu orders
+  const fetchIncomingOrders = useCallback(async () => {
+    try {
+      const res = await api.digitalMenu.listOrders();
+      setIncomingOrders(res?.data || []);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
   // Event-driven realtime sync with 3s adaptive fallback polling when WS is disconnected
   useEffect(() => {
     fetchTables();
+    fetchIncomingOrders();
     const poller = !isRealtimeConnected
       ? setInterval(() => {
           if (typeof document !== 'undefined' && document.hidden) return;
           fetchTables({ noRetry: true });
+          fetchIncomingOrders();
         }, 3000)
       : null;
     const unsubRealtime = subscribeRealtime(
-      ['table.updated', 'kot.created', 'kot.cancelled', 'sale.completed', 'menu.availability_changed', 'realtime.resync'],
-      () => fetchTables({ noRetry: true })
+      ['table.updated', 'kot.created', 'kot.cancelled', 'sale.completed', 'menu.availability_changed', 'digital_order.created', 'digital_order.updated', 'realtime.resync'],
+      (evt) => {
+        if (evt.type === 'digital_order.created' || evt.type === 'digital_order.updated' || evt.type === 'realtime.resync') {
+          fetchIncomingOrders();
+        }
+        fetchTables({ noRetry: true });
+      }
     );
     const handleSaleCompleted = () => {
       fetchTables();
@@ -82,6 +102,7 @@ export function WaiterView() {
     const handleVisibilityChange = () => {
       if (typeof document !== 'undefined' && !document.hidden) {
         fetchTables({ noRetry: true });
+        fetchIncomingOrders();
       }
     };
     window.addEventListener('sale_completed', handleSaleCompleted);
@@ -96,7 +117,7 @@ export function WaiterView() {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [fetchTables, isRealtimeConnected, subscribeRealtime]);
+  }, [fetchTables, fetchIncomingOrders, isRealtimeConnected, subscribeRealtime]);
 
   const openOrResumeTableGroup = async (table, billingGroupId = null) => {
     setLoading(true);
@@ -202,6 +223,37 @@ export function WaiterView() {
         </div>
 
         <div className="header-user-wrap">
+          {(() => {
+            const pendingCount = incomingOrders.filter((o) => o.status === 'PENDING_APPROVAL' || o.status === 'REVISION_PENDING_CUSTOMER').length;
+            return (
+              <button
+                type="button"
+                onClick={() => { setIncomingModalOpen(true); fetchIncomingOrders(); }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '8px 14px',
+                  borderRadius: '10px',
+                  border: pendingCount > 0 ? '1px solid #F59E0B' : '1px solid var(--color-border-strong)',
+                  background: pendingCount > 0 ? '#FEF3C7' : '#FFFFFF',
+                  color: pendingCount > 0 ? '#92400E' : '#0A3D29',
+                  fontWeight: 700,
+                  fontSize: '0.85rem',
+                  cursor: 'pointer'
+                }}
+              >
+                <Bell size={16} aria-hidden="true" />
+                <span>Incoming Orders</span>
+                {pendingCount > 0 && (
+                  <span style={{ background: '#DC2626', color: '#FFFFFF', borderRadius: '999px', padding: '1px 7px', fontSize: '0.75rem', fontWeight: 800 }}>
+                    {pendingCount}
+                  </span>
+                )}
+              </button>
+            );
+          })()}
+
           <button
             type="button"
             className="waiter-fullscreen-btn"
@@ -347,6 +399,15 @@ export function WaiterView() {
             openOrResumeTableGroup(latestTable, group.id);
           }
         }}
+      />
+
+      <WaiterIncomingOrdersModal
+        isOpen={incomingModalOpen}
+        onClose={() => setIncomingModalOpen(false)}
+        orders={incomingOrders}
+        tables={tables}
+        onRefreshOrders={fetchIncomingOrders}
+        onOrderApproved={fetchTables}
       />
     </div>
   );

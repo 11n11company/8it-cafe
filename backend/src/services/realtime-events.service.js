@@ -11,6 +11,8 @@ const DEFAULT_EVENT_RETENTION_HOURS = 24;
 const EVENT_CONTRACTS = Object.freeze({
   'table.updated': { version: EVENT_VERSION, aggregateType: 'TABLE', minRole: 'STAFF' },
   'order.updated': { version: EVENT_VERSION, aggregateType: 'ORDER', minRole: 'CUSTOMER' },
+  'digital_order.created': { version: EVENT_VERSION, aggregateType: 'QR_ORDER', minRole: 'STAFF' },
+  'digital_order.updated': { version: EVENT_VERSION, aggregateType: 'QR_ORDER', minRole: 'CUSTOMER' },
   'kot.created': { version: EVENT_VERSION, aggregateType: 'KOT', minRole: 'STAFF' },
   'kot.cancelled': { version: EVENT_VERSION, aggregateType: 'KOT', minRole: 'STAFF' },
   'sale.completed': { version: EVENT_VERSION, aggregateType: 'INVOICE', minRole: 'STAFF' },
@@ -43,6 +45,9 @@ function isPrincipalAuthorizedForEvent(principal, event) {
 
   if (principal.principalType === 'CUSTOMER') {
     if (event.type === 'menu.availability_changed') return true;
+    if (event.type === 'digital_order.updated' && principal.guestSessionId && event.payload?.guestSessionId) {
+      return principal.guestSessionId === event.payload.guestSessionId;
+    }
     if (event.type === 'order.updated' && principal.tableSessionId && event.tableSessionId) {
       return principal.tableSessionId === event.tableSessionId;
     }

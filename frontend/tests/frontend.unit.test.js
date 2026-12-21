@@ -2032,4 +2032,43 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(gridCode.includes('{activeGroupCount}/{totalGroups} active'), 'Shows X/Y active groups count');
     });
   });
+
+  // ==========================================================================
+  // SUITE 37: QR DIGITAL MENU & WAITER-APPROVED ORDERING UI
+  // ==========================================================================
+  describe('Suite 37: QR Digital Menu & Waiter-Approved Ordering UI', () => {
+    it('37.1 App.jsx routes /menu/:tableToken without staff authentication', () => {
+      const appCode = fs.readFileSync(path.join(__dirname, '../src/App.jsx'), 'utf8');
+      assert.ok(appCode.includes("pathname.startsWith('/menu/')"), 'Detects /menu/:tableToken path');
+      assert.ok(appCode.includes('<PublicDigitalMenu'), 'Renders PublicDigitalMenu');
+    });
+
+    it('37.2 AdminDashboard includes Digital Menu sidebar tab wired to DigitalMenuAdmin', () => {
+      const adminCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/AdminDashboard.jsx'), 'utf8');
+      const dmAdminCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/DigitalMenuAdmin.jsx'), 'utf8');
+      assert.ok(adminCode.includes("'digital_menu'"), 'Includes digital_menu page key');
+      assert.ok(adminCode.includes('<DigitalMenuAdmin'), 'Renders DigitalMenuAdmin');
+      assert.ok(dmAdminCode.includes('Table QR Codes'), 'Includes Table QR Codes tab');
+      assert.ok(dmAdminCode.includes('Menu Management'), 'Includes Menu Management tab');
+      assert.ok(dmAdminCode.includes('Settings'), 'Includes Settings tab');
+    });
+
+    it('37.3 WaiterView includes Incoming Orders modal & real-time digital_order subscriptions, while CashierTableView does not approve QR orders', () => {
+      const waiterCode = fs.readFileSync(path.join(__dirname, '../src/components/waiter/WaiterView.jsx'), 'utf8');
+      const modalCode = fs.readFileSync(path.join(__dirname, '../src/components/waiter/WaiterIncomingOrdersModal.jsx'), 'utf8');
+      const cashierCode = fs.readFileSync(path.join(__dirname, '../src/components/cashier/CashierTableView.jsx'), 'utf8');
+      assert.ok(waiterCode.includes('<WaiterIncomingOrdersModal'), 'WaiterView mounts WaiterIncomingOrdersModal');
+      assert.ok(waiterCode.includes("'digital_order.created'"), 'Subscribes to digital_order.created');
+      assert.ok(modalCode.includes('Approve &amp; Send KOT'), 'Waiter modal has Approve & Send KOT button');
+      assert.ok(!cashierCode.includes('WaiterIncomingOrdersModal'), 'Cashier view does not manage QR order approvals');
+    });
+
+    it('37.4 PublicDigitalMenu handles table confirmation, cart, tracking, and revision confirmation', () => {
+      const pubCode = fs.readFileSync(path.join(__dirname, '../src/components/menu/PublicDigitalMenu.jsx'), 'utf8');
+      assert.ok(pubCode.includes('api.publicMenu.confirmTable'), 'Calls confirmTable');
+      assert.ok(pubCode.includes('api.publicMenu.submitOrder'), 'Calls submitOrder');
+      assert.ok(pubCode.includes('api.publicMenu.confirmRevision'), 'Calls confirmRevision');
+      assert.ok(pubCode.includes('Awaiting Waiter Approval'), 'Displays Awaiting Waiter Approval status');
+    });
+  });
 });
