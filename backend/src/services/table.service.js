@@ -287,8 +287,8 @@ async function listTables(companyId, dbPool = pool) {
       status,
       activeGroupCount,
       occupiedSummary: `${activeGroupCount}/${t.billingGroupCount}`,
-      totalOrderAmount: totalOrderAmount.toFixed(2),
-      totalOrderedItemsCount,
+      totalOrderAmount: t.billingGroupCount === 1 ? totalOrderAmount.toFixed(2) : null,
+      totalOrderedItemsCount: t.billingGroupCount === 1 ? totalOrderedItemsCount : 0,
       activeSession: singleActiveSession
     };
   });
@@ -1326,7 +1326,7 @@ async function reopenTableOrder(companyId, sessionId, userId, dbPool = pool) {
  * Atomically creates and settles the invoice, records payments, deducts inventory stock,
  * marks table session as COMPLETED, and safely sets table status back to AVAILABLE!
  */
-async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, idempotencyKey, counterCode = 'COUNTER-01', customerName, customer_name }) {
+async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, idempotencyKey, counterCode = 'COUNTER-01', customerName, customer_name, expectedBillingGroupId = null }) {
   const client = await pool.connect();
 
   try {
@@ -1335,7 +1335,8 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
     // 1. Lock and validate table session
     const sessionRes = await client.query(
       `SELECT s.id, s.company_id, s.table_id, s.billing_group_id, s.waiter_id, s.status, s.closed_at, s.invoice_id,
-              t.table_number, COALESCE(s.group_label_snapshot, t.name) AS table_name
+              t.table_number, COALESCE(t.billing_group_count, 1)::INT AS billing_group_count,
+              COALESCE(s.group_label_snapshot, t.name) AS table_name
        FROM table_sessions s
        JOIN restaurant_tables t ON s.table_id = t.id
        WHERE s.id = $1 AND s.company_id = $2
@@ -1348,6 +1349,22 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
     }
 
     const session = sessionRes.rows[0];
+
+    if (Number(session.billing_group_count || 1) > 1 && !expectedBillingGroupId) {
+      throw new TableError(
+        'Billing group identity is required to checkout a multi-group table session.',
+        'BILLING_GROUP_REQUIRED',
+        400
+      );
+    }
+
+    if (expectedBillingGroupId && session.billing_group_id !== expectedBillingGroupId) {
+      throw new TableError(
+        'Selected billing group does not match the target table session.',
+        'BILLING_GROUP_MISMATCH',
+        409
+      );
+    }
 
     if (session.closed_at) {
       throw new TableError('Table session is already closed and settled.', 'SESSION_ALREADY_CLOSED', 400);

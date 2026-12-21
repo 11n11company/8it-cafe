@@ -159,7 +159,7 @@ export function TableGrid({
             const isMultiGroup = Number(table.billingGroupCount || 1) > 1;
             const activeGroupCount = Number(table.activeGroupCount || (table.activeSession ? 1 : 0));
             const totalGroups = Number(table.billingGroupCount || 1);
-            const session = table.activeSession || (isMultiGroup && activeGroupCount > 0 ? { currentOrderAmount: table.totalOrderAmount } : null);
+            const session = isMultiGroup ? null : table.activeSession;
             const statusKey = (table.status || (session ? 'OCCUPIED' : 'AVAILABLE')).toUpperCase();
             const style = STATUS_STYLES[statusKey] || STATUS_STYLES.AVAILABLE;
             const isSelected = selectedTableId === table.id;
@@ -232,14 +232,6 @@ export function TableGrid({
                           {activeGroupCount}/{totalGroups} active
                         </span>
                       </div>
-                      {activeGroupCount > 0 && (
-                        <div className="table-meta-row">
-                          <span className="meta-label">Items</span>
-                          <span className="meta-value items-badge" style={{ color: style.textColor }}>
-                            {table.totalOrderedItemsCount || 0} items
-                          </span>
-                        </div>
-                      )}
                       {hasUnsent && (
                         <div className="table-unsent-badge">
                           Unsent Kitchen Items
@@ -285,16 +277,8 @@ export function TableGrid({
                     borderTop: session ? `1px dashed ${style.borderColor}` : 'none'
                   }}
                 >
-                  {isMultiGroup && activeGroupCount > 0 ? (
-                    <div className="table-footer-amount">
-                      <span className="amount-label">Total Active</span>
-                      <span
-                        className="amount-val"
-                        style={{ color: style.amountColor || style.numberColor }}
-                      >
-                        ₹{table.totalOrderAmount || '0.00'}
-                      </span>
-                    </div>
+                  {isMultiGroup ? (
+                    <div className="table-footer-prompt" />
                   ) : session ? (
                     <div className="table-footer-amount">
                       <span className="amount-label">Current Bill</span>

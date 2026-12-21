@@ -56,6 +56,7 @@ export function CashierTableView({ company, onOpenPos = null }) {
   const lastItemsFingerprintRef = useRef('');
 
   const floorInFlightRef = useRef(false);
+  const detailsRequestSeqRef = useRef(0);
 
   // Fetch tables list
   const fetchTables = useCallback(async (reqOpts = {}) => {
@@ -125,9 +126,11 @@ export function CashierTableView({ company, onOpenPos = null }) {
     }
 
     // Only show full loading spinner if there are no session details loaded yet (first open)
-    if (!isBackground && !sessionDetailsRef.current) {
+    if (!isBackground) {
       setLoadingDetails(true);
     }
+
+    const reqSeq = ++detailsRequestSeqRef.current;
 
     try {
       const reqOpts = {
@@ -139,13 +142,21 @@ export function CashierTableView({ company, onOpenPos = null }) {
         api.tables.listKots(targetSession.id).catch(() => ({ data: [] }))
       ]);
 
+      // Discard stale out-of-order response if user switched table/group while request was in flight
+      if (reqSeq !== detailsRequestSeqRef.current) return;
+      if (targetGroupId && selectedBillingGroupIdRef.current && selectedBillingGroupIdRef.current !== targetGroupId) return;
+
       const detailedTable = tableRes.data;
       if (!detailedTable || !detailedTable.activeSession) {
-        setSelectedTable(table);
+        setSelectedTable((prev) => (prev && prev.id === table.id ? { ...prev, ...detailedTable, activeSession: null } : table));
         setSessionDetails(null);
         setKotsList([]);
         setCalcPreview(null);
         lastItemsFingerprintRef.current = '';
+        return;
+      }
+
+      if (targetGroupId && detailedTable.activeSession.billingGroupId !== targetGroupId) {
         return;
       }
 
@@ -155,9 +166,9 @@ export function CashierTableView({ company, onOpenPos = null }) {
       setKotsList(kotRes.data || []);
 
       const items = detailedTable.activeSession.items || [];
-      const newFingerprint = items.map((it) => `${it.productId}:${it.quantity}:${it.unitPrice}`).join('|');
+      const newFingerprint = `${detailedTable.activeSession.id}|` + items.map((it) => `${it.productId}:${it.quantity}:${it.unitPrice}`).join('|');
 
-      // Only re-calculate tax preview when items actually change
+      // Only re-calculate tax preview when session or items actually change
       if (newFingerprint !== lastItemsFingerprintRef.current) {
         lastItemsFingerprintRef.current = newFingerprint;
 
@@ -170,8 +181,10 @@ export function CashierTableView({ company, onOpenPos = null }) {
 
           try {
             const previewRes = await api.billing.calculateCartPreview(previewItems);
+            if (reqSeq !== detailsRequestSeqRef.current) return;
             setCalcPreview(previewRes.data || null);
           } catch {
+            if (reqSeq !== detailsRequestSeqRef.current) return;
             const subtotal = items.reduce((s, it) => s + (Number(it.unitPrice) * it.quantity), 0);
             setCalcPreview({
               subtotalGross: subtotal.toFixed(2),
@@ -226,12 +239,20 @@ export function CashierTableView({ company, onOpenPos = null }) {
 
     const unsubRealtime = subscribeRealtime(
       ['table.updated', 'order.updated', 'kot.created', 'kot.cancelled', 'sale.completed', 'realtime.resync'],
-      () => {
+      (evt) => {
         fetchTables({ noRetry: true });
         const currentTable = selectedTableRef.current;
+        if (!currentTable) return;
+
+        // Ignore events explicitly belonging to a different billing group or table
+        if (evt.type !== 'realtime.resync') {
+          if (evt.tableId && evt.tableId !== currentTable.id) return;
+          if (selectedBillingGroupIdRef.current && evt.billingGroupId && evt.billingGroupId !== selectedBillingGroupIdRef.current) return;
+        }
+
         if (checkoutModalOpenRef.current) {
           pendingRefreshRef.current = true;
-        } else if (currentTable) {
+        } else {
           loadTableDetails(currentTable, true);
         }
       }
@@ -269,6 +290,16 @@ export function CashierTableView({ company, onOpenPos = null }) {
     };
   }, [fetchTables, loadTableDetails, isRealtimeConnected, subscribeRealtime]);
 
+  const resetDrawerState = () => {
+    detailsRequestSeqRef.current += 1;
+    setSelectedTable(null);
+    setSelectedBillingGroupId(null);
+    setSessionDetails(null);
+    setKotsList([]);
+    setCalcPreview(null);
+    lastItemsFingerprintRef.current = '';
+  };
+
   // Handle table click from grid
   const handleSelectTable = (table) => {
     if (Number(table.billingGroupCount || 1) > 1) {
@@ -281,6 +312,9 @@ export function CashierTableView({ company, onOpenPos = null }) {
     }
     lastItemsFingerprintRef.current = '';
     setSelectedBillingGroupId(null);
+    setSessionDetails(null);
+    setKotsList([]);
+    setCalcPreview(null);
     setSelectedTable(table);
     loadTableDetails(table, false, null);
   };
@@ -289,8 +323,13 @@ export function CashierTableView({ company, onOpenPos = null }) {
     const latestTable = tables.find((t) => t.id === groupSelectorTable?.id) || groupSelectorTable;
     if (!latestTable) return;
     setGroupSelectorTable(null);
+    detailsRequestSeqRef.current += 1;
     lastItemsFingerprintRef.current = '';
+    setSessionDetails(null);
+    setKotsList([]);
+    setCalcPreview(null);
     setSelectedBillingGroupId(group.id);
+    selectedBillingGroupIdRef.current = group.id;
     const enriched = {
       ...latestTable,
       selectedBillingGroupId: group.id,
@@ -308,8 +347,7 @@ export function CashierTableView({ company, onOpenPos = null }) {
     setReleasing(true);
     try {
       await api.tables.release(sessionDetails.id);
-      setSelectedTable(null);
-      setSessionDetails(null);
+      resetDrawerState();
       fetchTables();
     } catch (err) {
       alert(err.message || 'Could not release this table.');
@@ -321,8 +359,7 @@ export function CashierTableView({ company, onOpenPos = null }) {
   // Checkout completed callback: Thermal print job is dispatched by backend queue to Android Print Agent
   const handleCheckoutSuccess = (invoice) => {
     setCheckoutModalOpen(false);
-    setSelectedTable(null);
-    setSessionDetails(null);
+    resetDrawerState();
     fetchTables();
     setLastSettledInvoice(invoice);
     setPrintNotification({
@@ -436,10 +473,7 @@ export function CashierTableView({ company, onOpenPos = null }) {
                 <button
                   type="button"
                   className="drawer-close-btn"
-                  onClick={() => {
-                    setSelectedTable(null);
-                    setSelectedBillingGroupId(null);
-                  }}
+                  onClick={resetDrawerState}
                 >
                   ✕
                 </button>
@@ -573,15 +607,22 @@ export function CashierTableView({ company, onOpenPos = null }) {
                         <button
                           type="button"
                           className="btn-collect-payment"
+                          disabled={
+                            loadingDetails ||
+                            !calcPreview ||
+                            !sessionDetails?.id ||
+                            (Number(selectedTable?.billingGroupCount || 1) > 1 &&
+                              (!selectedBillingGroupId || sessionDetails?.billingGroupId !== selectedBillingGroupId))
+                          }
                           onClick={() => setCheckoutModalOpen(true)}
                         >
-                          <span>COMPLETE PAYMENT</span>
+                          <span>{loadingDetails ? 'LOADING...' : 'COMPLETE PAYMENT'}</span>
                         </button>
                       )}
                       <button
                         type="button"
                         className="btn-back-to-tables"
-                        onClick={() => setSelectedTable(null)}
+                        onClick={resetDrawerState}
                         style={{
                           marginTop: '8px',
                           width: '100%',
@@ -624,6 +665,7 @@ export function CashierTableView({ company, onOpenPos = null }) {
           calculation={calcPreview}
           onCheckoutSuccess={handleCheckoutSuccess}
           activeTableSessionId={sessionDetails.id}
+          expectedBillingGroupId={Number(selectedTable?.billingGroupCount || 1) > 1 ? selectedBillingGroupId : null}
         />
       )}
 

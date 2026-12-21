@@ -362,11 +362,40 @@ describe('Multi-Session Table Billing Integration Tests', () => {
     });
     const grandA = Number(prevARes.body?.data?.grandTotal || 360);
 
+    const gAId = tblRes.body.data.billingGroups[0].id;
+    const gBId = tblRes.body.data.billingGroups[1].id;
+
+    // Missing expectedBillingGroupId on multi-group checkout must be rejected (400)
+    const missingGroupChk = await apiRequest(`/api/v1/tables/sessions/${sessionAId}/checkout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: {
+        tenders: [{ method: 'CASH', amount: grandA, tenderedAmount: grandA }],
+        idempotencyKey: `chk-4a-missing-${Date.now()}`
+      }
+    });
+    assert.equal(missingGroupChk.status, 400);
+    assert.equal(missingGroupChk.body.error.code, 'BILLING_GROUP_REQUIRED');
+
+    // Mismatched expectedBillingGroupId (passing 4B's group ID for 4A's session) must be rejected (409)
+    const mismatchGroupChk = await apiRequest(`/api/v1/tables/sessions/${sessionAId}/checkout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: {
+        expectedBillingGroupId: gBId,
+        tenders: [{ method: 'CASH', amount: grandA, tenderedAmount: grandA }],
+        idempotencyKey: `chk-4a-mismatch-${Date.now()}`
+      }
+    });
+    assert.equal(mismatchGroupChk.status, 409);
+    assert.equal(mismatchGroupChk.body.error.code, 'BILLING_GROUP_MISMATCH');
+
     const c0 = Date.now();
     const chkA = await apiRequest(`/api/v1/tables/sessions/${sessionAId}/checkout`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
+        expectedBillingGroupId: gAId,
         tenders: [{ method: 'CASH', amount: grandA, tenderedAmount: grandA }],
         idempotencyKey: `chk-4a-${Date.now()}`
       }
@@ -396,6 +425,7 @@ describe('Multi-Session Table Billing Integration Tests', () => {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
+        expectedBillingGroupId: gBId,
         tenders: [{ method: 'UPI', amount: grandB }],
         idempotencyKey: `chk-4b-${Date.now()}`
       }
@@ -478,6 +508,7 @@ describe('Multi-Session Table Billing Integration Tests', () => {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
+        expectedBillingGroupId: convRes.body.data.billingGroups[0].id,
         tenders: [{ method: 'CASH', amount: grand1A, tenderedAmount: grand1A }],
         idempotencyKey: `chk-1a-${Date.now()}`
       }

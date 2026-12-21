@@ -92,6 +92,7 @@ export function CheckoutModal({
   activeDraftInvoiceId = null,
   activeDraftInvoiceNumber = null,
   activeTableSessionId = null,
+  expectedBillingGroupId = null,
   orderType = 'PARCEL',
   parcelOrderNumber = null
 }) {
@@ -285,7 +286,11 @@ export function CheckoutModal({
       if (activeTableSessionId) {
         const checkoutRes = await api.tables.checkout(
           activeTableSessionId,
-          { tenders, customerName: cleanCustomerName },
+          {
+            tenders,
+            customerName: cleanCustomerName,
+            ...(expectedBillingGroupId ? { expectedBillingGroupId } : {})
+          },
           idempotencyKey
         );
         settledInvoice = checkoutRes.data?.invoice || checkoutRes.invoice || checkoutRes.data || checkoutRes;

@@ -273,7 +273,7 @@ function createTableRouter(dependencies = {}) {
         const sessionId = req.params.sessionId;
         const cashierId = req.user.id;
 
-        const { tenders, counterCode, customerName, customer_name } = req.body || {};
+        const { tenders, counterCode, customerName, customer_name, expectedBillingGroupId } = req.body || {};
 
         const checkoutResult = await checkoutTableSession(
           companyId,
@@ -283,7 +283,8 @@ function createTableRouter(dependencies = {}) {
             tenders,
             idempotencyKey,
             counterCode,
-            customerName: customerName || customer_name
+            customerName: customerName || customer_name,
+            expectedBillingGroupId: expectedBillingGroupId || null
           },
           dbPool
         );
