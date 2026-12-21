@@ -416,6 +416,8 @@ async function getSessionItems(companyId, sessionId, dbPool = pool) {
      FROM table_order_items i
      LEFT JOIN kots k ON i.kot_id = k.id
      WHERE i.session_id = $1 AND i.company_id = $2
+       AND i.kot_status != 'CANCELLED'
+       AND i.quantity > 0
      ORDER BY i.created_at ASC`,
     [sessionId, companyId]
   );

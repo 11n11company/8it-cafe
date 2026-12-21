@@ -516,4 +516,135 @@ describe('Multi-Session Table Billing Integration Tests', () => {
     assert.equal(chk1A.status, 200);
     assert.equal(chk1A.body.data.invoice.table_number_snapshot, 'Table 1A');
   });
+
+  it('7. Excludes CANCELLED items from getTableById activeSession.items & totalAmount while preserving KOT history', async () => {
+    const tblRes = await apiRequest(`/api/v1/tables/${multiTableId}`, {
+      headers: { Authorization: `Bearer ${waiterToken}` }
+    });
+    const gA = tblRes.body.data.billingGroups[0];
+    const gB = tblRes.body.data.billingGroups[1];
+
+    const openA = await apiRequest(`/api/v1/tables/${multiTableId}/open`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { billingGroupId: gA.id }
+    });
+    const openB = await apiRequest(`/api/v1/tables/${multiTableId}/open`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { billingGroupId: gB.id }
+    });
+    const sA = openA.body.data.sessionId;
+    const sB = openB.body.data.sessionId;
+
+    // Group A: add 2 items (180 + 240 = 420), send KOT, then cancel the 180 item
+    await apiRequest(`/api/v1/tables/sessions/${sA}/items`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { items: [{ productId: prodLatteId, quantity: 1 }, { productId: prodSandwichId, quantity: 1 }] }
+    });
+    await apiRequest(`/api/v1/tables/sessions/${sA}/send-kot`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` }
+    });
+
+    // Group B: add 1 item (180), send KOT
+    await apiRequest(`/api/v1/tables/sessions/${sB}/items`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { items: [{ productId: prodLatteId, quantity: 1 }] }
+    });
+    await apiRequest(`/api/v1/tables/sessions/${sB}/send-kot`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` }
+    });
+
+    const beforeCancel = await apiRequest(`/api/v1/tables/${multiTableId}?billingGroupId=${gA.id}`, {
+      headers: { Authorization: `Bearer ${cashierToken}` }
+    });
+    const latteItem = beforeCancel.body.data.activeSession.items.find((i) => i.productId === prodLatteId);
+    assert.ok(latteItem);
+
+    // Cancel Latte on Group A
+    const cancelRes = await apiRequest(`/api/v1/tables/sessions/${sA}/cancel`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: { reason: 'Customer cancelled latte', items: [{ itemId: latteItem.id, quantity: 1 }] }
+    });
+    assert.equal(cancelRes.status, 200);
+
+    // Verify getTableById for Group A now shows ONLY Sandwich (1 item, 240.00), matching group selector
+    const afterCancelA = await apiRequest(`/api/v1/tables/${multiTableId}?billingGroupId=${gA.id}`, {
+      headers: { Authorization: `Bearer ${cashierToken}` }
+    });
+    assert.equal(afterCancelA.body.data.activeSession.items.length, 1);
+    assert.equal(afterCancelA.body.data.activeSession.orderedItemsCount, 1);
+    assert.equal(afterCancelA.body.data.activeSession.totalAmount, '240.00');
+
+    // Verify KOT history is still preserved
+    const kotsA = await apiRequest(`/api/v1/tables/sessions/${sA}/kots`, {
+      headers: { Authorization: `Bearer ${cashierToken}` }
+    });
+    assert.equal(kotsA.body.data.length, 1);
+
+    // Verify Group B is completely unaffected (1 item, 180.00)
+    const afterCancelB = await apiRequest(`/api/v1/tables/${multiTableId}?billingGroupId=${gB.id}`, {
+      headers: { Authorization: `Bearer ${cashierToken}` }
+    });
+    assert.equal(afterCancelB.body.data.activeSession.items.length, 1);
+    assert.equal(afterCancelB.body.data.activeSession.totalAmount, '180.00');
+
+    // Partial cancellation & additional KOT on Group B before checkout:
+    // Add 2 Sandwiches (480) to Group B, send additional KOT, cancel 1 Sandwich -> Group B has 1 Latte (180) + 1 Sandwich (240) = 420
+    await apiRequest(`/api/v1/tables/sessions/${sB}/items`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { items: [{ productId: prodSandwichId, quantity: 2 }] }
+    });
+    const addKotB = await apiRequest(`/api/v1/tables/sessions/${sB}/send-kot`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` }
+    });
+    assert.equal(addKotB.status, 201);
+    assert.equal(addKotB.body.data.isAdditional, true);
+
+    const bDetail = await apiRequest(`/api/v1/tables/${multiTableId}?billingGroupId=${gB.id}`, {
+      headers: { Authorization: `Bearer ${cashierToken}` }
+    });
+    const sandItemB = bDetail.body.data.activeSession.items.find((i) => i.productId === prodSandwichId);
+    const partialCancelB = await apiRequest(`/api/v1/tables/sessions/${sB}/cancel`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: { reason: 'Reduce sandwich qty', items: [{ itemId: sandItemB.id, quantity: 1 }] }
+    });
+    assert.equal(partialCancelB.status, 200);
+
+    // Verify Group B reflects 180 + 240 = 420.00 (2 items), while Group A remains 240.00
+    const afterPartialB = await apiRequest(`/api/v1/tables/${multiTableId}?billingGroupId=${gB.id}`, {
+      headers: { Authorization: `Bearer ${cashierToken}` }
+    });
+    assert.equal(afterPartialB.body.data.activeSession.orderedItemsCount, 2);
+    assert.equal(afterPartialB.body.data.activeSession.totalAmount, '420.00');
+
+    // Cleanly checkout both and verify printed RECEIPT print_jobs exclude cancelled items
+    const chk7A = await apiRequest(`/api/v1/tables/sessions/${sA}/checkout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: { expectedBillingGroupId: gA.id, tenders: [{ method: 'CASH', amount: 240, tenderedAmount: 240 }], idempotencyKey: `chk-7a-${Date.now()}` }
+    });
+    assert.equal(chk7A.status, 200);
+    assert.equal(Number(chk7A.body.data.invoice.grand_total), 240);
+
+    const chk7B = await apiRequest(`/api/v1/tables/sessions/${sB}/checkout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: { expectedBillingGroupId: gB.id, tenders: [{ method: 'CASH', amount: 420, tenderedAmount: 420 }], idempotencyKey: `chk-7b-${Date.now()}` }
+    });
+    assert.equal(chk7B.status, 200);
+    assert.equal(Number(chk7B.body.data.invoice.grand_total), 420);
+
+    const rcptA = await pool.query(`SELECT payload FROM print_jobs WHERE invoice_id = $1 AND job_type = 'RECEIPT' LIMIT 1`, [chk7A.body.data.invoice.id]);
+    assert.equal(rcptA.rows[0].payload.items.length, 1);
+    assert.equal(Number(rcptA.rows[0].payload.grandTotal), 240);
+  });
 });

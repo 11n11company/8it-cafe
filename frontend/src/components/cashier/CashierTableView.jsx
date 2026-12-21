@@ -160,12 +160,20 @@ export function CashierTableView({ company, onOpenPos = null }) {
         return;
       }
 
+      const activeItems = (detailedTable.activeSession.items || []).filter(
+        (it) => it.kotStatus !== 'CANCELLED' && Number(it.quantity || 0) > 0
+      );
+      const sanitizedSession = {
+        ...detailedTable.activeSession,
+        items: activeItems
+      };
+
       // Update states smoothly without unmounting or flickering
-      setSelectedTable((prev) => (prev && prev.id === table.id ? { ...prev, ...detailedTable } : detailedTable));
-      setSessionDetails(detailedTable.activeSession);
+      setSelectedTable((prev) => (prev && prev.id === table.id ? { ...prev, ...detailedTable, activeSession: sanitizedSession } : { ...detailedTable, activeSession: sanitizedSession }));
+      setSessionDetails(sanitizedSession);
       setKotsList(kotRes.data || []);
 
-      const items = detailedTable.activeSession.items || [];
+      const items = activeItems;
       const newFingerprint = `${detailedTable.activeSession.id}|` + items.map((it) => `${it.productId}:${it.quantity}:${it.unitPrice}`).join('|');
 
       // Only re-calculate tax preview when session or items actually change
