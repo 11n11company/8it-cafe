@@ -518,6 +518,22 @@ async function openTableSession(companyId, tableId, waiterId, options = {}, clie
       throw new TableError(`${targetGroup.display_label} is already occupied by another session.`, 'TABLE_ALREADY_OCCUPIED', 409);
     }
 
+    if (!options.allowQrApproval) {
+      const qrRes = await dbClient.query(
+        `SELECT id FROM qr_order_requests
+         WHERE requested_billing_group_id = $1
+           AND company_id = $2
+           AND is_initial_reservation = TRUE
+           AND status IN ('PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER')
+           AND expires_at > CURRENT_TIMESTAMP
+         LIMIT 1`,
+        [targetGroup.id, companyId]
+      );
+      if (qrRes.rows.length > 0) {
+        throw new TableError(`${targetGroup.display_label} is reserved for an incoming QR menu order awaiting waiter approval.`, 'GROUP_RESERVED', 409);
+      }
+    }
+
     const guestCount = Math.max(1, parseInt(options.guestCount || 2, 10));
     const notes = options.notes ? String(options.notes).trim() : null;
 
@@ -1430,13 +1446,25 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
       [settledInvoice.id, sessionId]
     );
 
-    // Invalidate any QR guest sessions bound to this closed table session
-    await client.query(
+    // Invalidate any QR guest sessions bound to this closed table session and expire their pending requests
+    const closedGsRes = await client.query(
       `UPDATE qr_guest_sessions
        SET is_active = FALSE
-       WHERE authorized_table_session_id = $1 AND company_id = $2`,
+       WHERE authorized_table_session_id = $1 AND company_id = $2
+       RETURNING id`,
       [sessionId, companyId]
     );
+    if (closedGsRes.rows.length > 0) {
+      const gsIds = closedGsRes.rows.map((r) => r.id);
+      await client.query(
+        `UPDATE qr_order_requests
+         SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP
+         WHERE qr_guest_session_id = ANY($1::uuid[])
+           AND company_id = $2
+           AND status IN ('PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER')`,
+        [gsIds, companyId]
+      );
+    }
 
     // Ensure settled invoice has order_type = 'DINE_IN' and table references
     await client.query(
@@ -2088,12 +2116,24 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
     }
 
     if (isFullCancel) {
-      await client.query(
+      const cancelGsRes = await client.query(
         `UPDATE qr_guest_sessions
          SET is_active = FALSE
-         WHERE authorized_table_session_id = $1 AND company_id = $2`,
+         WHERE authorized_table_session_id = $1 AND company_id = $2
+         RETURNING id`,
         [sessionId, companyId]
       );
+      if (cancelGsRes.rows.length > 0) {
+        const gsIds = cancelGsRes.rows.map((r) => r.id);
+        await client.query(
+          `UPDATE qr_order_requests
+           SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP
+           WHERE qr_guest_session_id = ANY($1::uuid[])
+             AND company_id = $2
+             AND status IN ('PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER')`,
+          [gsIds, companyId]
+        );
+      }
     }
 
     await client.query(

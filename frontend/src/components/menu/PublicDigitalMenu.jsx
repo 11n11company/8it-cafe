@@ -64,15 +64,35 @@ function DietaryBadge({ type }) {
 
 export function PublicDigitalMenu({ tableToken }) {
   const storageKey = `8it_qr_guest_${tableToken}`;
+  const readStoredToken = () => {
+    try {
+      return localStorage.getItem(storageKey) || sessionStorage.getItem(storageKey) || null;
+    } catch {
+      return null;
+    }
+  };
+  const writeStoredToken = (tok) => {
+    try {
+      if (tok) {
+        localStorage.setItem(storageKey, tok);
+        sessionStorage.setItem(storageKey, tok);
+      } else {
+        localStorage.removeItem(storageKey);
+        sessionStorage.removeItem(storageKey);
+      }
+    } catch { /* ignore */ }
+  };
+
   const [phase, setPhase] = useState('loading'); // 'loading' | 'error' | 'confirm_table' | 'menu'
   const [errorMsg, setErrorMsg] = useState('');
 
   const [tableInfo, setTableInfo] = useState(null);
   const [selectedGroupId, setSelectedGroupId] = useState(null); // null = 'Not sure — ask waiter'
-  const [guestToken, setGuestToken] = useState(() => {
-    try { return sessionStorage.getItem(storageKey) || null; } catch { return null; }
-  });
+  const [guestToken, setGuestToken] = useState(readStoredToken);
   const [confirmedSession, setConfirmedSession] = useState(null);
+  const [sessionMeta, setSessionMeta] = useState(null);
+  const [currentBill, setCurrentBill] = useState(null);
+  const [isRestoredVisit, setIsRestoredVisit] = useState(false);
 
   const [catalog, setCatalog] = useState({ categories: [], products: [] });
   const [activeCategoryId, setActiveCategoryId] = useState('ALL');
@@ -88,17 +108,88 @@ export function PublicDigitalMenu({ tableToken }) {
   const [orders, setOrders] = useState([]);
 
   const idempKeyRef = useRef(generateUUID());
+  const sessionReqSeqRef = useRef(0);
 
-  // 1. Resolve QR token on mount
+  const fetchOrders = useCallback(async (tok = guestToken) => {
+    if (!tok) return;
+    const reqSeq = ++sessionReqSeqRef.current;
+    try {
+      const res = await api.publicMenu.getSession(tableToken, tok);
+      if (reqSeq !== sessionReqSeqRef.current) return;
+      const data = res?.data || {};
+      setSessionMeta(data.session || null);
+      setCurrentBill(data.currentBill || null);
+      setOrders(data.orders || []);
+      if (data.session?.authorizedBillingGroupId) {
+        setSelectedGroupId(data.session.authorizedBillingGroupId);
+      }
+    } catch (err) {
+      if (reqSeq !== sessionReqSeqRef.current) return;
+      if (err?.status === 401) {
+        writeStoredToken(null);
+        setGuestToken(null);
+        setConfirmedSession(null);
+        setSessionMeta(null);
+        setCurrentBill(null);
+        setOrders([]);
+        setIsRestoredVisit(false);
+        setErrorMsg(err.message || 'Your table bill has been closed. Please confirm your table for a new order.');
+        try {
+          const fresh = await api.publicMenu.resolveTable(tableToken, null);
+          setTableInfo(fresh.data);
+          const avail = (fresh.data.billingGroups || []).filter((g) => g.isAvailable);
+          if (fresh.data.billingGroupCount === 1 && avail[0]) {
+            setSelectedGroupId(avail[0].id);
+          } else {
+            setSelectedGroupId(avail[0]?.id || null);
+          }
+          setPhase('confirm_table');
+        } catch {
+          setPhase('error');
+        }
+      }
+    }
+  }, [tableToken, guestToken]);
+
+  // 1. Resolve QR token on mount & auto-restore active/reserved session if guestToken persists
   useEffect(() => {
     let mounted = true;
     (async () => {
       try {
-        const res = await api.publicMenu.resolveTable(tableToken);
+        const storedTok = readStoredToken();
+        const res = await api.publicMenu.resolveTable(tableToken, storedTok);
         if (!mounted) return;
-        setTableInfo(res.data);
-        if (res.data.billingGroupCount === 1 && res.data.billingGroups?.[0]) {
-          setSelectedGroupId(res.data.billingGroups[0].id);
+        const info = res.data;
+        setTableInfo(info);
+
+        if (info.restoredSession) {
+          const restored = info.restoredSession;
+          setGuestToken(restored.guestToken);
+          setConfirmedSession(restored);
+          setSelectedGroupId(restored.authorizedBillingGroupId || restored.requestedBillingGroupId || null);
+          setIsRestoredVisit(true);
+          writeStoredToken(restored.guestToken);
+          const catRes = await api.publicMenu.getCatalog(tableToken);
+          if (!mounted) return;
+          setCatalog(catRes?.data || { categories: [], products: [] });
+          setPhase('menu');
+          fetchOrders(restored.guestToken);
+          return;
+        }
+
+        if (storedTok && !info.restoredSession) {
+          // Existing token had no active session or was invalidated
+          writeStoredToken(null);
+          setGuestToken(null);
+        }
+
+        const availGroups = (info.billingGroups || []).filter((g) => g.isAvailable);
+        if (info.billingGroupCount === 1 && availGroups[0]) {
+          setSelectedGroupId(availGroups[0].id);
+        } else if (availGroups.length > 0) {
+          setSelectedGroupId(availGroups[0].id);
+        } else {
+          setSelectedGroupId(null);
         }
         setPhase('confirm_table');
       } catch (err) {
@@ -109,16 +200,6 @@ export function PublicDigitalMenu({ tableToken }) {
     })();
     return () => { mounted = false; };
   }, [tableToken]);
-
-  const fetchOrders = useCallback(async (tok = guestToken) => {
-    if (!tok) return;
-    try {
-      const res = await api.publicMenu.listOrders(tableToken, tok);
-      setOrders(res?.data || []);
-    } catch {
-      // ignore transient errors
-    }
-  }, [tableToken, guestToken]);
 
   // 2. Confirm table & load menu catalog
   const handleConfirmTable = async () => {
@@ -133,7 +214,7 @@ export function PublicDigitalMenu({ tableToken }) {
       const sess = confRes.data;
       setGuestToken(sess.guestToken);
       setConfirmedSession(sess);
-      try { sessionStorage.setItem(storageKey, sess.guestToken); } catch { /* ignore */ }
+      writeStoredToken(sess.guestToken);
 
       const catRes = await api.publicMenu.getCatalog(tableToken);
       setCatalog(catRes?.data || { categories: [], products: [] });
@@ -141,6 +222,33 @@ export function PublicDigitalMenu({ tableToken }) {
       fetchOrders(sess.guestToken);
     } catch (err) {
       setErrorMsg(err.message || 'Could not confirm your table. Please try again.');
+      try {
+        const refreshed = await api.publicMenu.resolveTable(tableToken, guestToken);
+        setTableInfo(refreshed.data);
+      } catch { /* ignore */ }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRequestJoinGroup = async (groupId) => {
+    setSubmitting(true);
+    setErrorMsg('');
+    try {
+      const confRes = await api.publicMenu.confirmTable(tableToken, { requestedBillingGroupId: null }, guestToken);
+      const sess = confRes.data;
+      setGuestToken(sess.guestToken);
+      setConfirmedSession(sess);
+      writeStoredToken(sess.guestToken);
+      await api.publicMenu.requestJoin(tableToken, sess.guestToken, { billingGroupId: groupId });
+      const catRes = await api.publicMenu.getCatalog(tableToken);
+      setCatalog(catRes?.data || { categories: [], products: [] });
+      setPhase('menu');
+      setOrdersOpen(true);
+      setSubmitNotice('Phone link request sent to your waiter. Please wait for verification.');
+      await fetchOrders(sess.guestToken);
+    } catch (err) {
+      setErrorMsg(err.message || 'Could not send phone link request.');
     } finally {
       setSubmitting(false);
     }
@@ -254,7 +362,12 @@ export function PublicDigitalMenu({ tableToken }) {
   }
 
   if (phase === 'confirm_table' && tableInfo) {
+    const groups = tableInfo.billingGroups || [];
     const isMulti = Number(tableInfo.billingGroupCount || 1) > 1;
+    const availableGroups = groups.filter((g) => g.isAvailable);
+    const occupiedGroups = groups.filter((g) => g.occupancyStatus === 'OCCUPIED' || g.occupancyStatus === 'BILL_REQUESTED');
+    const allOccupied = groups.length > 0 && availableGroups.length === 0;
+
     return (
       <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', background: 'linear-gradient(180deg, #ECFDF5 0%, #F8FAFC 100%)', fontFamily: 'system-ui, sans-serif' }}>
         <div style={{ maxWidth: '420px', width: '100%', background: '#FFFFFF', borderRadius: '18px', padding: '28px 24px', boxShadow: '0 10px 30px rgba(10, 61, 41, 0.08)', border: '1px solid #D1FAE5' }}>
@@ -273,31 +386,52 @@ export function PublicDigitalMenu({ tableToken }) {
             </p>
           </div>
 
-          {isMulti && (
+          {allOccupied ? (
+            <div style={{ marginBottom: '18px', padding: '14px', borderRadius: '12px', background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', fontSize: '0.9rem', fontWeight: 600, textAlign: 'center' }}>
+              All seating groups at this table are currently occupied. Please contact your waiter.
+            </div>
+          ) : isMulti ? (
             <div style={{ marginBottom: '20px' }}>
               <div style={{ fontSize: '0.85rem', fontWeight: 700, color: '#334155', marginBottom: '8px' }}>
-                Select your seating group (optional):
+                Select your seating group:
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {tableInfo.billingGroups.map((g) => (
-                  <button
-                    key={g.id}
-                    type="button"
-                    onClick={() => setSelectedGroupId(g.id)}
-                    style={{
-                      padding: '12px 14px',
-                      borderRadius: '10px',
-                      border: selectedGroupId === g.id ? '2px solid #0A3D29' : '1px solid #CBD5E1',
-                      background: selectedGroupId === g.id ? '#ECFDF5' : '#FFFFFF',
-                      fontWeight: 700,
-                      color: '#0F172A',
-                      textAlign: 'left',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    {g.displayLabel}
-                  </button>
-                ))}
+                {groups.map((g) => {
+                  const disabled = !g.isAvailable;
+                  const statusLabel = g.occupancyStatus === 'RESERVED'
+                    ? 'Reserved — Awaiting Waiter Approval'
+                    : g.occupancyStatus === 'OCCUPIED'
+                      ? 'Occupied'
+                      : g.occupancyStatus === 'BILL_REQUESTED'
+                        ? 'Bill Requested'
+                        : 'Available';
+                  return (
+                    <button
+                      key={g.id}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => setSelectedGroupId(g.id)}
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: '10px',
+                        border: selectedGroupId === g.id && !disabled ? '2px solid #0A3D29' : '1px solid #CBD5E1',
+                        background: disabled ? '#F1F5F9' : (selectedGroupId === g.id ? '#ECFDF5' : '#FFFFFF'),
+                        fontWeight: 700,
+                        color: disabled ? '#94A3B8' : '#0F172A',
+                        textAlign: 'left',
+                        cursor: disabled ? 'not-allowed' : 'pointer',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center'
+                      }}
+                    >
+                      <span>{g.displayLabel}</span>
+                      <span style={{ fontSize: '0.75rem', fontWeight: 700, color: disabled ? '#B91C1C' : '#047857' }}>
+                        {statusLabel}
+                      </span>
+                    </button>
+                  );
+                })}
                 <button
                   type="button"
                   onClick={() => setSelectedGroupId(null)}
@@ -316,7 +450,7 @@ export function PublicDigitalMenu({ tableToken }) {
                 </button>
               </div>
             </div>
-          )}
+          ) : null}
 
           {errorMsg && (
             <div style={{ marginBottom: '12px', padding: '10px', borderRadius: '8px', background: '#FEF2F2', color: '#B91C1C', fontSize: '0.85rem' }}>
@@ -324,24 +458,56 @@ export function PublicDigitalMenu({ tableToken }) {
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={handleConfirmTable}
-            disabled={submitting}
-            style={{
-              width: '100%',
-              padding: '14px',
-              borderRadius: '12px',
-              border: 'none',
-              background: '#0A3D29',
-              color: '#FFFFFF',
-              fontSize: '1rem',
-              fontWeight: 700,
-              cursor: submitting ? 'wait' : 'pointer'
-            }}
-          >
-            {submitting ? 'Confirming...' : `Confirm Table ${tableInfo.tableNumber} & View Menu`}
-          </button>
+          {!allOccupied && (
+            <button
+              type="button"
+              onClick={handleConfirmTable}
+              disabled={submitting}
+              style={{
+                width: '100%',
+                padding: '14px',
+                borderRadius: '12px',
+                border: 'none',
+                background: '#0A3D29',
+                color: '#FFFFFF',
+                fontSize: '1rem',
+                fontWeight: 700,
+                cursor: submitting ? 'wait' : 'pointer'
+              }}
+            >
+              {submitting ? 'Confirming...' : `Confirm Table ${tableInfo.tableNumber} & View Menu`}
+            </button>
+          )}
+
+          {occupiedGroups.length > 0 && (
+            <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px dashed #CBD5E1' }}>
+              <div style={{ fontSize: '0.78rem', color: '#64748B', marginBottom: '6px', textAlign: 'center' }}>
+                Already seated with an active party? Ask your waiter to link this phone:
+              </div>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                {occupiedGroups.map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => handleRequestJoinGroup(g.id)}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: '8px',
+                      border: '1px solid #CBD5E1',
+                      background: '#F8FAFC',
+                      color: '#334155',
+                      fontSize: '0.78rem',
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Join {g.displayLabel}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -355,7 +521,7 @@ export function PublicDigitalMenu({ tableToken }) {
   });
 
   const activeOrdersCount = orders.filter((o) => o.status === 'PENDING_APPROVAL' || o.status === 'REVISION_PENDING_CUSTOMER').length;
-  const confirmedLabel = confirmedSession?.requestedGroupLabel || `Table ${tableInfo?.tableNumber}`;
+  const confirmedLabel = sessionMeta?.authorizedGroupLabel || confirmedSession?.authorizedGroupLabel || confirmedSession?.requestedGroupLabel || `Table ${tableInfo?.tableNumber}`;
 
   return (
     <div style={{ minHeight: '100vh', background: '#F8FAFC', paddingBottom: '90px', fontFamily: 'system-ui, sans-serif' }}>
@@ -365,7 +531,8 @@ export function PublicDigitalMenu({ tableToken }) {
           <div>
             <div style={{ fontWeight: 800, fontSize: '1.05rem', color: '#0A3D29' }}>{tableInfo?.brandName}</div>
             <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#047857' }}>
-              {confirmedLabel}
+              {isRestoredVisit ? `Welcome back — ${confirmedLabel}` : confirmedLabel}
+              {currentBill ? ` · Bill ₹${currentBill.grandTotal}` : ''}
             </div>
           </div>
           <button
@@ -375,14 +542,14 @@ export function PublicDigitalMenu({ tableToken }) {
               padding: '8px 12px',
               borderRadius: '999px',
               border: '1px solid #CBD5E1',
-              background: activeOrdersCount > 0 ? '#ECFDF5' : '#FFFFFF',
+              background: activeOrdersCount > 0 || currentBill ? '#ECFDF5' : '#FFFFFF',
               color: '#0A3D29',
               fontWeight: 700,
               fontSize: '0.82rem',
               cursor: 'pointer'
             }}
           >
-            My Orders ({orders.length})
+            Your Orders ({orders.length})
           </button>
         </div>
 
@@ -639,10 +806,38 @@ export function PublicDigitalMenu({ tableToken }) {
         <div onClick={() => setOrdersOpen(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.5)', zIndex: 50, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
           <div onClick={(e) => e.stopPropagation()} style={{ background: '#FFFFFF', width: '100%', maxWidth: '540px', borderTopLeftRadius: '18px', borderTopRightRadius: '18px', padding: '20px', maxHeight: '85vh', overflowY: 'auto' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-              <h3 style={{ margin: 0 }}>My Orders — {confirmedLabel}</h3>
+              <div>
+                <h3 style={{ margin: 0 }}>Your Orders — {confirmedLabel}</h3>
+                {isRestoredVisit && (
+                  <div style={{ fontSize: '0.8rem', color: '#047857', fontWeight: 700 }}>
+                    Welcome back — {confirmedLabel}
+                  </div>
+                )}
+              </div>
               <button type="button" onClick={() => setOrdersOpen(false)} style={{ background: 'none', border: 'none', fontSize: '1.2rem', cursor: 'pointer' }}>✕</button>
             </div>
-            {orders.length === 0 ? (
+
+            {currentBill && currentBill.items && currentBill.items.length > 0 && (
+              <div style={{ marginBottom: '16px', padding: '14px', borderRadius: '12px', background: '#ECFDF5', border: '1px solid #A7F3D0' }}>
+                <div style={{ fontSize: '0.85rem', fontWeight: 800, color: '#065F46', marginBottom: '8px' }}>
+                  Current Orders ({currentBill.groupLabel})
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.88rem', color: '#0F172A' }}>
+                  {currentBill.items.map((it) => (
+                    <div key={it.id} style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span>{it.productName} × {it.quantity}</span>
+                      <strong>₹{it.lineTotal}</strong>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px dashed #6EE7B7', display: 'flex', justifyContent: 'space-between', fontWeight: 800, color: '#065F46', fontSize: '1rem' }}>
+                  <span>Current Bill</span>
+                  <span>₹{currentBill.grandTotal}</span>
+                </div>
+              </div>
+            )}
+
+            {orders.length === 0 && !currentBill ? (
               <p style={{ color: '#64748B', textAlign: 'center', padding: '24px 0' }}>You have not placed any orders yet.</p>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -710,6 +905,24 @@ export function PublicDigitalMenu({ tableToken }) {
                 })}
               </div>
             )}
+
+            <button
+              type="button"
+              onClick={() => setOrdersOpen(false)}
+              style={{
+                width: '100%',
+                marginTop: '16px',
+                padding: '12px',
+                borderRadius: '10px',
+                border: 'none',
+                background: '#0A3D29',
+                color: '#FFFFFF',
+                fontWeight: 700,
+                cursor: 'pointer'
+              }}
+            >
+              Order More Items
+            </button>
           </div>
         </div>
       )}

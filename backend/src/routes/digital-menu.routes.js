@@ -24,6 +24,8 @@ const {
   confirmCustomerTable,
   getPublicMenuCatalog,
   submitCustomerOrderRequest,
+  requestJoinOccupiedGroup,
+  getCustomerSessionDetails,
   listCustomerOrders,
   confirmRevisedCustomerOrder,
   cancelCustomerOrderRequest,
@@ -235,7 +237,7 @@ function createPublicDigitalMenuRouter(dependencies = {}) {
 
   router.get('/:tableToken', publicReadLimiter, async (req, res, next) => {
     try {
-      const data = await resolveTableByQrToken(req.params.tableToken, dbPool);
+      const data = await resolveTableByQrToken(req.params.tableToken, extractGuestToken(req), dbPool);
       return res.status(200).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
     } catch (err) { return handleDigitalMenuError(err, req, res, next); }
   });
@@ -268,6 +270,25 @@ function createPublicDigitalMenuRouter(dependencies = {}) {
           specialInstructions: req.body?.specialInstructions || '',
           idempotencyKey: req.headers['x-idempotency-key'] || req.body?.idempotencyKey || null
         },
+        dbPool
+      );
+      return res.status(201).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+    } catch (err) { return handleDigitalMenuError(err, req, res, next); }
+  });
+
+  router.get('/:tableToken/session', publicReadLimiter, async (req, res, next) => {
+    try {
+      const data = await getCustomerSessionDetails(req.params.tableToken, extractGuestToken(req), dbPool);
+      return res.status(200).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+    } catch (err) { return handleDigitalMenuError(err, req, res, next); }
+  });
+
+  router.post('/:tableToken/join-request', publicOrderLimiter, async (req, res, next) => {
+    try {
+      const data = await requestJoinOccupiedGroup(
+        req.params.tableToken,
+        extractGuestToken(req),
+        { billingGroupId: req.body?.billingGroupId || null, note: req.body?.note || '' },
         dbPool
       );
       return res.status(201).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
