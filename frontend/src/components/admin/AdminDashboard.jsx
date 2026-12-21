@@ -67,6 +67,7 @@ const PAGE_META = {
   inventory_categories: { title: 'Ingredient Categories', desc: 'Organize raw ingredients and packaging materials.' },
   measurement_units: { title: 'Measurement Units', desc: 'Weight, volume, quantity, packaging, and kitchen units.' },
   ingredients: { title: 'Ingredients & Conversions', desc: 'Manage ingredients and ingredient-specific packaging conversions.' },
+  recipes_sop: { title: 'Recipes / SOP & Costing', desc: 'Configure product recipes, batch yields, packaging scopes, and food cost margins.' },
   suppliers: { title: 'Supplier Management', desc: 'Manage suppliers, payment terms, purchase history, and payables.' },
   stock_purchases: { title: 'Stock Purchases & Receiving', desc: 'Record supplier purchases, receive goods, and complete costing.' },
   stock_count: { title: 'Physical Stock Count', desc: 'Review cashier stock counts and reconcile inventory variances.' },
@@ -900,6 +901,15 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             >
               <span className="saas-nav-icon"><Package className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Ingredients</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'recipes_sop' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('recipes_sop')}
+            >
+              <span className="saas-nav-icon"><ChefHat className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Recipes / SOP</span>
             </button>
 
             <button
@@ -2369,6 +2379,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
           {activeTab === 'inventory_categories' && <InventoryAdmin initialSubTab="categories" />}
           {activeTab === 'measurement_units' && <InventoryAdmin initialSubTab="units" />}
           {activeTab === 'ingredients' && <InventoryAdmin initialSubTab="items" />}
+          {activeTab === 'recipes_sop' && <InventoryAdmin initialSubTab="recipes" />}
           {activeTab === 'suppliers' && <InventoryAdmin initialSubTab="suppliers" />}
           {activeTab === 'stock_purchases' && <InventoryAdmin initialSubTab="purchases" />}
           {activeTab === 'stock_count' && <InventoryAdmin initialSubTab="counts" />}

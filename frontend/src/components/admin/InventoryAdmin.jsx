@@ -6,6 +6,7 @@ import { Alert } from '../common/Alert';
 import { TableScrollContainer } from '../common/PagePrimitives';
 import { InventorySetupAndMasters } from './InventorySetupAndMasters';
 import { InventoryStockOps } from './InventoryStockOps';
+import { ProductRecipeManager } from './ProductRecipeManager';
 import { api } from '../../services/api';
 
 export function InventoryAdmin({ initialSubTab = 'overview' } = {}) {
@@ -464,7 +465,8 @@ export function InventoryAdmin({ initialSubTab = 'overview' } = {}) {
       {/* =====================================================================
           5. RECIPES (BOM)
           ===================================================================== */}
-      {subTab === 'recipes' && (
+      {subTab === 'recipes' && <ProductRecipeManager />}
+      {false && subTab === 'recipes' && (
         <div>
           <div className="admin-toolbar">
             <div>

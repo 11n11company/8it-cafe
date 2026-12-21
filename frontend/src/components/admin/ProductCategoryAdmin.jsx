@@ -6,6 +6,7 @@ import { Alert } from '../common/Alert';
 import { TableScrollContainer } from '../common/PagePrimitives';
 import { api } from '../../services/api';
 import { ProductImageUpload } from './ProductImageUpload';
+import { ProductRecipeManager } from './ProductRecipeManager';
 
 export function ProductCategoryAdmin({ initialTab = 'products' } = {}) {
   const [activeTab, setActiveTab] = useState(initialTab);
@@ -339,6 +340,31 @@ export function ProductCategoryAdmin({ initialTab = 'products' } = {}) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
       {error && <Alert type="error" message={error} />}
+
+      {(activeTab === 'products' || activeTab === 'recipes') && (
+        <div className="ui-tabs" role="tablist" style={{ marginBottom: 0 }}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'products'}
+            className={`ui-tab ${activeTab === 'products' ? 'active' : ''}`}
+            onClick={() => setActiveTab('products')}
+          >
+            Products
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'recipes'}
+            className={`ui-tab ${activeTab === 'recipes' ? 'active' : ''}`}
+            onClick={() => setActiveTab('recipes')}
+          >
+            Recipe / SOP
+          </button>
+        </div>
+      )}
+
+      {activeTab === 'recipes' && <ProductRecipeManager />}
 
       {/* =====================================================================
           TAB 1: PRODUCTS LIST

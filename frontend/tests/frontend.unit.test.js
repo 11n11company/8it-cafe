@@ -2127,5 +2127,18 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(cashCode.includes('Stock Received') && cashCode.includes('Physical Stock Count') && cashCode.includes('Record Wastage'), 'CashierStockManagement exposes daily stock tabs');
       assert.ok(hdrCode.includes('Stock Management') && appCode.includes('CashierStockManagement'), 'Cashier header and App wire Stock Management');
     });
+
+    it('38.3 ProductRecipeManager, ProductCategoryAdmin, InventoryAdmin, and api.js wire Phase 3 Recipe/SOP & Costing', () => {
+      const recCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/ProductRecipeManager.jsx'), 'utf8');
+      const prodCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/ProductCategoryAdmin.jsx'), 'utf8');
+      const invCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/InventoryAdmin.jsx'), 'utf8');
+      const apiCode = fs.readFileSync(path.join(__dirname, '../src/services/api.js'), 'utf8');
+
+      assert.ok(recCode.includes('Costing Preview') && recCode.includes('Cost Incomplete') && recCode.includes('Batch Preparation Recipe'), 'ProductRecipeManager includes costing preview, incomplete warning, and batch support');
+      assert.ok(recCode.includes('Dine-In Only') && recCode.includes('Takeaway / Parcel') && recCode.includes('Recipe Version History'), 'ProductRecipeManager supports order scopes and versioning');
+      assert.ok(prodCode.includes('Recipe / SOP') && prodCode.includes('ProductRecipeManager'), 'ProductCategoryAdmin exposes Recipe / SOP tab');
+      assert.ok(invCode.includes('ProductRecipeManager'), 'InventoryAdmin wires ProductRecipeManager');
+      assert.ok(apiCode.includes('getRecipeDashboard') && apiCode.includes('saveRecipe') && apiCode.includes('resolveRecipe'), 'api.inventory exposes Phase 3 recipe endpoints');
+    });
   });
 });

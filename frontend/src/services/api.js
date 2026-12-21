@@ -998,6 +998,24 @@ export const api = {
     getDashboard: (locationId = '') =>
       request(`/inventory/dashboard${locationId ? `?locationId=${encodeURIComponent(locationId)}` : ''}`),
     getCashierContext: () => request('/inventory/cashier/context'),
+    getRecipeDashboard: (params = {}) => {
+      const q = new URLSearchParams(params);
+      const qs = q.toString();
+      return request(`/inventory/recipes/dashboard${qs ? `?${qs}` : ''}`);
+    },
+    getRecipeCosting: (productId, params = {}) => {
+      const q = new URLSearchParams(params);
+      const qs = q.toString();
+      return request(`/inventory/recipes/${productId}/costing${qs ? `?${qs}` : ''}`);
+    },
+    listRecipeVersions: (productId) => request(`/inventory/recipes/${productId}/versions`),
+    saveRecipe: (data) => request('/inventory/recipes/save', { method: 'POST', body: data }),
+    activateRecipeVersion: (recipeId) =>
+      request(`/inventory/recipes/${recipeId}/activate`, { method: 'POST' }),
+    duplicateRecipe: (recipeId, targetProductId = null) =>
+      request(`/inventory/recipes/${recipeId}/duplicate`, { method: 'POST', body: { targetProductId } }),
+    resolveRecipe: (productId, data) =>
+      request(`/inventory/recipes/${productId}/resolve`, { method: 'POST', body: data }),
     listAlerts: () => request('/inventory/reports/low-stock'),
     listHistory: (params = {}) => {
       const q = new URLSearchParams(params);
