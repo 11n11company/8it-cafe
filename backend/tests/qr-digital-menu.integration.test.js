@@ -1021,4 +1021,122 @@ describe('QR Digital Menu & Waiter-Approved Ordering Integration Tests', () => {
     assert.strictEqual(sessCall.body.data.call.customerName, 'Fariz الرحمن');
     assert.strictEqual(sessCall.body.data.call.tableSessionId, appNamed.body.data.request.approvedTableSessionId);
   });
+
+  it('39-45. Customer identity sync across Waiter & Cashier panels, browsing-only non-occupancy, independent Table 4A/4B names, manual entry, and settlement clearing', async () => {
+    // Clean up open sessions on multiTableId
+    await pool.query(
+      `UPDATE table_sessions SET closed_at = CURRENT_TIMESTAMP, status = 'CANCELLED'
+       WHERE table_id = $1 AND company_id = $2 AND closed_at IS NULL`,
+      [multiTableId, companyAId]
+    );
+    await pool.query(`UPDATE qr_guest_sessions SET is_active = FALSE WHERE table_id = $1 AND company_id = $2`, [multiTableId, companyAId]);
+
+    const qrList = await apiRequest('/api/v1/digital-menu/qr-codes', {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    const t4Token = qrList.body.data.find((t) => t.id === multiTableId).qrToken;
+
+    // 1 & 2: Customer enters name ("Fariz") on Table 4 -> appears in menuVisitors without marking table OCCUPIED
+    const cFariz = await apiRequest(`/api/v1/public/menu/${t4Token}/confirm-table`, {
+      method: 'POST',
+      body: { customerName: 'Fariz', requestedBillingGroupId: multiGroupAId }
+    });
+    assert.strictEqual(cFariz.status, 200);
+
+    const tablesWhileBrowsing = await apiRequest('/api/v1/tables', {
+      headers: { Authorization: `Bearer ${waiterToken}` }
+    });
+    const t4Browse = tablesWhileBrowsing.body.data.find((t) => t.id === multiTableId);
+    assert.strictEqual(t4Browse.status, 'AVAILABLE');
+    assert.strictEqual(t4Browse.activeGroupCount, 0);
+    assert.ok(t4Browse.menuVisitors.some((v) => v.customerName === 'Fariz' && v.requestedBillingGroupId === multiGroupAId));
+
+    // 3: Fariz orders on 4A, Ashiq orders on 4B -> both independent names appear on Waiter & Cashier tables
+    const oFariz = await apiRequest(`/api/v1/public/menu/${t4Token}/orders`, {
+      method: 'POST',
+      headers: { 'X-Guest-Token': cFariz.body.data.guestToken },
+      body: { requestedBillingGroupId: multiGroupAId, items: [{ productId: prodLatteId, quantity: 1 }] }
+    });
+    assert.strictEqual(oFariz.status, 201);
+    const appFariz = await apiRequest(`/api/v1/digital-menu/orders/${oFariz.body.data.id}/approve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: {}
+    });
+    assert.strictEqual(appFariz.status, 200);
+
+    const cAshiq = await apiRequest(`/api/v1/public/menu/${t4Token}/confirm-table`, {
+      method: 'POST',
+      body: { customerName: 'Ashiq', requestedBillingGroupId: multiGroupBId }
+    });
+    const oAshiq = await apiRequest(`/api/v1/public/menu/${t4Token}/orders`, {
+      method: 'POST',
+      headers: { 'X-Guest-Token': cAshiq.body.data.guestToken },
+      body: { requestedBillingGroupId: multiGroupBId, items: [{ productId: prodLatteId, quantity: 1 }] }
+    });
+    const appAshiq = await apiRequest(`/api/v1/digital-menu/orders/${oAshiq.body.data.id}/approve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: {}
+    });
+    assert.strictEqual(appAshiq.status, 200);
+
+    // Joined phone with a different name ("Guest2") must NOT overwrite primary customerName ("Fariz")
+    const cJoin = await apiRequest(`/api/v1/public/menu/${t4Token}/confirm-table`, {
+      method: 'POST',
+      body: { customerName: 'Guest2' }
+    });
+    const joinReq = await apiRequest(`/api/v1/public/menu/${t4Token}/join-request`, {
+      method: 'POST',
+      headers: { 'X-Guest-Token': cJoin.body.data.guestToken },
+      body: { billingGroupId: multiGroupAId }
+    });
+    await apiRequest(`/api/v1/digital-menu/orders/${joinReq.body.data.id}/approve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: {}
+    });
+
+    // Cashier & Waiter listTables + getTableById show Fariz on 4A and Ashiq on 4B
+    const cashierTables = await apiRequest('/api/v1/tables', {
+      headers: { Authorization: `Bearer ${cashierToken}` }
+    });
+    const t4Cashier = cashierTables.body.data.find((t) => t.id === multiTableId);
+    assert.strictEqual(t4Cashier.billingGroups.find((g) => g.id === multiGroupAId).activeSession.customerName, 'Fariz');
+    assert.strictEqual(t4Cashier.billingGroups.find((g) => g.id === multiGroupBId).activeSession.customerName, 'Ashiq');
+
+    const t4ADetail = await apiRequest(`/api/v1/tables/${multiTableId}?billingGroupId=${multiGroupAId}`, {
+      headers: { Authorization: `Bearer ${cashierToken}` }
+    });
+    assert.strictEqual(t4ADetail.body.data.activeSession.customerName, 'Fariz');
+
+    // 7: Cashier settles 4A without re-entering customerName -> invoice inherits "Fariz", 4A clears, 4B ("Ashiq") stays intact
+    const chk4A = await apiRequest(`/api/v1/tables/sessions/${appFariz.body.data.request.approvedTableSessionId}/checkout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: {
+        expectedBillingGroupId: multiGroupAId,
+        tenders: [{ method: 'CASH', amount: 190, tenderedAmount: 190 }],
+        idempotencyKey: `chk-id-${Date.now()}`
+      }
+    });
+    assert.strictEqual(chk4A.status, 200);
+    assert.strictEqual(chk4A.body.data.invoice.customer_name, 'Fariz');
+
+    const afterSettle = await apiRequest('/api/v1/tables', {
+      headers: { Authorization: `Bearer ${cashierToken}` }
+    });
+    const t4After = afterSettle.body.data.find((t) => t.id === multiTableId);
+    assert.strictEqual(t4After.billingGroups.find((g) => g.id === multiGroupAId).activeSession, null);
+    assert.strictEqual(t4After.billingGroups.find((g) => g.id === multiGroupBId).activeSession.customerName, 'Ashiq');
+
+    // Manual waiter/cashier updateCustomerName works on active session 4B
+    const updName = await apiRequest(`/api/v1/tables/sessions/${appAshiq.body.data.request.approvedTableSessionId}/customer-name`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: { customerName: 'Ashiq K' }
+    });
+    assert.strictEqual(updName.status, 200);
+    assert.strictEqual(updName.body.data.customerName, 'Ashiq K');
+  });
 });

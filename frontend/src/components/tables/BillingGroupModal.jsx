@@ -80,6 +80,7 @@ export function BillingGroupModal({
             const session = group.activeSession;
             const statusKey = (session?.status || group.status || 'AVAILABLE').toUpperCase();
             const meta = GROUP_STATUS_META[statusKey] || GROUP_STATUS_META.AVAILABLE;
+            const groupVisitors = (table.menuVisitors || []).filter((v) => v.requestedBillingGroupId === group.id);
 
             return (
               <button
@@ -119,6 +120,12 @@ export function BillingGroupModal({
                   </div>
                   {session ? (
                     <div style={{ fontSize: '0.82rem', color: '#475569', display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                      {session.customerName && (
+                        <>
+                          <strong style={{ color: '#0A3D29' }}>Customer: {session.customerName}</strong>
+                          <span>·</span>
+                        </>
+                      )}
                       <span>{session.orderedItemsCount || 0} items</span>
                       <span>·</span>
                       <span>Waiter: {session.waiterName}</span>
@@ -126,6 +133,11 @@ export function BillingGroupModal({
                   ) : (
                     <div style={{ fontSize: '0.82rem', color: '#047857' }}>
                       {role === 'CASHIER' ? 'Available · Tap to open or start order' : 'Available · Tap to start order'}
+                    </div>
+                  )}
+                  {groupVisitors.length > 0 && (
+                    <div style={{ fontSize: '0.76rem', color: '#1E40AF', fontWeight: 700 }}>
+                      Viewing menu: {groupVisitors.map((v) => v.customerName).join(', ')}
                     </div>
                   )}
                 </div>

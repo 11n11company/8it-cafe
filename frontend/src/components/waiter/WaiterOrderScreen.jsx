@@ -572,7 +572,26 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
               <span className="heading-sub-sep"> — </span>
               <span className="heading-sub-text">{activeItems.length > 0 ? 'CURRENT ORDER' : 'NEW ORDER'}</span>
             </h2>
-            <span className="waiter-sub-tablename">{currentTable.name}</span>
+            <span className="waiter-sub-tablename">
+              {currentTable.name}
+              {session?.customerName ? ` · Customer: ${session.customerName}` : ''}
+            </span>
+            {session?.id && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const entered = window.prompt('Enter customer name (optional):', session.customerName || '');
+                  if (entered === null) return;
+                  try {
+                    const res = await api.tables.updateCustomerName(session.id, entered);
+                    setSession((prev) => (prev ? { ...prev, customerName: res.data?.customerName || null } : prev));
+                  } catch { /* ignore */ }
+                }}
+                style={{ marginLeft: '8px', background: 'none', border: '1px solid #CBD5E1', borderRadius: '6px', padding: '1px 7px', fontSize: '0.72rem', fontWeight: 700, color: '#0A3D29', cursor: 'pointer' }}
+              >
+                {session?.customerName ? 'Edit Name' : '+ Add Customer Name'}
+              </button>
+            )}
           </div>
         </div>
 

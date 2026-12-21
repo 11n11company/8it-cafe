@@ -50,6 +50,7 @@ export function WaiterView() {
   const [seatingModalOpen, setSeatingModalOpen] = useState(false);
   const [tableToSeat, setTableToSeat] = useState(null);
   const [guestCount, setGuestCount] = useState(2);
+  const [seatCustomerName, setSeatCustomerName] = useState('');
   const [orderNotes, setOrderNotes] = useState('');
   const [seatingLoading, setSeatingLoading] = useState(false);
   const [seatingError, setSeatingError] = useState(null);
@@ -212,12 +213,14 @@ export function WaiterView() {
     try {
       const res = await api.tables.open(tableToSeat.id, {
         guestCount,
+        customerName: seatCustomerName.trim() || null,
         notes: orderNotes
       });
 
       // Refresh table details and transition directly into ordering
       const freshTableRes = await api.tables.get(tableToSeat.id);
       setSeatingModalOpen(false);
+      setSeatCustomerName('');
       setTableToSeat(null);
       setActiveTable(freshTableRes?.data || null);
       fetchTables();
@@ -451,6 +454,17 @@ export function WaiterView() {
                       </button>
                     ))}
                   </div>
+                </div>
+
+                <div className="form-group">
+                  <label htmlFor="seatCustomerName">Customer Name (Optional)</label>
+                  <input
+                    id="seatCustomerName"
+                    type="text"
+                    placeholder="Enter customer name (optional)"
+                    value={seatCustomerName}
+                    onChange={(e) => setSeatCustomerName(e.target.value)}
+                  />
                 </div>
 
                 <div className="form-group">
