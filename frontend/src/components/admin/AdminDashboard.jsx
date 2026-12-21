@@ -2327,7 +2327,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                 }}
                 disabled={deleting}
               >
-                <option value="ACCIDENTAL_ENTRY">Accidental / Mistake Entry (Deduct from Reports, GST &amp; Finance)</option>
+                <option value="ACCIDENTAL_ENTRY">Accidental / Mistake Entry</option>
                 <option value="GENUINE_COMPLETED">Genuine Completed Bill (Retain Financial &amp; GST Records)</option>
               </select>
               <p className="text-xs text-muted" style={{ marginTop: '6px' }}>
