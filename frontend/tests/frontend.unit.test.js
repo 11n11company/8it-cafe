@@ -2095,4 +2095,25 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(chkCode.includes('initialCustomerName'), 'CheckoutModal pre-fills initialCustomerName');
     });
   });
+
+  // ==========================================================================
+  // SUITE 38: INVENTORY FOUNDATION, UNITS, CONVERSIONS & SETUP WIZARD UI
+  // ==========================================================================
+  describe('Suite 38: Inventory Foundation, Units, Conversions & Setup Wizard UI', () => {
+    it('38.1 InventorySetupAndMasters, InventoryAdmin, AdminDashboard, and api.js wire Phase 1 setup and masters', () => {
+      const setupCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/InventorySetupAndMasters.jsx'), 'utf8');
+      const invAdminCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/InventoryAdmin.jsx'), 'utf8');
+      const dashCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/AdminDashboard.jsx'), 'utf8');
+      const apiCode = fs.readFileSync(path.join(__dirname, '../src/services/api.js'), 'utf8');
+
+      assert.ok(setupCode.includes('Initial Inventory Setup Wizard'), 'Setup Wizard heading present');
+      assert.ok(setupCode.includes('Activate Automatic Tracking'), 'Tracking activation button present');
+      assert.ok(setupCode.includes('Preview Conversion Calculator'), 'Conversion preview calculator present');
+      assert.ok(setupCode.includes('Load Starter Categories'), 'Optional starter categories button present');
+      assert.ok(setupCode.includes('Load Starter Units'), 'Optional starter units button present');
+      assert.ok(invAdminCode.includes('InventorySetupAndMasters'), 'InventoryAdmin integrates InventorySetupAndMasters');
+      assert.ok(dashCode.includes('INVENTORY') && dashCode.includes('inventory_setup') && dashCode.includes('measurement_units'), 'AdminDashboard sidebar includes INVENTORY section');
+      assert.ok(apiCode.includes('seedStarterUoms') && apiCode.includes('createConversion') && apiCode.includes('getSetupStatus'), 'api.inventory exposes Phase 1 endpoints');
+    });
+  });
 });

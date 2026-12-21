@@ -4,6 +4,7 @@ import { Modal } from '../common/Modal';
 import { Badge } from '../common/Badge';
 import { Alert } from '../common/Alert';
 import { TableScrollContainer } from '../common/PagePrimitives';
+import { InventorySetupAndMasters } from './InventorySetupAndMasters';
 import { api } from '../../services/api';
 
 export function InventoryAdmin({ initialSubTab = 'overview' } = {}) {
@@ -223,7 +224,10 @@ export function InventoryAdmin({ initialSubTab = 'overview' } = {}) {
       <div className="ui-tabs" role="tablist" style={{ marginBottom: 0, overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
         {[
           { id: 'overview', label: 'Stock Overview' },
-          { id: 'items', label: 'Raw Materials' },
+          { id: 'setup', label: 'Setup Wizard' },
+          { id: 'categories', label: 'Ingredient Categories' },
+          { id: 'units', label: 'Measurement Units' },
+          { id: 'items', label: 'Ingredients & Conversions' },
           { id: 'adjustments', label: 'Adjustments' },
           { id: 'wastage', label: 'Wastage' },
           { id: 'recipes', label: 'Recipes (BOM)' },
@@ -242,6 +246,10 @@ export function InventoryAdmin({ initialSubTab = 'overview' } = {}) {
           </button>
         ))}
       </div>
+
+      {(subTab === 'setup' || subTab === 'categories' || subTab === 'units' || subTab === 'items') && (
+        <InventorySetupAndMasters activeSection={subTab} onNavigateSection={setSubTab} />
+      )}
 
       {/* =====================================================================
           1. STOCK OVERVIEW
@@ -355,7 +363,7 @@ export function InventoryAdmin({ initialSubTab = 'overview' } = {}) {
       {/* =====================================================================
           2. INVENTORY ITEMS (RAW MATERIALS)
           ===================================================================== */}
-      {subTab === 'items' && (
+      {false && subTab === 'items' && (
         <div>
           <div className="admin-toolbar">
             <div>

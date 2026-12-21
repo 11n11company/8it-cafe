@@ -62,7 +62,11 @@ const PAGE_META = {
   reports: { title: 'Business Reports', desc: 'Sales analytics by date range, brand and product.' },
   tables: { title: 'Table Management', desc: 'Live floor status and dine-in table configuration.' },
   kitchen: { title: 'Kitchen Display', desc: 'Live kitchen order tickets from tables and takeaway.' },
-  inventory: { title: 'Inventory Management', desc: 'Stock balances, items, recipes and mappings.' },
+  inventory: { title: 'Inventory Dashboard', desc: 'Stock balances, setup wizard, items, recipes and mappings.' },
+  inventory_setup: { title: 'Inventory Setup Wizard', desc: 'Configure units, categories, ingredients, and automatic tracking.' },
+  inventory_categories: { title: 'Ingredient Categories', desc: 'Organize raw ingredients and packaging materials.' },
+  measurement_units: { title: 'Measurement Units', desc: 'Weight, volume, quantity, packaging, and kitchen units.' },
+  ingredients: { title: 'Ingredients & Conversions', desc: 'Manage ingredients and ingredient-specific packaging conversions.' },
   stock_movements: { title: 'Stock Movements', desc: 'Stock adjustments and transfers ledger.' },
   wastage: { title: 'Wastage Log', desc: 'Record and review wastage and spoilage.' },
   brands: { title: 'Brand Management', desc: 'Operating brands under your company.' },
@@ -843,6 +847,65 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             >
               <span className="saas-nav-icon"><QrCode className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Digital Menu</span>
+            </button>
+          </div>
+
+          {/* INVENTORY */}
+          <div className="saas-nav-group">
+            <span className="saas-nav-header">INVENTORY</span>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'inventory' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('inventory')}
+            >
+              <span className="saas-nav-icon"><BarChart3 className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Inventory Dashboard</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'inventory_setup' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('inventory_setup')}
+            >
+              <span className="saas-nav-icon"><ClipboardList className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Setup Wizard</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'inventory_categories' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('inventory_categories')}
+            >
+              <span className="saas-nav-icon"><FolderTree className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Ingredient Categories</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'measurement_units' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('measurement_units')}
+            >
+              <span className="saas-nav-icon"><LayoutGrid className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Measurement Units</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'ingredients' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('ingredients')}
+            >
+              <span className="saas-nav-icon"><Package className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Ingredients</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'wastage' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('wastage')}
+            >
+              <span className="saas-nav-icon"><Trash2 className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Wastage &amp; Adjustments</span>
             </button>
           </div>
 
@@ -2272,6 +2335,10 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
               EMBEDDED MODULES (Reusable & Seamless)
               =============================================================== */}
           {activeTab === 'inventory' && <InventoryAdmin initialSubTab="overview" />}
+          {activeTab === 'inventory_setup' && <InventoryAdmin initialSubTab="setup" />}
+          {activeTab === 'inventory_categories' && <InventoryAdmin initialSubTab="categories" />}
+          {activeTab === 'measurement_units' && <InventoryAdmin initialSubTab="units" />}
+          {activeTab === 'ingredients' && <InventoryAdmin initialSubTab="items" />}
           {activeTab === 'stock_movements' && <InventoryAdmin initialSubTab="adjustments" />}
           {activeTab === 'wastage' && <InventoryAdmin initialSubTab="wastage" />}
           {activeTab === 'brands' && <CompanyBrandAdmin />}
