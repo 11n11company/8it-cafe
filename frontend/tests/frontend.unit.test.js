@@ -2150,5 +2150,23 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(cashCode.includes('Physical Stock') && cashCode.includes('Reserved') && cashCode.includes('Available Stock') && cashCode.includes('inventory.updated'), 'CashierStockManagement shows Physical, Reserved, Available stock, and WS sync');
       assert.ok(apiCode.includes('recordBatchProduction') && apiCode.includes('updateShortagePolicy') && apiCode.includes('listReservations'), 'api.inventory exposes Phase 4 endpoints');
     });
+
+    it('38.5 ExpenseAdmin, CashierExpenses, AdminDashboard, ReportsScreen, Header, App, and api.js wire Phase 5 Expense Management', () => {
+      const expAdminCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/ExpenseAdmin.jsx'), 'utf8');
+      const cashExpCode = fs.readFileSync(path.join(__dirname, '../src/components/cashier/CashierExpenses.jsx'), 'utf8');
+      const dashCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/AdminDashboard.jsx'), 'utf8');
+      const repCode = fs.readFileSync(path.join(__dirname, '../src/components/reports/ReportsScreen.jsx'), 'utf8');
+      const hdrCode = fs.readFileSync(path.join(__dirname, '../src/components/layout/Header.jsx'), 'utf8');
+      const appCode = fs.readFileSync(path.join(__dirname, '../src/App.jsx'), 'utf8');
+      const apiCode = fs.readFileSync(path.join(__dirname, '../src/services/api.js'), 'utf8');
+
+      assert.ok(expAdminCode.includes('Expense Dashboard') && expAdminCode.includes('Categories & Policies') && expAdminCode.includes('Pending Approvals') && expAdminCode.includes('Recurring Schedules'), 'ExpenseAdmin includes all management tabs');
+      assert.ok(expAdminCode.includes('Import Starter Categories') && expAdminCode.includes('Export CSV') && expAdminCode.includes('expense.updated'), 'ExpenseAdmin includes starter import, CSV export, and WS sync');
+      assert.ok(cashExpCode.includes('Cashier Daily Expenses') && cashExpCode.includes('Drawer Expense Outflow') && cashExpCode.includes('Expected Cash in Drawer'), 'CashierExpenses includes daily entry and cash drawer reconciliation');
+      assert.ok(dashCode.includes('expense_categories') && dashCode.includes('expense_reports') && dashCode.includes('ExpenseAdmin'), 'AdminDashboard FINANCE sidebar wires ExpenseAdmin');
+      assert.ok(repCode.includes('Expense Summary') && repCode.includes('api.expenses.getDashboard'), 'ReportsScreen includes Expense Summary tab');
+      assert.ok(hdrCode.includes("'expenses'") && appCode.includes('CashierExpenses'), 'Header and App wire CashierExpenses');
+      assert.ok(apiCode.includes('seedStarterCategories') && apiCode.includes('recordPayment') && apiCode.includes('generateDueRecurring'), 'api.expenses exposes Phase 5 endpoints');
+    });
   });
 });

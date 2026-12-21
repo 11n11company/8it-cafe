@@ -8,6 +8,7 @@ import { DigitalMenuAdmin } from './DigitalMenuAdmin';
 import { TaxAdmin } from './TaxAdmin';
 import { UserAdmin } from './UserAdmin';
 import { InventoryAdmin } from './InventoryAdmin';
+import { ExpenseAdmin } from './ExpenseAdmin';
 import { PrinterAgentAdmin } from './PrinterAgentAdmin';
 import { TableGrid } from '../tables/TableGrid';
 import { ReportsScreen } from '../reports/ReportsScreen';
@@ -83,7 +84,10 @@ const PAGE_META = {
   devices: { title: 'Devices & Printers', desc: 'Android print agent provisioning, printer network settings and diagnostics.' },
   roles: { title: 'Roles & Permissions', desc: 'Role-based access permissions across modules.' },
   payments: { title: 'Payment History', desc: 'Settled payments by mode and cashier.' },
-  refunds: { title: 'Refunds', desc: 'Refunded and voided invoices.' }
+  refunds: { title: 'Refunds', desc: 'Refunded and voided invoices.' },
+  expense_categories: { title: 'Expense Categories', desc: 'Configure restaurant expense categories, limits and policies.' },
+  expenses: { title: 'Expense Management', desc: 'Record, approve, and track daily & monthly restaurant expenses.' },
+  expense_reports: { title: 'Expense Reports', desc: 'Daily, monthly, category-wise and payment mode expense analysis.' }
 };
 
 export function AdminDashboard({ onOpenSwitchCashier }) {
@@ -1001,6 +1005,33 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             >
               <span className="saas-nav-icon"><Undo2 className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Refunds</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'expense_categories' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('expense_categories')}
+            >
+              <span className="saas-nav-icon"><ClipboardList className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Expense Categories</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'expenses' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('expenses')}
+            >
+              <span className="saas-nav-icon"><Banknote className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Expenses</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'expense_reports' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('expense_reports')}
+            >
+              <span className="saas-nav-icon"><BarChart3 className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Expense Reports</span>
             </button>
           </div>
         </div>
@@ -2393,6 +2424,9 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
           {activeTab === 'company_settings' && <CompanyBrandAdmin />}
           {activeTab === 'users' && <UserAdmin />}
           {activeTab === 'devices' && <PrinterAgentAdmin />}
+          {activeTab === 'expense_categories' && <ExpenseAdmin initialSubTab="categories" />}
+          {activeTab === 'expenses' && <ExpenseAdmin initialSubTab="dashboard" />}
+          {activeTab === 'expense_reports' && <ExpenseAdmin initialSubTab="reports" />}
           {activeTab === 'reports' && (
             <ReportsScreen
               brandId={selectedBrandId}

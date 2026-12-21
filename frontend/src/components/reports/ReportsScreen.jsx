@@ -39,7 +39,8 @@ const REPORT_TABS = [
   { id: 'trends', label: 'Period Breakdown' },
   { id: 'payments', label: 'Payment Summary' },
   { id: 'gst', label: 'GST Summary' },
-  { id: 'products', label: 'Product Sales' }
+  { id: 'products', label: 'Product Sales' },
+  { id: 'expenses', label: 'Expense Summary' }
 ];
 
 const PERIOD_PRESETS = [
@@ -172,6 +173,15 @@ export function ReportsScreen({ brandId: initialBrandId = '', onBrandChange = nu
           products: res?.data || [],
           pagination: res?.pagination || { page: 1, totalPages: 1, totalCount: 0 },
           period: res?.period
+        });
+      } else if (activeTab === 'expenses') {
+        const res = await api.expenses.getDashboard({
+          startDate: effectiveParams.startDate || undefined,
+          endDate: effectiveParams.endDate || undefined
+        });
+        setData({
+          kind: 'expenses',
+          expenseDashboard: res?.data || res
         });
       }
     } catch (err) {
@@ -793,6 +803,54 @@ export function ReportsScreen({ brandId: initialBrandId = '', onBrandChange = nu
                 )}
               </ReportLedgerCard>
             </>
+          );
+        })() : null}
+
+        {/* 6. EXPENSE SUMMARY TAB */}
+        {activeTab === 'expenses' && data?.kind === 'expenses' && data.expenseDashboard ? (() => {
+          const ed = data.expenseDashboard;
+          const esum = ed.summary || {};
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <ReportLedgerCard title="Expense Summary">
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '14px' }}>
+                  <div className="saas-card" style={{ padding: '12px' }}>
+                    <div className="text-xs text-muted">Today&apos;s Expenses</div>
+                    <div style={{ fontWeight: 700, fontSize: '1.1rem' }}>₹{Number(esum.todayApprovedTotal || 0).toFixed(2)}</div>
+                  </div>
+                  <div className="saas-card" style={{ padding: '12px' }}>
+                    <div className="text-xs text-muted">Month-to-Date</div>
+                    <div style={{ fontWeight: 700, fontSize: '1.1rem' }}>₹{Number(esum.monthApprovedTotal || 0).toFixed(2)}</div>
+                  </div>
+                  <div className="saas-card" style={{ padding: '12px' }}>
+                    <div className="text-xs text-muted">Unpaid Payable</div>
+                    <div style={{ fontWeight: 700, fontSize: '1.1rem' }}>₹{Number(esum.outstandingLiability || 0).toFixed(2)}</div>
+                  </div>
+                  <div className="saas-card" style={{ padding: '12px' }}>
+                    <div className="text-xs text-muted">Supplier Payments (Separate)</div>
+                    <div style={{ fontWeight: 700, fontSize: '1.1rem' }}>₹{Number(esum.supplierPaymentsMonthTotal || 0).toFixed(2)}</div>
+                  </div>
+                </div>
+                <table className="saas-table">
+                  <thead>
+                    <tr><th>Category</th><th>Entries</th><th>Total</th></tr>
+                  </thead>
+                  <tbody>
+                    {(ed.byCategory || []).length === 0 ? (
+                      <tr><td colSpan="3" className="text-center text-muted">No expense entries in period.</td></tr>
+                    ) : (
+                      ed.byCategory.map((c, idx) => (
+                        <tr key={idx}>
+                          <td>{c.category_name}</td>
+                          <td>{c.count}</td>
+                          <td>₹{Number(c.total_amount || 0).toFixed(2)}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </ReportLedgerCard>
+            </div>
           );
         })() : null}
 

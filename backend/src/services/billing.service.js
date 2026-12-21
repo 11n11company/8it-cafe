@@ -2818,7 +2818,27 @@ async function getCashierDailySummary({ companyId, cashierId, date = null }) {
   const totalRefunded = parseFloat(refRes.rows[0]?.total_refunded) || 0;
   const refundCount = refRes.rows[0]?.refund_count || 0;
 
-  const expectedCashInDrawer = Math.max(0, openingFloat + cashAmount - totalRefunded);
+  const drawerExpRes = activeShift
+    ? await pool.query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN movement_type = 'EXPENSE_OUTFLOW' THEN amount WHEN movement_type = 'EXPENSE_REVERSAL_INFLOW' THEN -amount ELSE 0 END), 0.00)::numeric(12,2) as total_outflow,
+           COUNT(*) FILTER (WHERE movement_type = 'EXPENSE_OUTFLOW')::int as outflow_count
+         FROM cash_drawer_movements
+         WHERE company_id = $1 AND shift_id = $2`,
+        [companyId, activeShift.id]
+      )
+    : await pool.query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN movement_type = 'EXPENSE_OUTFLOW' THEN amount WHEN movement_type = 'EXPENSE_REVERSAL_INFLOW' THEN -amount ELSE 0 END), 0.00)::numeric(12,2) as total_outflow,
+           COUNT(*) FILTER (WHERE movement_type = 'EXPENSE_OUTFLOW')::int as outflow_count
+         FROM cash_drawer_movements
+         WHERE company_id = $1 AND cashier_id = $2 AND created_at >= $3 AND created_at <= $4`,
+        [companyId, cashierId, windowStart, windowEnd]
+      );
+  const drawerExpenseOutflow = parseFloat(drawerExpRes.rows[0]?.total_outflow) || 0;
+  const drawerExpenseCount = drawerExpRes.rows[0]?.outflow_count || 0;
+
+  const expectedCashInDrawer = Math.max(0, openingFloat + cashAmount - totalRefunded - drawerExpenseOutflow);
 
   return {
     cashier_id: cashierId,
@@ -2855,6 +2875,10 @@ async function getCashierDailySummary({ companyId, cashierId, date = null }) {
     refunds: {
       total_refunded: totalRefunded.toFixed(2),
       count: refundCount
+    },
+    drawer_expenses: {
+      total_outflow: drawerExpenseOutflow.toFixed(2),
+      count: drawerExpenseCount
     },
     total_sales_collected: (cashAmount + upiAmount + cardAmount + otherAmount).toFixed(2),
     total_transactions: cashTxCount + upiTxCount + cardTxCount + otherTxCount,

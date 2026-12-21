@@ -305,8 +305,9 @@ async function executeRequest(endpoint, options = {}, url, config, method) {
 
 async function request(endpoint, options = {}) {
   const url = `${API_BASE}${endpoint}`;
+  const isFormDataBody = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const headers = {
-    'Content-Type': 'application/json',
+    ...(isFormDataBody ? {} : { 'Content-Type': 'application/json' }),
     ...(options.headers || {})
   };
 
@@ -324,6 +325,7 @@ async function request(endpoint, options = {}) {
   const method = String(config.method).toUpperCase();
 
   const isBinaryBody =
+    (typeof FormData !== 'undefined' && options.body instanceof FormData) ||
     (typeof Blob !== 'undefined' && options.body instanceof Blob) ||
     (typeof ArrayBuffer !== 'undefined' && options.body instanceof ArrayBuffer);
   if (options.body && typeof options.body === 'object' && !isBinaryBody) {
@@ -1098,6 +1100,44 @@ export const api = {
           quantityMultiplier: data.quantityMultiplier || data.quantity_multiplier || data.conversion_ratio || '1.0'
         }
       })
+  },
+
+  // Restaurant Expense Management (Phase 5)
+  expenses: {
+    listCategories: (params = {}) => request(`/expenses/categories?${qs(params)}`),
+    createCategory: (data) => request('/expenses/categories', { method: 'POST', body: data }),
+    updateCategory: (id, data) => request(`/expenses/categories/${id}`, { method: 'PATCH', body: data }),
+    seedStarterCategories: () => request('/expenses/categories/seed-starter', { method: 'POST' }),
+    getDashboard: (params = {}, reqOpts = {}) => request(`/expenses/dashboard?${qs(params)}`, reqOpts),
+    listRecurring: () => request('/expenses/recurring'),
+    createRecurring: (data) => request('/expenses/recurring', { method: 'POST', body: data }),
+    generateDueRecurring: () => request('/expenses/recurring/generate-due', { method: 'POST' }),
+    create: (data, idempotencyKey = null) => {
+      const headers = {};
+      if (idempotencyKey) headers['X-Idempotency-Key'] = idempotencyKey;
+      return request('/expenses', { method: 'POST', headers, body: data });
+    },
+    review: (id, data) => request(`/expenses/${id}/review`, { method: 'POST', body: data }),
+    correct: (id, data) => request(`/expenses/${id}`, { method: 'PATCH', body: data }),
+    recordPayment: (id, data, idempotencyKey = null) => {
+      const headers = {};
+      if (idempotencyKey) headers['X-Idempotency-Key'] = idempotencyKey;
+      return request(`/expenses/${id}/payments`, { method: 'POST', headers, body: data });
+    },
+    reversePayment: (paymentId, data) => request(`/expenses/payments/${paymentId}/reverse`, { method: 'POST', body: data }),
+    uploadAttachment: (id, file) => {
+      const fd = new FormData();
+      fd.append('file', file);
+      return request(`/expenses/${id}/attachment`, { method: 'POST', body: fd });
+    },
+    downloadAttachment: async (id) => {
+      const token = getToken();
+      const res = await fetch(`${API_BASE}/expenses/${id}/attachment`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      if (!res.ok) throw new Error('Failed to download attachment');
+      return res.blob();
+    }
   },
 
   // Business Analytics & Reports

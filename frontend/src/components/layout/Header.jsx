@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { Badge } from '../common/Badge';
 import { useFullscreen } from '../../hooks/useFullscreen';
-import { BarChart3, ExternalLink, LogOut, Maximize, Minimize, Package, ReceiptText, Settings, ShoppingCart, Users, UtensilsCrossed } from 'lucide-react';
+import { Banknote, BarChart3, ExternalLink, LogOut, Maximize, Minimize, Package, ReceiptText, Settings, ShoppingCart, Users, UtensilsCrossed } from 'lucide-react';
 
 export function Header({ currentView, setView, onOpenSwitchCashier, onOpenInvoices, onOpenParcelOrders }) {
   const { user, company, role, hasPermission, hasRole, logout } = useAuth();
@@ -113,6 +113,17 @@ export function Header({ currentView, setView, onOpenSwitchCashier, onOpenInvoic
             >
               <Package className="ui-icon" aria-hidden="true" />
               <span>Stock Management</span>
+            </button>
+          )}
+
+          {hasRole('CASHIER', 'ADMIN', 'STORE_MANAGER') && (
+            <button
+              type="button"
+              className={`nav-tab-btn ${currentView === 'expenses' ? 'active' : ''}`}
+              onClick={() => setView('expenses')}
+            >
+              <Banknote className="ui-icon" aria-hidden="true" />
+              <span>Expenses</span>
             </button>
           )}
 

@@ -22,6 +22,9 @@ const ParcelOrdersView = React.lazy(() =>
 const CashierStockManagement = React.lazy(() =>
   import('./components/cashier/CashierStockManagement').then((m) => ({ default: m.CashierStockManagement }))
 );
+const CashierExpenses = React.lazy(() =>
+  import('./components/cashier/CashierExpenses').then((m) => ({ default: m.CashierExpenses }))
+);
 const PublicDigitalMenu = React.lazy(() =>
   import('./components/menu/PublicDigitalMenu').then((m) => ({ default: m.PublicDigitalMenu }))
 );
@@ -223,6 +226,10 @@ function MainApp() {
         ) : cashierView === 'stock_management' ? (
           <Suspense fallback={<div style={{ padding: '24px', textAlign: 'center' }}>Loading Stock Management...</div>}>
             <CashierStockManagement />
+          </Suspense>
+        ) : cashierView === 'expenses' ? (
+          <Suspense fallback={<div style={{ padding: '24px', textAlign: 'center' }}>Loading Expenses...</div>}>
+            <CashierExpenses />
           </Suspense>
         ) : cashierView === 'tables' ? (
           <CashierTableView
