@@ -515,6 +515,37 @@ export function DigitalMenuAdmin({ onOpenProductsTab = null }) {
               style={{ maxWidth: '140px' }}
             />
           </div>
+          <hr style={{ border: 'none', borderTop: '1px solid var(--color-border)', margin: '6px 0' }} />
+          <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontWeight: 600 }}>
+            <input
+              type="checkbox"
+              checked={settings.callWaiterEnabled !== false}
+              onChange={(e) => setSettings((s) => ({ ...s, callWaiterEnabled: e.target.checked }))}
+            />
+            Enable &quot;Call Waiter&quot; Service Requests (works even when ordering is disabled)
+          </label>
+          <div className="form-group" style={{ marginBottom: 0 }}>
+            <label className="form-label">Call Waiter Confirmation Message</label>
+            <input
+              type="text"
+              className="form-control"
+              value={settings.callWaiterMessage || ''}
+              placeholder="Your waiter has been notified. Please wait, someone will assist you shortly."
+              onChange={(e) => setSettings((s) => ({ ...s, callWaiterMessage: e.target.value }))}
+            />
+          </div>
+          <div className="form-group" style={{ marginBottom: 0 }}>
+            <label className="form-label">Call Waiter Cooldown (seconds, 15–600)</label>
+            <input
+              type="number"
+              min={15}
+              max={600}
+              className="form-control"
+              value={settings.callWaiterCooldownSeconds || 60}
+              onChange={(e) => setSettings((s) => ({ ...s, callWaiterCooldownSeconds: Number(e.target.value) }))}
+              style={{ maxWidth: '140px' }}
+            />
+          </div>
           <div>
             <Button type="submit" variant="primary" loading={savingSettings}>
               Save Settings

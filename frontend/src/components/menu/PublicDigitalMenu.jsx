@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { api, generateUUID } from '../../services/api';
-import { Search, ShoppingBag, CheckCircle2, Clock, XCircle, AlertTriangle, Plus, Minus, ChevronRight, Utensils } from 'lucide-react';
+import { Search, ShoppingBag, CheckCircle2, Clock, XCircle, AlertTriangle, Plus, Minus, ChevronRight, Utensils, Bell, User } from 'lucide-react';
 
 const STATUS_DISPLAY = {
   PENDING_APPROVAL: {
@@ -83,16 +83,34 @@ export function PublicDigitalMenu({ tableToken }) {
     } catch { /* ignore */ }
   };
 
-  const [phase, setPhase] = useState('loading'); // 'loading' | 'error' | 'confirm_table' | 'menu'
+  const callStorageKey = `8it_qr_call_${tableToken}`;
+  const readStoredCallId = () => {
+    try { return localStorage.getItem(callStorageKey) || null; } catch { return null; }
+  };
+  const writeStoredCallId = (id) => {
+    try {
+      if (id) localStorage.setItem(callStorageKey, id);
+      else localStorage.removeItem(callStorageKey);
+    } catch { /* ignore */ }
+  };
+
+  const [phase, setPhase] = useState('loading'); // 'loading' | 'error' | 'welcome' | 'enter_name' | 'confirm_table' | 'menu'
   const [errorMsg, setErrorMsg] = useState('');
 
   const [tableInfo, setTableInfo] = useState(null);
   const [selectedGroupId, setSelectedGroupId] = useState(null); // null = 'Not sure — ask waiter'
   const [guestToken, setGuestToken] = useState(readStoredToken);
+  const [customerName, setCustomerName] = useState('');
+  const [nameError, setNameError] = useState('');
   const [confirmedSession, setConfirmedSession] = useState(null);
   const [sessionMeta, setSessionMeta] = useState(null);
   const [currentBill, setCurrentBill] = useState(null);
   const [isRestoredVisit, setIsRestoredVisit] = useState(false);
+
+  const [serviceCall, setServiceCall] = useState(null);
+  const [callingWaiter, setCallingWaiter] = useState(false);
+  const [callMessage, setCallMessage] = useState('');
+  const [callError, setCallError] = useState('');
 
   const [catalog, setCatalog] = useState({ categories: [], products: [] });
   const [activeCategoryId, setActiveCategoryId] = useState('ALL');
@@ -125,14 +143,17 @@ export function PublicDigitalMenu({ tableToken }) {
       }
     } catch (err) {
       if (reqSeq !== sessionReqSeqRef.current) return;
-      if (err?.status === 401) {
+        if (err?.status === 401) {
         writeStoredToken(null);
+        writeStoredCallId(null);
         setGuestToken(null);
+        setCustomerName('');
         setConfirmedSession(null);
         setSessionMeta(null);
         setCurrentBill(null);
         setOrders([]);
         setIsRestoredVisit(false);
+        setServiceCall(null);
         setErrorMsg(err.message || 'Your table bill has been closed. Please confirm your table for a new order.');
         try {
           const fresh = await api.publicMenu.resolveTable(tableToken, null);
@@ -143,7 +164,7 @@ export function PublicDigitalMenu({ tableToken }) {
           } else {
             setSelectedGroupId(avail[0]?.id || null);
           }
-          setPhase('confirm_table');
+          setPhase('welcome');
         } catch {
           setPhase('error');
         }
@@ -166,32 +187,40 @@ export function PublicDigitalMenu({ tableToken }) {
           const restored = info.restoredSession;
           setGuestToken(restored.guestToken);
           setConfirmedSession(restored);
+          if (restored.customerName) setCustomerName(restored.customerName);
           setSelectedGroupId(restored.authorizedBillingGroupId || restored.requestedBillingGroupId || null);
           setIsRestoredVisit(true);
           writeStoredToken(restored.guestToken);
-          const catRes = await api.publicMenu.getCatalog(tableToken);
-          if (!mounted) return;
-          setCatalog(catRes?.data || { categories: [], products: [] });
-          setPhase('menu');
           fetchOrders(restored.guestToken);
-          return;
-        }
-
-        if (storedTok && !info.restoredSession) {
+        } else if (storedTok) {
           // Existing token had no active session or was invalidated
           writeStoredToken(null);
           setGuestToken(null);
         }
 
+        // Restore any active Call Waiter status
+        try {
+          const storedCallId = readStoredCallId();
+          const scRes = await api.publicMenu.getActiveServiceCall(tableToken, info.restoredSession?.guestToken || null, storedCallId);
+          if (mounted && scRes?.data) {
+            setServiceCall(scRes.data);
+            if (scRes.data.status === 'RESOLVED' || scRes.data.status === 'EXPIRED') {
+              writeStoredCallId(null);
+            }
+          }
+        } catch { /* ignore */ }
+
         const availGroups = (info.billingGroups || []).filter((g) => g.isAvailable);
-        if (info.billingGroupCount === 1 && availGroups[0]) {
-          setSelectedGroupId(availGroups[0].id);
-        } else if (availGroups.length > 0) {
-          setSelectedGroupId(availGroups[0].id);
-        } else {
-          setSelectedGroupId(null);
+        if (!info.restoredSession) {
+          if (info.billingGroupCount === 1 && availGroups[0]) {
+            setSelectedGroupId(availGroups[0].id);
+          } else if (availGroups.length > 0) {
+            setSelectedGroupId(availGroups[0].id);
+          } else {
+            setSelectedGroupId(null);
+          }
         }
-        setPhase('confirm_table');
+        setPhase('welcome');
       } catch (err) {
         if (!mounted) return;
         setErrorMsg(err.message || 'Invalid or disabled QR code. Please scan the QR code on your table.');
@@ -201,19 +230,96 @@ export function PublicDigitalMenu({ tableToken }) {
     return () => { mounted = false; };
   }, [tableToken]);
 
+  // Poll active service call status while PENDING or ACKNOWLEDGED
+  useEffect(() => {
+    if (!serviceCall || !['PENDING', 'ACKNOWLEDGED'].includes(serviceCall.status)) return;
+    const timer = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      try {
+        const res = await api.publicMenu.getActiveServiceCall(tableToken, guestToken, serviceCall.id);
+        if (res?.data) {
+          setServiceCall(res.data);
+          if (res.data.status === 'RESOLVED' || res.data.status === 'EXPIRED') {
+            writeStoredCallId(null);
+          }
+        }
+      } catch { /* ignore */ }
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [serviceCall, tableToken, guestToken]);
+
+  const handleCallWaiter = async () => {
+    if (callingWaiter) return;
+    setCallingWaiter(true);
+    setCallError('');
+    try {
+      const res = await api.publicMenu.callWaiter(tableToken, guestToken, generateUUID());
+      const data = res?.data;
+      if (data?.call) {
+        setServiceCall(data.call);
+        writeStoredCallId(data.call.id);
+        setCallMessage(data.message || 'Your waiter has been notified.');
+      }
+    } catch (err) {
+      setCallError(err.message || 'Could not notify waiter. Please try again.');
+    } finally {
+      setCallingWaiter(false);
+    }
+  };
+
+  const handleViewMenuClick = async () => {
+    setErrorMsg('');
+    if (isRestoredVisit && confirmedSession) {
+      setSubmitting(true);
+      try {
+        const catRes = await api.publicMenu.getCatalog(tableToken);
+        setCatalog(catRes?.data || { categories: [], products: [] });
+        setPhase('menu');
+        fetchOrders(confirmedSession.guestToken);
+      } catch (err) {
+        setErrorMsg(err.message || 'Could not load menu.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+    setNameError('');
+    setPhase('enter_name');
+  };
+
+  const handleNameContinue = async (e) => {
+    if (e) e.preventDefault();
+    const cleaned = customerName.replace(/\s+/g, ' ').trim();
+    if (!cleaned) {
+      setNameError('Please enter your name to continue.');
+      return;
+    }
+    setNameError('');
+    setCustomerName(cleaned);
+    if (Number(tableInfo?.billingGroupCount || 1) === 1) {
+      await handleConfirmTable(selectedGroupId, cleaned);
+    } else {
+      setPhase('confirm_table');
+    }
+  };
+
   // 2. Confirm table & load menu catalog
-  const handleConfirmTable = async () => {
+  const handleConfirmTable = async (overrideGroupId = selectedGroupId, overrideName = customerName) => {
     setSubmitting(true);
     setErrorMsg('');
     try {
       const confRes = await api.publicMenu.confirmTable(
         tableToken,
-        { requestedBillingGroupId: selectedGroupId },
+        {
+          customerName: overrideName ? overrideName.trim() : null,
+          requestedBillingGroupId: overrideGroupId
+        },
         guestToken
       );
       const sess = confRes.data;
       setGuestToken(sess.guestToken);
       setConfirmedSession(sess);
+      if (sess.customerName) setCustomerName(sess.customerName);
       writeStoredToken(sess.guestToken);
 
       const catRes = await api.publicMenu.getCatalog(tableToken);
@@ -361,6 +467,200 @@ export function PublicDigitalMenu({ tableToken }) {
     );
   }
 
+  if (phase === 'welcome' && tableInfo) {
+    const activeCall = serviceCall && ['PENDING', 'ACKNOWLEDGED'].includes(serviceCall.status) ? serviceCall : null;
+    const restoredName = confirmedSession?.customerName || customerName;
+    const restoredLabel = confirmedSession?.authorizedGroupLabel || confirmedSession?.requestedGroupLabel;
+
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', background: 'linear-gradient(180deg, #ECFDF5 0%, #F8FAFC 100%)', fontFamily: 'system-ui, sans-serif' }}>
+        <div style={{ maxWidth: '420px', width: '100%', background: '#FFFFFF', borderRadius: '20px', padding: '30px 24px', boxShadow: '0 14px 36px rgba(10, 61, 41, 0.10)', border: '1px solid #D1FAE5', textAlign: 'center' }}>
+          {tableInfo.logoUrl && (
+            <img src={tableInfo.logoUrl} alt={tableInfo.brandName} style={{ width: '64px', height: '64px', objectFit: 'contain', marginBottom: '10px', borderRadius: '12px' }} />
+          )}
+          <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#047857', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+            {tableInfo.brandName}
+          </div>
+          <div style={{ display: 'inline-block', marginTop: '12px', padding: '6px 14px', borderRadius: '999px', background: '#ECFDF5', color: '#0A3D29', fontWeight: 800, fontSize: '0.9rem', border: '1px solid #A7F3D0' }}>
+            {isRestoredVisit && restoredLabel ? restoredLabel : `Table ${tableInfo.tableNumber}`}
+          </div>
+
+          {isRestoredVisit && restoredName ? (
+            <>
+              <h1 style={{ margin: '14px 0 6px', fontSize: '1.65rem', color: '#0F172A' }}>
+                Welcome back, {restoredName}!
+              </h1>
+              <p style={{ margin: '0 0 22px', color: '#475569', fontSize: '0.94rem' }}>
+                Your dining session at {restoredLabel || `Table ${tableInfo.tableNumber}`} is active.
+              </p>
+            </>
+          ) : (
+            <>
+              <h1 style={{ margin: '14px 0 6px', fontSize: '1.65rem', color: '#0F172A' }}>
+                Welcome to {tableInfo.brandName}
+              </h1>
+              <p style={{ margin: '0 0 22px', color: '#64748B', fontSize: '0.92rem' }}>
+                Browse our digital menu or call a waiter to your table anytime.
+              </p>
+            </>
+          )}
+
+          {activeCall && (
+            <div style={{ marginBottom: '16px', padding: '14px', borderRadius: '12px', background: activeCall.status === 'ACKNOWLEDGED' ? '#EFF6FF' : '#ECFDF5', border: `1px solid ${activeCall.status === 'ACKNOWLEDGED' ? '#BFDBFE' : '#A7F3D0'}`, textAlign: 'left' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 800, color: activeCall.status === 'ACKNOWLEDGED' ? '#1D4ED8' : '#065F46', fontSize: '0.92rem' }}>
+                <CheckCircle2 size={18} />
+                {activeCall.status === 'ACKNOWLEDGED' ? 'Your waiter is on the way.' : 'Your waiter has been notified.'}
+              </div>
+              <div style={{ fontSize: '0.82rem', color: '#334155', marginTop: '4px' }}>
+                {activeCall.status === 'ACKNOWLEDGED'
+                  ? `${activeCall.acknowledgedByName || 'A waiter'} acknowledged your request.`
+                  : (callMessage || tableInfo.callWaiterMessage || 'Please wait, someone will assist you shortly.')}
+              </div>
+            </div>
+          )}
+
+          {callError && (
+            <div style={{ marginBottom: '14px', padding: '10px', borderRadius: '8px', background: '#FEF2F2', color: '#B91C1C', fontSize: '0.84rem' }}>
+              {callError}
+            </div>
+          )}
+
+          {errorMsg && (
+            <div style={{ marginBottom: '14px', padding: '10px', borderRadius: '8px', background: '#FEF2F2', color: '#B91C1C', fontSize: '0.84rem' }}>
+              {errorMsg}
+            </div>
+          )}
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <button
+              type="button"
+              onClick={handleViewMenuClick}
+              disabled={submitting}
+              style={{
+                width: '100%',
+                padding: '15px',
+                borderRadius: '12px',
+                border: 'none',
+                background: '#0A3D29',
+                color: '#FFFFFF',
+                fontSize: '1.02rem',
+                fontWeight: 700,
+                cursor: submitting ? 'wait' : 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '8px'
+              }}
+            >
+              <Utensils size={18} /> View Menu
+            </button>
+
+            {tableInfo.callWaiterEnabled !== false && (
+              <button
+                type="button"
+                onClick={handleCallWaiter}
+                disabled={callingWaiter}
+                style={{
+                  width: '100%',
+                  padding: '14px',
+                  borderRadius: '12px',
+                  border: '1.5px solid #0A3D29',
+                  background: '#FFFFFF',
+                  color: '#0A3D29',
+                  fontSize: '1rem',
+                  fontWeight: 700,
+                  cursor: callingWaiter ? 'wait' : 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px'
+                }}
+              >
+                <Bell size={18} /> {callingWaiter ? 'Notifying Waiter...' : (activeCall ? 'Waiter Notified' : 'Call Waiter')}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === 'enter_name' && tableInfo) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', background: 'linear-gradient(180deg, #ECFDF5 0%, #F8FAFC 100%)', fontFamily: 'system-ui, sans-serif' }}>
+        <form onSubmit={handleNameContinue} style={{ maxWidth: '420px', width: '100%', background: '#FFFFFF', borderRadius: '20px', padding: '28px 24px', boxShadow: '0 14px 36px rgba(10, 61, 41, 0.08)', border: '1px solid #D1FAE5' }}>
+          <div style={{ textAlign: 'center', marginBottom: '18px' }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '48px', height: '48px', borderRadius: '999px', background: '#ECFDF5', color: '#0A3D29', marginBottom: '10px' }}>
+              <User size={24} />
+            </div>
+            <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#047857' }}>Table {tableInfo.tableNumber}</div>
+            <h1 style={{ margin: '6px 0 6px', fontSize: '1.5rem', color: '#0F172A' }}>
+              What&apos;s your name?
+            </h1>
+            <p style={{ margin: 0, color: '#64748B', fontSize: '0.88rem' }}>
+              So we can personalize your menu and help our waiter serve you.
+            </p>
+          </div>
+
+          <div style={{ marginBottom: '14px' }}>
+            <input
+              type="text"
+              autoFocus
+              maxLength={60}
+              placeholder="Enter your name"
+              value={customerName}
+              onChange={(e) => { setCustomerName(e.target.value); setNameError(''); }}
+              style={{
+                width: '100%',
+                padding: '14px',
+                borderRadius: '12px',
+                border: nameError ? '1.5px solid #DC2626' : '1.5px solid #CBD5E1',
+                fontSize: '1rem',
+                boxSizing: 'border-box'
+              }}
+            />
+            {nameError && (
+              <div style={{ color: '#DC2626', fontSize: '0.82rem', marginTop: '6px', fontWeight: 600 }}>
+                {nameError}
+              </div>
+            )}
+            {errorMsg && (
+              <div style={{ color: '#DC2626', fontSize: '0.82rem', marginTop: '6px', fontWeight: 600 }}>
+                {errorMsg}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="submit"
+            disabled={submitting}
+            style={{
+              width: '100%',
+              padding: '14px',
+              borderRadius: '12px',
+              border: 'none',
+              background: '#0A3D29',
+              color: '#FFFFFF',
+              fontSize: '1rem',
+              fontWeight: 700,
+              cursor: submitting ? 'wait' : 'pointer'
+            }}
+          >
+            {submitting ? 'Loading Menu...' : 'Continue to Menu'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPhase('welcome')}
+            style={{ width: '100%', marginTop: '10px', padding: '10px', background: 'none', border: 'none', color: '#64748B', fontWeight: 600, cursor: 'pointer' }}
+          >
+            Back
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   if (phase === 'confirm_table' && tableInfo) {
     const groups = tableInfo.billingGroups || [];
     const isMulti = Number(tableInfo.billingGroupCount || 1) > 1;
@@ -461,7 +761,7 @@ export function PublicDigitalMenu({ tableToken }) {
           {!allOccupied && (
             <button
               type="button"
-              onClick={handleConfirmTable}
+              onClick={() => handleConfirmTable(selectedGroupId, customerName)}
               disabled={submitting}
               style={{
                 width: '100%',
@@ -522,6 +822,8 @@ export function PublicDigitalMenu({ tableToken }) {
 
   const activeOrdersCount = orders.filter((o) => o.status === 'PENDING_APPROVAL' || o.status === 'REVISION_PENDING_CUSTOMER').length;
   const confirmedLabel = sessionMeta?.authorizedGroupLabel || confirmedSession?.authorizedGroupLabel || confirmedSession?.requestedGroupLabel || `Table ${tableInfo?.tableNumber}`;
+  const displayName = sessionMeta?.customerName || confirmedSession?.customerName || customerName;
+  const activeMenuCall = serviceCall && ['PENDING', 'ACKNOWLEDGED'].includes(serviceCall.status) ? serviceCall : null;
 
   return (
     <div style={{ minHeight: '100vh', background: '#F8FAFC', paddingBottom: '90px', fontFamily: 'system-ui, sans-serif' }}>
@@ -529,28 +831,57 @@ export function PublicDigitalMenu({ tableToken }) {
       <header style={{ position: 'sticky', top: 0, zIndex: 20, background: '#FFFFFF', borderBottom: '1px solid #E2E8F0', padding: '12px 16px' }}>
         <div style={{ maxWidth: '720px', margin: '0 auto', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
           <div>
-            <div style={{ fontWeight: 800, fontSize: '1.05rem', color: '#0A3D29' }}>{tableInfo?.brandName}</div>
-            <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#047857' }}>
-              {isRestoredVisit ? `Welcome back — ${confirmedLabel}` : confirmedLabel}
-              {currentBill ? ` · Bill ₹${currentBill.grandTotal}` : ''}
+            <div style={{ fontWeight: 800, fontSize: '1.05rem', color: '#0A3D29' }}>
+              {displayName ? (isRestoredVisit ? `Welcome back, ${displayName}!` : `Hi, ${displayName}! 👋`) : tableInfo?.brandName}
+            </div>
+            <div style={{ fontSize: '0.78rem', color: '#64748B' }}>
+              What would you like to have today?
+            </div>
+            <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#047857', marginTop: '2px' }}>
+              {confirmedLabel}{currentBill ? ` · Bill ₹${currentBill.grandTotal}` : ''}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => { setOrdersOpen(true); fetchOrders(guestToken); }}
-            style={{
-              padding: '8px 12px',
-              borderRadius: '999px',
-              border: '1px solid #CBD5E1',
-              background: activeOrdersCount > 0 || currentBill ? '#ECFDF5' : '#FFFFFF',
-              color: '#0A3D29',
-              fontWeight: 700,
-              fontSize: '0.82rem',
-              cursor: 'pointer'
-            }}
-          >
-            Your Orders ({orders.length})
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            {tableInfo?.callWaiterEnabled !== false && (
+              <button
+                type="button"
+                onClick={handleCallWaiter}
+                disabled={callingWaiter}
+                title="Call Waiter"
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: '999px',
+                  border: '1px solid #CBD5E1',
+                  background: activeMenuCall ? '#FEF3C7' : '#FFFFFF',
+                  color: '#0A3D29',
+                  fontWeight: 700,
+                  fontSize: '0.78rem',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px'
+                }}
+              >
+                <Bell size={14} /> {activeMenuCall ? (activeMenuCall.status === 'ACKNOWLEDGED' ? 'On Way' : 'Notified') : 'Waiter'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => { setOrdersOpen(true); fetchOrders(guestToken); }}
+              style={{
+                padding: '8px 12px',
+                borderRadius: '999px',
+                border: '1px solid #CBD5E1',
+                background: activeOrdersCount > 0 || currentBill ? '#ECFDF5' : '#FFFFFF',
+                color: '#0A3D29',
+                fontWeight: 700,
+                fontSize: '0.82rem',
+                cursor: 'pointer'
+              }}
+            >
+              Your Orders ({orders.length})
+            </button>
+          </div>
         </div>
 
         {/* Search & Categories */}

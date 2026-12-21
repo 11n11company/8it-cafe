@@ -6,8 +6,27 @@ import { TableGrid } from '../tables/TableGrid';
 import { BillingGroupModal } from '../tables/BillingGroupModal';
 import { WaiterOrderScreen } from './WaiterOrderScreen';
 import { WaiterIncomingOrdersModal } from './WaiterIncomingOrdersModal';
+import { WaiterServiceCallsModal } from './WaiterServiceCallsModal';
 import { useFullscreen } from '../../hooks/useFullscreen';
-import { Maximize, Minimize, Bell } from 'lucide-react';
+import { Maximize, Minimize, Bell, BellRing } from 'lucide-react';
+
+function playSoftServiceChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, ctx.currentTime);
+    gain.gain.setValueAtTime(0.06, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.26);
+  } catch { /* ignore autoplay restrictions */ }
+}
 
 export function WaiterView() {
   const { user, company, logout } = useAuth();
@@ -24,6 +43,8 @@ export function WaiterView() {
   const [groupSelectorLoading, setGroupSelectorLoading] = useState(false);
   const [incomingOrders, setIncomingOrders] = useState([]);
   const [incomingModalOpen, setIncomingModalOpen] = useState(false);
+  const [serviceCalls, setServiceCalls] = useState([]);
+  const [serviceCallsModalOpen, setServiceCallsModalOpen] = useState(false);
 
   // Seating Modal State
   const [seatingModalOpen, setSeatingModalOpen] = useState(false);
@@ -76,22 +97,39 @@ export function WaiterView() {
     }
   }, []);
 
+  const fetchServiceCalls = useCallback(async () => {
+    try {
+      const res = await api.digitalMenu.listServiceCalls();
+      setServiceCalls(res?.data || []);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
   // Event-driven realtime sync with 3s adaptive fallback polling when WS is disconnected
   useEffect(() => {
     fetchTables();
     fetchIncomingOrders();
+    fetchServiceCalls();
     const poller = !isRealtimeConnected
       ? setInterval(() => {
           if (typeof document !== 'undefined' && document.hidden) return;
           fetchTables({ noRetry: true });
           fetchIncomingOrders();
+          fetchServiceCalls();
         }, 3000)
       : null;
     const unsubRealtime = subscribeRealtime(
-      ['table.updated', 'kot.created', 'kot.cancelled', 'sale.completed', 'menu.availability_changed', 'digital_order.created', 'digital_order.updated', 'realtime.resync'],
+      ['table.updated', 'kot.created', 'kot.cancelled', 'sale.completed', 'menu.availability_changed', 'digital_order.created', 'digital_order.updated', 'service_call.created', 'service_call.updated', 'realtime.resync'],
       (evt) => {
         if (evt.type === 'digital_order.created' || evt.type === 'digital_order.updated' || evt.type === 'realtime.resync') {
           fetchIncomingOrders();
+        }
+        if (evt.type === 'service_call.created') {
+          playSoftServiceChime();
+          fetchServiceCalls();
+        } else if (evt.type === 'service_call.updated' || evt.type === 'realtime.resync') {
+          fetchServiceCalls();
         }
         fetchTables({ noRetry: true });
       }
@@ -103,6 +141,7 @@ export function WaiterView() {
       if (typeof document !== 'undefined' && !document.hidden) {
         fetchTables({ noRetry: true });
         fetchIncomingOrders();
+        fetchServiceCalls();
       }
     };
     window.addEventListener('sale_completed', handleSaleCompleted);
@@ -117,7 +156,7 @@ export function WaiterView() {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [fetchTables, fetchIncomingOrders, isRealtimeConnected, subscribeRealtime]);
+  }, [fetchTables, fetchIncomingOrders, fetchServiceCalls, isRealtimeConnected, subscribeRealtime]);
 
   const openOrResumeTableGroup = async (table, billingGroupId = null) => {
     setLoading(true);
@@ -189,20 +228,54 @@ export function WaiterView() {
     }
   };
 
+  const pendingServiceCallsCount = serviceCalls.filter((c) => c.status === 'PENDING').length;
+
   // If ordering screen is active for a table, render WaiterOrderScreen
   if (activeTable) {
     return (
-      <WaiterOrderScreen
-        table={activeTable}
-        onBack={() => {
-          setActiveTable(null);
-          fetchTables();
-        }}
-        onTableUpdated={(updated) => {
-          setActiveTable(updated);
-          fetchTables();
-        }}
-      />
+      <>
+        {pendingServiceCallsCount > 0 && (
+          <div
+            onClick={() => { fetchServiceCalls(); setServiceCallsModalOpen(true); }}
+            role="button"
+            tabIndex={0}
+            style={{
+              background: '#DC2626',
+              color: '#FFFFFF',
+              padding: '8px 16px',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              cursor: 'pointer',
+              fontWeight: 700,
+              fontSize: '0.88rem'
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+              <BellRing size={16} />
+              {pendingServiceCallsCount} Waiter Service {pendingServiceCallsCount === 1 ? 'Call' : 'Calls'} Pending — Tap to View
+            </span>
+            <span style={{ textDecoration: 'underline' }}>Open Service Calls</span>
+          </div>
+        )}
+        <WaiterOrderScreen
+          table={activeTable}
+          onBack={() => {
+            setActiveTable(null);
+            fetchTables();
+          }}
+          onTableUpdated={(updated) => {
+            setActiveTable(updated);
+            fetchTables();
+          }}
+        />
+        <WaiterServiceCallsModal
+          isOpen={serviceCallsModalOpen}
+          calls={serviceCalls}
+          onClose={() => setServiceCallsModalOpen(false)}
+          onRefresh={fetchServiceCalls}
+        />
+      </>
     );
   }
 
@@ -223,6 +296,32 @@ export function WaiterView() {
         </div>
 
         <div className="header-user-wrap">
+          <button
+            type="button"
+            onClick={() => { setServiceCallsModalOpen(true); fetchServiceCalls(); }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '8px 14px',
+              borderRadius: '10px',
+              border: pendingServiceCallsCount > 0 ? '1px solid #FCA5A5' : '1px solid var(--color-border-strong)',
+              background: pendingServiceCallsCount > 0 ? '#FEF2F2' : '#FFFFFF',
+              color: pendingServiceCallsCount > 0 ? '#991B1B' : '#0A3D29',
+              fontWeight: 700,
+              fontSize: '0.85rem',
+              cursor: 'pointer'
+            }}
+          >
+            <BellRing size={16} aria-hidden="true" />
+            <span>Service Calls</span>
+            {pendingServiceCallsCount > 0 && (
+              <span style={{ background: '#DC2626', color: '#FFFFFF', borderRadius: '999px', padding: '1px 7px', fontSize: '0.75rem', fontWeight: 800 }}>
+                {pendingServiceCallsCount}
+              </span>
+            )}
+          </button>
+
           {(() => {
             const pendingCount = incomingOrders.filter((o) => o.status === 'PENDING_APPROVAL' || o.status === 'REVISION_PENDING_CUSTOMER').length;
             return (
@@ -408,6 +507,13 @@ export function WaiterView() {
         tables={tables}
         onRefreshOrders={fetchIncomingOrders}
         onOrderApproved={fetchTables}
+      />
+
+      <WaiterServiceCallsModal
+        isOpen={serviceCallsModalOpen}
+        calls={serviceCalls}
+        onClose={() => setServiceCallsModalOpen(false)}
+        onRefresh={fetchServiceCalls}
       />
     </div>
   );

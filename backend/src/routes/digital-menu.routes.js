@@ -32,7 +32,12 @@ const {
   listWaiterIncomingOrders,
   approveQrOrderRequest,
   reviseQrOrderRequest,
-  rejectQrOrderRequest
+  rejectQrOrderRequest,
+  requestWaiterServiceCall,
+  getCustomerServiceCallStatus,
+  listWaiterServiceCalls,
+  acknowledgeServiceCall,
+  resolveServiceCall
 } = require('../services/digital-menu.service');
 
 function handleDigitalMenuError(err, req, res, next) {
@@ -208,6 +213,40 @@ function createDigitalMenuStaffRouter(dependencies = {}) {
     } catch (err) { return handleDigitalMenuError(err, req, res, next); }
   });
 
+  // Waiter Service Calls (WAITER ONLY)
+  router.get('/service-calls', authenticate, requireWaiterOnly, async (req, res, next) => {
+    try {
+      const data = await listWaiterServiceCalls(req.tenant.companyId, { status: req.query.status || null }, dbPool);
+      return res.status(200).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+    } catch (err) { return handleDigitalMenuError(err, req, res, next); }
+  });
+
+  router.post('/service-calls/:callId/acknowledge', authenticate, requireWaiterOnly, async (req, res, next) => {
+    try {
+      const data = await acknowledgeServiceCall(
+        req.tenant.companyId,
+        req.user.id,
+        getRoleCode(req),
+        req.params.callId,
+        dbPool
+      );
+      return res.status(200).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+    } catch (err) { return handleDigitalMenuError(err, req, res, next); }
+  });
+
+  router.post('/service-calls/:callId/resolve', authenticate, requireWaiterOnly, async (req, res, next) => {
+    try {
+      const data = await resolveServiceCall(
+        req.tenant.companyId,
+        req.user.id,
+        getRoleCode(req),
+        req.params.callId,
+        dbPool
+      );
+      return res.status(200).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+    } catch (err) { return handleDigitalMenuError(err, req, res, next); }
+  });
+
   return router;
 }
 
@@ -245,9 +284,34 @@ function createPublicDigitalMenuRouter(dependencies = {}) {
   router.post('/:tableToken/confirm-table', publicOrderLimiter, async (req, res, next) => {
     try {
       const data = await confirmCustomerTable(req.params.tableToken, {
+        customerName: req.body?.customerName || null,
         requestedBillingGroupId: req.body?.requestedBillingGroupId || null,
         existingGuestToken: extractGuestToken(req)
       }, dbPool);
+      return res.status(200).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+    } catch (err) { return handleDigitalMenuError(err, req, res, next); }
+  });
+
+  router.post('/:tableToken/service-calls', publicOrderLimiter, async (req, res, next) => {
+    try {
+      const data = await requestWaiterServiceCall(
+        req.params.tableToken,
+        extractGuestToken(req),
+        { idempotencyKey: req.headers['x-idempotency-key'] || req.body?.idempotencyKey || null },
+        dbPool
+      );
+      return res.status(data.alreadyActive ? 200 : 201).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+    } catch (err) { return handleDigitalMenuError(err, req, res, next); }
+  });
+
+  router.get('/:tableToken/service-calls/active', publicReadLimiter, async (req, res, next) => {
+    try {
+      const data = await getCustomerServiceCallStatus(
+        req.params.tableToken,
+        extractGuestToken(req),
+        req.query?.callId || null,
+        dbPool
+      );
       return res.status(200).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
     } catch (err) { return handleDigitalMenuError(err, req, res, next); }
   });

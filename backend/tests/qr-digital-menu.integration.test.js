@@ -211,6 +211,7 @@ describe('QR Digital Menu & Waiter-Approved Ordering Integration Tests', () => {
     if (companyAId) {
       await pool.query(`DELETE FROM print_jobs WHERE company_id IN ($1, $2)`, [companyAId, companyBId]);
       await pool.query(`DELETE FROM receipt_outbox WHERE company_id IN ($1, $2)`, [companyAId, companyBId]);
+      await pool.query(`DELETE FROM waiter_service_calls WHERE company_id IN ($1, $2)`, [companyAId, companyBId]);
       await pool.query(`DELETE FROM qr_order_request_items WHERE company_id IN ($1, $2)`, [companyAId, companyBId]);
       await pool.query(`DELETE FROM qr_order_requests WHERE company_id IN ($1, $2)`, [companyAId, companyBId]);
       await pool.query(`DELETE FROM qr_guest_sessions WHERE company_id IN ($1, $2)`, [companyAId, companyBId]);
@@ -888,5 +889,136 @@ describe('QR Digital Menu & Waiter-Approved Ordering Integration Tests', () => {
       body: {}
     });
     assert.strictEqual(staleJoinApprove.status, 409);
+  });
+
+  it('32-38. Customer display name persistence, Call Waiter without name/ordering, duplicate prevention, waiter-only acknowledge/resolve, and zero financial side effects', async () => {
+    const qrList = await apiRequest('/api/v1/digital-menu/qr-codes', {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    const t1Token = qrList.body.data.find((t) => t.id === singleTableId).qrToken;
+
+    // Ensure Table 1 has no open session
+    await pool.query(
+      `UPDATE table_sessions SET closed_at = CURRENT_TIMESTAMP, status = 'CANCELLED'
+       WHERE table_id = $1 AND company_id = $2 AND closed_at IS NULL`,
+      [singleTableId, companyAId]
+    );
+    await pool.query(`DELETE FROM waiter_service_calls WHERE company_id = $1`, [companyAId]);
+
+    // Disable digital ordering -> Call Waiter MUST still work without name or menu
+    await apiRequest('/api/v1/digital-menu/settings', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: { digitalOrderingEnabled: false, callWaiterEnabled: true, callWaiterCooldownSeconds: 30 }
+    });
+
+    const kotsBefore = Number((await pool.query(`SELECT count(*) FROM kots WHERE company_id = $1`, [companyAId])).rows[0].count);
+    const invBefore = Number((await pool.query(`SELECT count(*) FROM invoices WHERE company_id = $1`, [companyAId])).rows[0].count);
+
+    // First Call Waiter (unauthenticated, no name) -> 201 PENDING
+    const call1 = await apiRequest(`/api/v1/public/menu/${t1Token}/service-calls`, { method: 'POST' });
+    assert.strictEqual(call1.status, 201);
+    assert.strictEqual(call1.body.data.alreadyActive, false);
+    assert.strictEqual(call1.body.data.call.status, 'PENDING');
+    const callId = call1.body.data.call.id;
+
+    // Repeated tap -> 200 alreadyActive: true (no duplicate notification)
+    const callDup = await apiRequest(`/api/v1/public/menu/${t1Token}/service-calls`, { method: 'POST' });
+    assert.strictEqual(callDup.status, 200);
+    assert.strictEqual(callDup.body.data.alreadyActive, true);
+    assert.strictEqual(callDup.body.data.call.id, callId);
+
+    // Cashier & Admin forbidden from listing or acknowledging service calls (403)
+    const cList = await apiRequest('/api/v1/digital-menu/service-calls', { headers: { Authorization: `Bearer ${cashierToken}` } });
+    assert.strictEqual(cList.status, 403);
+    const aAck = await apiRequest(`/api/v1/digital-menu/service-calls/${callId}/acknowledge`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.strictEqual(aAck.status, 403);
+
+    // Concurrent waiter acknowledge -> 1 succeeds (200), 1 fails (409)
+    const [wAck1, wAck2] = await Promise.all([
+      apiRequest(`/api/v1/digital-menu/service-calls/${callId}/acknowledge`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${waiterToken}` }
+      }),
+      apiRequest(`/api/v1/digital-menu/service-calls/${callId}/acknowledge`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${waiter2Token}` }
+      })
+    ]);
+    assert.deepStrictEqual([wAck1.status, wAck2.status].sort((x, y) => x - y), [200, 409]);
+
+    // Customer sees ACKNOWLEDGED ("Your waiter is on the way.")
+    const activeCheck = await apiRequest(`/api/v1/public/menu/${t1Token}/service-calls/active?callId=${callId}`);
+    assert.strictEqual(activeCheck.status, 200);
+    assert.strictEqual(activeCheck.body.data.status, 'ACKNOWLEDGED');
+
+    // Waiter resolves call -> 200 RESOLVED
+    const resCall = await apiRequest(`/api/v1/digital-menu/service-calls/${callId}/resolve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` }
+    });
+    assert.strictEqual(resCall.status, 200);
+    assert.strictEqual(resCall.body.data.status, 'RESOLVED');
+
+    // Cooldown prevents immediate re-call (429)
+    const coolCall = await apiRequest(`/api/v1/public/menu/${t1Token}/service-calls`, { method: 'POST' });
+    assert.strictEqual(coolCall.status, 429);
+
+    // Zero KOTs or invoices created by service calls
+    const kotsAfter = Number((await pool.query(`SELECT count(*) FROM kots WHERE company_id = $1`, [companyAId])).rows[0].count);
+    const invAfter = Number((await pool.query(`SELECT count(*) FROM invoices WHERE company_id = $1`, [companyAId])).rows[0].count);
+    assert.strictEqual(kotsAfter, kotsBefore);
+    assert.strictEqual(invAfter, invBefore);
+
+    // Re-enable ordering & test Unicode customer display name persistence
+    await apiRequest('/api/v1/digital-menu/settings', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: { digitalOrderingEnabled: true, browseOnlyMode: false }
+    });
+
+    const confNamed = await apiRequest(`/api/v1/public/menu/${t1Token}/confirm-table`, {
+      method: 'POST',
+      body: { customerName: '  Fariz  الرحمن  ' }
+    });
+    assert.strictEqual(confNamed.status, 200);
+    assert.strictEqual(confNamed.body.data.customerName, 'Fariz الرحمن');
+    const namedToken = confNamed.body.data.guestToken;
+
+    const ordNamed = await apiRequest(`/api/v1/public/menu/${t1Token}/orders`, {
+      method: 'POST',
+      headers: { 'X-Guest-Token': namedToken },
+      body: { items: [{ productId: prodLatteId, quantity: 1 }] }
+    });
+    assert.strictEqual(ordNamed.status, 201);
+    assert.strictEqual(ordNamed.body.data.customerName, 'Fariz الرحمن');
+
+    // Rescan returns customerName in restoredSession; unrelated rescan does NOT expose it
+    const rescanNamed = await apiRequest(`/api/v1/public/menu/${t1Token}`, {
+      headers: { 'X-Guest-Token': namedToken }
+    });
+    assert.strictEqual(rescanNamed.body.data.restoredSession.customerName, 'Fariz الرحمن');
+
+    const rescanAnon = await apiRequest(`/api/v1/public/menu/${t1Token}`);
+    assert.strictEqual(rescanAnon.body.data.restoredSession, null);
+
+    // Waiter approves -> Call Waiter now attaches customerName & tableSessionId
+    const appNamed = await apiRequest(`/api/v1/digital-menu/orders/${ordNamed.body.data.id}/approve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: {}
+    });
+    assert.strictEqual(appNamed.status, 200);
+
+    const sessCall = await apiRequest(`/api/v1/public/menu/${t1Token}/service-calls`, {
+      method: 'POST',
+      headers: { 'X-Guest-Token': namedToken }
+    });
+    assert.strictEqual(sessCall.status, 201);
+    assert.strictEqual(sessCall.body.data.call.customerName, 'Fariz الرحمن');
+    assert.strictEqual(sessCall.body.data.call.tableSessionId, appNamed.body.data.request.approvedTableSessionId);
   });
 });
