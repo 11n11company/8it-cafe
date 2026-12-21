@@ -1465,6 +1465,14 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
         [gsIds, companyId]
       );
     }
+    await client.query(
+      `UPDATE waiter_service_calls
+       SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP
+       WHERE table_session_id = $1
+         AND company_id = $2
+         AND status IN ('PENDING', 'ACKNOWLEDGED')`,
+      [sessionId, companyId]
+    );
 
     // Ensure settled invoice has order_type = 'DINE_IN' and table references
     await client.query(
@@ -2134,6 +2142,14 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
           [gsIds, companyId]
         );
       }
+      await client.query(
+        `UPDATE waiter_service_calls
+         SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP
+         WHERE table_session_id = $1
+           AND company_id = $2
+           AND status IN ('PENDING', 'ACKNOWLEDGED')`,
+        [sessionId, companyId]
+      );
     }
 
     await client.query(

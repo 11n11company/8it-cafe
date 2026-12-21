@@ -2068,7 +2068,19 @@ async function getCustomerServiceCallStatus(tableToken, guestToken = null, callI
   }
 
   if (res.rows.length === 0) return null;
-  return formatServiceCallById(res.rows[0].id, row.company_id, dbPool);
+  const formatted = await formatServiceCallById(res.rows[0].id, row.company_id, dbPool);
+  if (!formatted) return null;
+  if (!verifiedGuest) {
+    return {
+      id: formatted.id,
+      tableNumber: formatted.tableNumber,
+      status: formatted.status,
+      acknowledgedByName: formatted.acknowledgedByName,
+      createdAt: formatted.createdAt,
+      updatedAt: formatted.updatedAt
+    };
+  }
+  return formatted;
 }
 
 async function listWaiterServiceCalls(companyId, { status = null } = {}, dbPool = pool) {
