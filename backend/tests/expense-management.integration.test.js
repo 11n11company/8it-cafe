@@ -36,6 +36,8 @@ test.before(async () => {
       await client.query('DELETE FROM recurring_expense_schedules WHERE company_id = ANY($1::uuid[])', [ids]);
       await client.query('DELETE FROM expense_categories WHERE company_id = ANY($1::uuid[])', [ids]);
       await client.query('DELETE FROM supplier_payments WHERE company_id = ANY($1::uuid[])', [ids]);
+      await client.query('DELETE FROM stock_purchases WHERE company_id = ANY($1::uuid[])', [ids]);
+      await client.query('DELETE FROM stock_locations WHERE company_id = ANY($1::uuid[])', [ids]);
       await client.query('DELETE FROM suppliers WHERE company_id = ANY($1::uuid[])', [ids]);
       await client.query('DELETE FROM cashier_shifts WHERE company_id = ANY($1::uuid[])', [ids]);
       await client.query('DELETE FROM audit_logs WHERE company_id = ANY($1::uuid[])', [ids]);
@@ -104,6 +106,8 @@ test.after(async () => {
       await client.query('DELETE FROM recurring_expense_schedules WHERE company_id = ANY($1::uuid[])', [ids]);
       await client.query('DELETE FROM expense_categories WHERE company_id = ANY($1::uuid[])', [ids]);
       await client.query('DELETE FROM supplier_payments WHERE company_id = ANY($1::uuid[])', [ids]);
+      await client.query('DELETE FROM stock_purchases WHERE company_id = ANY($1::uuid[])', [ids]);
+      await client.query('DELETE FROM stock_locations WHERE company_id = ANY($1::uuid[])', [ids]);
       await client.query('DELETE FROM suppliers WHERE company_id = ANY($1::uuid[])', [ids]);
       await client.query('DELETE FROM cashier_shifts WHERE company_id = ANY($1::uuid[])', [ids]);
       await client.query('DELETE FROM audit_logs WHERE company_id = ANY($1::uuid[])', [ids]);
@@ -381,10 +385,19 @@ test('Phase 5 Expense Management — 23-Scenario Production Release Gate', async
   assert.equal(cshDash.status, 200);
   assert.ok(cshDash.body.data.expenses.every((e) => e.recorded_by === cashierUserId));
 
-  // 22. Supplier payments reported separately, not double-counted in operating expenses
+  // 22. Supplier payments and inventory stock purchases are reported separately, not double-counted in operating expenses
   const supRes = await pool.query(
     `INSERT INTO suppliers (company_id, name) VALUES ($1, 'Test Dairy Supplier') RETURNING id`,
     [companyId]
+  );
+  const locRes = await pool.query(
+    `INSERT INTO stock_locations (company_id, name, code, is_default) VALUES ($1, 'Main Kitchen', 'MK1', TRUE) RETURNING id`,
+    [companyId]
+  );
+  await pool.query(
+    `INSERT INTO stock_purchases (company_id, location_id, supplier_id, purchase_number, status, total_amount, paid_amount, purchase_date, created_by)
+     VALUES ($1, $2, $3, 'PO-TEST-001', 'RECEIVED', 5000.00, 3000.00, CURRENT_DATE, $4)`,
+    [companyId, locRes.rows[0].id, supRes.rows[0].id, cashierUserId]
   );
   await pool.query(
     `INSERT INTO supplier_payments (company_id, supplier_id, amount, payment_method, payment_date, created_by)
@@ -392,12 +405,23 @@ test('Phase 5 Expense Management — 23-Scenario Production Release Gate', async
     [companyId, supRes.rows[0].id, cashierUserId]
   );
 
-  // 23. Admin dashboard aggregation accuracy
+  // 23. Admin dashboard aggregation accuracy (250 + 1200 = 1450 approved expenses; neither 5000 PO nor 3000 supplier payment double-counted)
   const admDash = await request(app).get('/api/v1/expenses/dashboard').set('Authorization', `Bearer ${adminToken}`);
   assert.equal(admDash.status, 200);
   assert.equal(Number(admDash.body.data.summary.supplierPaymentsMonthTotal), 3000);
-  assert.ok(Number(admDash.body.data.summary.todayApprovedTotal) >= 250);
+  assert.equal(Number(admDash.body.data.summary.todayApprovedTotal), 1450);
   assert.ok(admDash.body.data.byCategory.length >= 1);
   const preservedExp = admDash.body.data.expenses.find((e) => e.id === smallExp1.body.data.id);
   assert.equal(preservedExp.category_name_snapshot, 'Ice & Milk');
+
+  // 24. Actual cashier shift closing (closeCashierShift) reflects drawer expense outflow (1000 - 250 = 750 expected)
+  const closeShiftRes = await request(app)
+    .post('/api/v1/billing/cashier/shift/close')
+    .set('Authorization', `Bearer ${cashierToken}`)
+    .send({ shiftId, actualCash: 740, notes: 'End of day count' });
+  assert.equal(closeShiftRes.status, 200);
+  assert.equal(Number(closeShiftRes.body.data.shift.expected_cash), 750);
+  assert.equal(Number(closeShiftRes.body.data.shift.actual_cash), 740);
+  assert.equal(Number(closeShiftRes.body.data.shift.variance), -10);
+  assert.equal(closeShiftRes.body.data.shift.status, 'CLOSED');
 });

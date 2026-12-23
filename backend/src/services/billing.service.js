@@ -2832,7 +2832,7 @@ async function getCashierDailySummary({ companyId, cashierId, date = null }) {
            COALESCE(SUM(CASE WHEN movement_type = 'EXPENSE_OUTFLOW' THEN amount WHEN movement_type = 'EXPENSE_REVERSAL_INFLOW' THEN -amount ELSE 0 END), 0.00)::numeric(12,2) as total_outflow,
            COUNT(*) FILTER (WHERE movement_type = 'EXPENSE_OUTFLOW')::int as outflow_count
          FROM cash_drawer_movements
-         WHERE company_id = $1 AND cashier_id = $2 AND created_at >= $3 AND created_at <= $4`,
+         WHERE company_id = $1 AND recorded_by = $2 AND created_at >= $3 AND created_at <= $4`,
         [companyId, cashierId, windowStart, windowEnd]
       );
   const drawerExpenseOutflow = parseFloat(drawerExpRes.rows[0]?.total_outflow) || 0;

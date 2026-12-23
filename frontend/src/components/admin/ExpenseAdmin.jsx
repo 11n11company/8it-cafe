@@ -52,8 +52,16 @@ const PAYMENT_MODE_MAP = {
   CARD: { paymentMethod: 'CARD', paymentSource: 'BUSINESS_BANK' }
 };
 
+const PAYMENT_MODES = [
+  { value: 'POS_CASH_DRAWER', label: 'POS Cash Drawer' },
+  { value: 'PETTY_CASH', label: 'Petty Cash' },
+  { value: 'UPI', label: 'UPI' },
+  { value: 'BANK_TRANSFER', label: 'Bank Transfer' },
+  { value: 'CARD', label: 'Card' }
+];
+
 export function ExpenseAdmin({ initialSubTab = 'dashboard' }) {
-  const { subscribeRealtime } = useRealtime();
+  const { subscribe: subscribeRealtime } = useRealtime();
   const [subTab, setSubTab] = useState(initialSubTab);
 
   useEffect(() => {

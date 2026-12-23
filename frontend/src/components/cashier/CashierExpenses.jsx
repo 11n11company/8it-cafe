@@ -38,7 +38,7 @@ const PAYMENT_MODES = [
 ];
 
 export function CashierExpenses() {
-  const { subscribeRealtime } = useRealtime();
+  const { subscribe: subscribeRealtime } = useRealtime();
   const [subTab, setSubTab] = useState('record');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
