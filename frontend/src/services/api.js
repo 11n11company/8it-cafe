@@ -1196,6 +1196,7 @@ export const api = {
     getRefunds: (params = {}) => request(`/reports/refunds?${qs(params)}`),
     getTaxSummary: (params = {}) => request(`/reports/tax-summary?${qs(params)}`),
     getInventory: (locationId = '') => request(`/reports/inventory${locationId ? `?locationId=${locationId}` : ''}`),
+    getProfitability: (params = {}) => request(`/reports/profitability?${qs(params)}`),
     getWastage: (params = {}) => request(`/reports/wastage?${qs(params)}`)
   },
 

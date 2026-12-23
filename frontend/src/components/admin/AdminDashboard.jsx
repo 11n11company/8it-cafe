@@ -87,7 +87,8 @@ const PAGE_META = {
   refunds: { title: 'Refunds', desc: 'Refunded and voided invoices.' },
   expense_categories: { title: 'Expense Categories', desc: 'Configure restaurant expense categories, limits and policies.' },
   expenses: { title: 'Expense Management', desc: 'Record, approve, and track daily & monthly restaurant expenses.' },
-  expense_reports: { title: 'Expense Reports', desc: 'Daily, monthly, category-wise and payment mode expense analysis.' }
+  expense_reports: { title: 'Expense Reports', desc: 'Daily, monthly, category-wise and payment mode expense analysis.' },
+  profitability_reports: { title: 'Profitability & P&L', desc: 'Integrated revenue, ingredient COGS, wastage, operating expenses and net profit.' }
 };
 
 export function AdminDashboard({ onOpenSwitchCashier }) {
@@ -574,7 +575,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
     const unsubKots = subscribeRealtime(['kot.created', 'kot.cancelled'], () =>
       loadKots({ noRetry: true })
     );
-    const unsubStats = subscribeRealtime(['reports.invalidate', 'inventory.updated'], () =>
+    const unsubStats = subscribeRealtime(['reports.invalidate', 'inventory.updated', 'expense.updated'], () =>
       loadStats({ noRetry: true })
     );
     const unsubResync = subscribeRealtime(['realtime.resync'], () => {
@@ -1032,6 +1033,15 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             >
               <span className="saas-nav-icon"><BarChart3 className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Expense Reports</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'profitability_reports' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('profitability_reports')}
+            >
+              <span className="saas-nav-icon"><BarChart3 className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Profitability (P&amp;L)</span>
             </button>
           </div>
         </div>
@@ -2427,6 +2437,13 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
           {activeTab === 'expense_categories' && <ExpenseAdmin initialSubTab="categories" />}
           {activeTab === 'expenses' && <ExpenseAdmin initialSubTab="dashboard" />}
           {activeTab === 'expense_reports' && <ExpenseAdmin initialSubTab="reports" />}
+          {activeTab === 'profitability_reports' && (
+            <ReportsScreen
+              brandId={selectedBrandId}
+              onBrandChange={setSelectedBrandId}
+              initialTab="profitability"
+            />
+          )}
           {activeTab === 'reports' && (
             <ReportsScreen
               brandId={selectedBrandId}

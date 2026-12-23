@@ -2168,5 +2168,15 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(hdrCode.includes("'expenses'") && appCode.includes('CashierExpenses'), 'Header and App wire CashierExpenses');
       assert.ok(apiCode.includes('seedStarterCategories') && apiCode.includes('recordPayment') && apiCode.includes('generateDueRecurring'), 'api.expenses exposes Phase 5 endpoints');
     });
+
+    it('38.6 ReportsScreen, AdminDashboard, and api.js wire Phase 6 Integrated P&L & Profitability', () => {
+      const repCode = fs.readFileSync(path.join(__dirname, '../src/components/reports/ReportsScreen.jsx'), 'utf8');
+      const dashCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/AdminDashboard.jsx'), 'utf8');
+      const apiCode = fs.readFileSync(path.join(__dirname, '../src/services/api.js'), 'utf8');
+
+      assert.ok(repCode.includes('P&L / Profitability') && repCode.includes('Profit &amp; Loss (Accrual Summary)') && repCode.includes('Product-Wise Margin &amp; Profitability'), 'ReportsScreen includes Phase 6 P&L and product margin views');
+      assert.ok(dashCode.includes('profitability_reports') && dashCode.includes('initialTab="profitability"') && dashCode.includes('expense.updated'), 'AdminDashboard FINANCE sidebar wires Profitability (P&L) and live expense invalidation');
+      assert.ok(apiCode.includes('getProfitability'), 'api.reports exposes getProfitability endpoint');
+    });
   });
 });

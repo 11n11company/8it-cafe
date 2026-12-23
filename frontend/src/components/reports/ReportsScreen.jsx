@@ -40,7 +40,8 @@ const REPORT_TABS = [
   { id: 'payments', label: 'Payment Summary' },
   { id: 'gst', label: 'GST Summary' },
   { id: 'products', label: 'Product Sales' },
-  { id: 'expenses', label: 'Expense Summary' }
+  { id: 'expenses', label: 'Expense Summary' },
+  { id: 'profitability', label: 'P&L / Profitability' }
 ];
 
 const PERIOD_PRESETS = [
@@ -63,11 +64,11 @@ const TREND_GRANULARITIES = [
   { id: 'yearly_breakdown', label: 'Yearly' }
 ];
 
-export function ReportsScreen({ brandId: initialBrandId = '', onBrandChange = null }) {
+export function ReportsScreen({ brandId: initialBrandId = '', onBrandChange = null, initialTab = 'summary' }) {
   const { hasRole, hasPermission } = useAuth();
   const canViewCashierWise = hasRole('ADMIN', 'STORE_MANAGER') || hasPermission('reports:cashier_wise');
   const [reportSection, setReportSection] = useState('overview'); // 'overview' | 'cashier_wise'
-  const [activeTab, setActiveTab] = useState('summary');
+  const [activeTab, setActiveTab] = useState(initialTab || 'summary');
   const [trendMode, setTrendMode] = useState('daily_breakdown');
   const [datePreset, setDatePreset] = useState('today');
   const [customStart, setCustomStart] = useState(getISTTodayStr());
@@ -182,6 +183,12 @@ export function ReportsScreen({ brandId: initialBrandId = '', onBrandChange = nu
         setData({
           kind: 'expenses',
           expenseDashboard: res?.data || res
+        });
+      } else if (activeTab === 'profitability') {
+        const res = await api.reports.getProfitability(effectiveParams);
+        setData({
+          kind: 'profitability',
+          profitability: res?.data || res
         });
       }
     } catch (err) {
@@ -844,6 +851,85 @@ export function ReportsScreen({ brandId: initialBrandId = '', onBrandChange = nu
                           <td>{c.category_name}</td>
                           <td>{c.count}</td>
                           <td>₹{Number(c.total_amount || 0).toFixed(2)}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </ReportLedgerCard>
+            </div>
+          );
+        })() : null}
+
+        {/* 7. INTEGRATED P&L / PROFITABILITY TAB (Phase 6) */}
+        {activeTab === 'profitability' && data?.kind === 'profitability' && data.profitability ? (() => {
+          const prof = data.profitability;
+          const ps = prof.summary || {};
+          const cf = prof.cashFlow || {};
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <ReportLedgerCard title="Profit &amp; Loss (Accrual Summary)">
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '14px' }}>
+                  <div className="saas-card" style={{ padding: '12px' }}>
+                    <div className="text-xs text-muted">Net Revenue (Excl. GST)</div>
+                    <div style={{ fontWeight: 700, fontSize: '1.1rem' }}>₹{Number(ps.netRevenueExclTax || 0).toFixed(2)}</div>
+                  </div>
+                  <div className="saas-card" style={{ padding: '12px' }}>
+                    <div className="text-xs text-muted">Ingredient COGS</div>
+                    <div style={{ fontWeight: 700, fontSize: '1.1rem' }}>₹{Number(ps.cogsTotal || 0).toFixed(2)}</div>
+                  </div>
+                  <div className="saas-card" style={{ padding: '12px' }}>
+                    <div className="text-xs text-muted">Gross Profit ({ps.grossMarginPct || '0.00'}%)</div>
+                    <div style={{ fontWeight: 700, fontSize: '1.1rem', color: 'var(--color-primary, #0f766e)' }}>₹{Number(ps.grossProfit || 0).toFixed(2)}</div>
+                  </div>
+                  <div className="saas-card" style={{ padding: '12px' }}>
+                    <div className="text-xs text-muted">Wastage &amp; Shrinkage</div>
+                    <div style={{ fontWeight: 700, fontSize: '1.1rem' }}>₹{Number(ps.wastageCost || 0).toFixed(2)}</div>
+                  </div>
+                  <div className="saas-card" style={{ padding: '12px' }}>
+                    <div className="text-xs text-muted">Operating Expenses</div>
+                    <div style={{ fontWeight: 700, fontSize: '1.1rem' }}>₹{Number(ps.operatingExpensesTotal || 0).toFixed(2)}</div>
+                  </div>
+                  <div className="saas-card" style={{ padding: '12px' }}>
+                    <div className="text-xs text-muted">Net Profit ({ps.netMarginPct || '0.00'}%)</div>
+                    <div style={{ fontWeight: 700, fontSize: '1.15rem', color: Number(ps.netProfit || 0) >= 0 ? 'var(--color-primary, #0f766e)' : 'var(--color-danger, #b91c1c)' }}>
+                      ₹{Number(ps.netProfit || 0).toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ padding: '12px', borderRadius: '8px', background: 'var(--color-bg-subtle, #f8fafc)', marginBottom: '14px' }}>
+                  <div style={{ fontWeight: 700, marginBottom: '6px' }}>Cash Flow Summary (Separate from Accrual P&amp;L)</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '18px', fontSize: '0.875rem' }}>
+                    <span>Sales Cash Inflow: <strong>₹{Number(cf.cashInflowSales || 0).toFixed(2)}</strong></span>
+                    <span>Expense Payments: <strong>₹{Number(cf.cashOutflowExpenses || 0).toFixed(2)}</strong></span>
+                    <span>Supplier Payments: <strong>₹{Number(cf.cashOutflowSuppliers || 0).toFixed(2)}</strong></span>
+                    <span>POs Received: <strong>₹{Number(cf.inventoryPurchasesReceived || 0).toFixed(2)}</strong></span>
+                    <span>Net Cash Flow: <strong>₹{Number(cf.netCashFlow || 0).toFixed(2)}</strong></span>
+                  </div>
+                  <div className="text-xs text-muted" style={{ marginTop: '6px' }}>{cf.note}</div>
+                </div>
+
+                <h4 style={{ margin: '0 0 8px', fontSize: '0.95rem', fontWeight: 700 }}>Product-Wise Margin &amp; Profitability</h4>
+                <table className="saas-table">
+                  <thead>
+                    <tr><th>Product</th><th>Qty Sold</th><th>Net Revenue</th><th>Est. COGS</th><th>Gross Profit</th><th>Margin %</th></tr>
+                  </thead>
+                  <tbody>
+                    {(prof.productProfitability || []).length === 0 ? (
+                      <tr><td colSpan="6" className="text-center text-muted">No product sales in period.</td></tr>
+                    ) : (
+                      prof.productProfitability.map((p, idx) => (
+                        <tr key={idx}>
+                          <td>
+                            {p.productName}
+                            {p.costIncomplete && <span className="ui-badge ui-badge--warning" style={{ marginLeft: '6px' }}>Cost Incomplete</span>}
+                          </td>
+                          <td>{p.qtySold}</td>
+                          <td>₹{Number(p.netRevenue || 0).toFixed(2)}</td>
+                          <td>₹{Number(p.estimatedCogs || 0).toFixed(2)}</td>
+                          <td>₹{Number(p.grossProfit || 0).toFixed(2)}</td>
+                          <td>{p.marginPct}%</td>
                         </tr>
                       ))
                     )}
