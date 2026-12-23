@@ -1175,7 +1175,7 @@ async function deleteInvoice(companyId, userId, invoiceId, payload = {}) {
     __testFailAfterStage
   } = payload || {};
 
-  const classification = rawClassification || 'ACCIDENTAL_ENTRY';
+  const classification = rawClassification;
 
   if (!reason || typeof reason !== 'string' || reason.trim().length === 0) {
     throw new BillingError('Deletion reason is mandatory.', 'DELETE_REASON_REQUIRED', 400);
@@ -2593,7 +2593,7 @@ async function recordPartialPayment({ companyId, userId, invoiceId, payment, ide
         );
       }
 
-      await consumeStockForInvoiceTx(client, { companyId, invoiceId, userId, tableSessionId: consumeTableSessionId || invoice.table_session_id || null });
+      await consumeStockForInvoiceTx(client, { companyId, invoiceId, userId, tableSessionId: invoice.table_session_id || null });
 
       await recordAuditEventTx(client, {
         companyId,
@@ -2821,16 +2821,16 @@ async function getCashierDailySummary({ companyId, cashierId, date = null }) {
   const drawerExpRes = activeShift
     ? await pool.query(
         `SELECT
-           COALESCE(SUM(CASE WHEN movement_type = 'EXPENSE_OUTFLOW' THEN amount WHEN movement_type = 'EXPENSE_REVERSAL_INFLOW' THEN -amount ELSE 0 END), 0.00)::numeric(12,2) as total_outflow,
-           COUNT(*) FILTER (WHERE movement_type = 'EXPENSE_OUTFLOW')::int as outflow_count
+           COALESCE(SUM(CASE WHEN movement_type IN ('EXPENSE_OUTFLOW', 'SUPPLIER_OUTFLOW') THEN amount WHEN movement_type = 'EXPENSE_REVERSAL_INFLOW' THEN -amount ELSE 0 END), 0.00)::numeric(12,2) as total_outflow,
+           COUNT(*) FILTER (WHERE movement_type IN ('EXPENSE_OUTFLOW', 'SUPPLIER_OUTFLOW'))::int as outflow_count
          FROM cash_drawer_movements
          WHERE company_id = $1 AND shift_id = $2`,
         [companyId, activeShift.id]
       )
     : await pool.query(
         `SELECT
-           COALESCE(SUM(CASE WHEN movement_type = 'EXPENSE_OUTFLOW' THEN amount WHEN movement_type = 'EXPENSE_REVERSAL_INFLOW' THEN -amount ELSE 0 END), 0.00)::numeric(12,2) as total_outflow,
-           COUNT(*) FILTER (WHERE movement_type = 'EXPENSE_OUTFLOW')::int as outflow_count
+           COALESCE(SUM(CASE WHEN movement_type IN ('EXPENSE_OUTFLOW', 'SUPPLIER_OUTFLOW') THEN amount WHEN movement_type = 'EXPENSE_REVERSAL_INFLOW' THEN -amount ELSE 0 END), 0.00)::numeric(12,2) as total_outflow,
+           COUNT(*) FILTER (WHERE movement_type IN ('EXPENSE_OUTFLOW', 'SUPPLIER_OUTFLOW'))::int as outflow_count
          FROM cash_drawer_movements
          WHERE company_id = $1 AND recorded_by = $2 AND created_at >= $3 AND created_at <= $4`,
         [companyId, cashierId, windowStart, windowEnd]

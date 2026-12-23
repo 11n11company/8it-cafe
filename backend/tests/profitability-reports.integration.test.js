@@ -152,6 +152,17 @@ test.before(async () => {
        ) VALUES ($1, $2, $3, $4, '8it Cafe', '8IT', 'Spanish Latte', 'SL-01', '996331', TRUE, 2, 200.00, 400.00, 0.00, 400.00, 5.00, 10.00, 10.00, 420.00)`,
       [companyId, invoiceId, productId, brandId]
     );
+    const insertedItemRes = await client.query(`SELECT id FROM invoice_items WHERE invoice_id = $1 LIMIT 1`, [invoiceId]);
+    await client.query(
+      `INSERT INTO invoice_item_cogs_snapshots (
+         company_id, invoice_id, invoice_item_id, product_id, location_id, recipe_id, recipe_version,
+         quantity_sold, gross_amount, discount_allocated, net_sales_excl_gst,
+         ingredient_cost, packaging_cost, total_cogs, cost_incomplete
+       ) VALUES ($1, $2, $3, $4, $5, $6, 1, 2.0000, 400.0000, 0.0000, 400.0000, 70.0000, 10.0000, 80.0000, FALSE)`,
+      [companyId, invoiceId, insertedItemRes.rows[0].id, productId, locId, recRes.rows[0].id]
+    );
+    // Simulate later ingredient price increase (0.08 -> 0.16) AFTER sale: historical COGS must NOT change
+    await client.query(`UPDATE inventory_items SET current_cost = 0.1600 WHERE id = $1`, [invItemId]);
     await client.query(
       `INSERT INTO payments (company_id, invoice_id, payment_method, amount, tendered_amount, status, created_by)
        VALUES ($1, $2, 'UPI', 420.00, 420.00, 'SUCCESS', $3)`,
@@ -167,17 +178,18 @@ test.before(async () => {
       [companyId, invItemId, locId, adminUserId]
     );
 
+    const istDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
     // Supplier purchase (2000.00) + supplier payment (1500.00) -> MUST NOT be counted as Operating Expenses or COGS
     const supRes = await client.query(`INSERT INTO suppliers (company_id, name) VALUES ($1, 'Milk Co') RETURNING id`, [companyId]);
     await client.query(
       `INSERT INTO stock_purchases (company_id, location_id, supplier_id, purchase_number, status, total_amount, paid_amount, purchase_date, created_by)
-       VALUES ($1, $2, $3, 'PO-P6-01', 'RECEIVED', 2000.00, 1500.00, CURRENT_DATE, $4)`,
-      [companyId, locId, supRes.rows[0].id, adminUserId]
+       VALUES ($1, $2, $3, 'PO-P6-01', 'RECEIVED', 2000.00, 1500.00, $5::date, $4)`,
+      [companyId, locId, supRes.rows[0].id, adminUserId, istDateStr]
     );
     await client.query(
       `INSERT INTO supplier_payments (company_id, supplier_id, amount, payment_method, payment_date, created_by)
-       VALUES ($1, $2, 1500.00, 'BANK_TRANSFER', CURRENT_DATE, $3)`,
-      [companyId, supRes.rows[0].id, adminUserId]
+       VALUES ($1, $2, 1500.00, 'BANK_TRANSFER', $4::date, $3)`,
+      [companyId, supRes.rows[0].id, adminUserId, istDateStr]
     );
 
     // Approved Expense = 100.00 (paid 60.00); Pending Expense = 500.00 (must be excluded from P&L)
@@ -190,21 +202,21 @@ test.before(async () => {
       `INSERT INTO expenses (
          company_id, expense_number, category_id, category_name_snapshot, expense_class_snapshot,
          description, amount, paid_amount, incurred_date, approval_status, payment_status, recorded_by, approved_by
-       ) VALUES ($1, 'EXP-P6-01', $2, 'Utilities', 'UTILITY', 'Electricity bill', 100.00, 60.00, CURRENT_DATE, 'APPROVED', 'PARTIALLY_PAID', $3, $3)
+       ) VALUES ($1, 'EXP-P6-01', $2, 'Utilities', 'UTILITY', 'Electricity bill', 100.00, 60.00, $4::date, 'APPROVED', 'PARTIALLY_PAID', $3, $3)
        RETURNING id`,
-      [companyId, expCatRes.rows[0].id, adminUserId]
+      [companyId, expCatRes.rows[0].id, adminUserId, istDateStr]
     );
     await client.query(
       `INSERT INTO expense_payments (company_id, expense_id, amount, payment_method, payment_source, payment_date, status, recorded_by)
-       VALUES ($1, $2, 60.00, 'UPI', 'BUSINESS_BANK', CURRENT_DATE, 'POSTED', $3)`,
-      [companyId, expApprovedRes.rows[0].id, adminUserId]
+       VALUES ($1, $2, 60.00, 'UPI', 'BUSINESS_BANK', $4::date, 'POSTED', $3)`,
+      [companyId, expApprovedRes.rows[0].id, adminUserId, istDateStr]
     );
     await client.query(
       `INSERT INTO expenses (
          company_id, expense_number, category_id, category_name_snapshot, expense_class_snapshot,
          description, amount, paid_amount, incurred_date, approval_status, payment_status, recorded_by
-       ) VALUES ($1, 'EXP-P6-02', $2, 'Utilities', 'UTILITY', 'Pending claim', 500.00, 0.00, CURRENT_DATE, 'PENDING_APPROVAL', 'UNPAID', $3)`,
-      [companyId, expCatRes.rows[0].id, cashierUserId]
+       ) VALUES ($1, 'EXP-P6-02', $2, 'Utilities', 'UTILITY', 'Pending claim', 500.00, 0.00, $4::date, 'PENDING_APPROVAL', 'UNPAID', $3)`,
+      [companyId, expCatRes.rows[0].id, cashierUserId, istDateStr]
     );
 
     await client.query('COMMIT');
@@ -281,9 +293,11 @@ test('Phase 6 Integrated Financial Reports & Profitability — Accuracy, RBAC & 
   assert.equal(d.summary.expensePaidTotal, '60.00');
   assert.equal(d.summary.expenseUnpaidTotal, '40.00');
 
-  // Net Profit = 320.00 - 25.00 - 100.00 = 195.00 (48.75%)
-  assert.equal(d.summary.netProfit, '195.00');
-  assert.equal(d.summary.netMarginPct, '48.75');
+  // Estimated Operating Profit = 320.00 - 25.00 - 100.00 = 195.00 (48.75%)
+  assert.equal(d.summary.estimatedOperatingProfit, '195.00');
+  assert.equal(d.summary.estimatedOperatingMarginPct, '48.75');
+  assert.equal(d.summary.completenessStatus, 'COMPLETE');
+  assert.equal(d.summary.cogsReconciliationVariance, '0.00');
 
   // Cash Flow View (separate): 420.00 sales inflow - 60.00 expense paid - 1500.00 supplier paid = -1140.00
   assert.equal(d.cashFlow.cashInflowSales, '420.00');
@@ -292,10 +306,11 @@ test('Phase 6 Integrated Financial Reports & Profitability — Accuracy, RBAC & 
   assert.equal(d.cashFlow.inventoryPurchasesReceived, '2000.00');
   assert.equal(d.cashFlow.netCashFlow, '-1140.00');
 
-  // Product profitability: 2 x Spanish Latte -> 400.00 rev, 80.00 est COGS, 320.00 profit, 80.00% margin
+  // Product profitability: historical snapshot COGS = 80.00 (preserved despite later price hike to 160.00 current recipe cost)
   assert.equal(d.productProfitability.length, 1);
   assert.equal(d.productProfitability[0].productName, 'Spanish Latte');
-  assert.equal(d.productProfitability[0].estimatedCogs, '80.00');
+  assert.equal(d.productProfitability[0].historicalRecordedCogs, '80.00');
+  assert.equal(d.productProfitability[0].estimatedCurrentRecipeCogs, '160.00');
   assert.equal(d.productProfitability[0].grossProfit, '320.00');
   assert.equal(d.productProfitability[0].costIncomplete, false);
 
@@ -305,5 +320,5 @@ test('Phase 6 Integrated Financial Reports & Profitability — Accuracy, RBAC & 
     .set('Authorization', `Bearer ${otherAdminToken}`);
   assert.equal(othRes.status, 200);
   assert.equal(othRes.body.data.summary.netRevenueExclTax, '0.00');
-  assert.equal(othRes.body.data.summary.netProfit, '0.00');
+  assert.equal(othRes.body.data.summary.estimatedOperatingProfit, '0.00');
 });

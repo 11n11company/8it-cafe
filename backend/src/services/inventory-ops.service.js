@@ -764,7 +764,7 @@ async function completePurchaseCosting(companyId, userId, purchaseId, items) {
 }
 
 async function recordSupplierPayment(companyId, userId, supplierId, payload) {
-  const { purchaseId, paymentDate, amount, paymentMethod = 'CASH', referenceNumber, notes } = payload || {};
+  const { purchaseId, paymentDate, amount, paymentMethod = 'CASH', paymentSource = null, shiftId = null, referenceNumber, notes } = payload || {};
   if (!amount || Number(amount) <= 0) {
     throw new InventoryError('Positive payment amount is required.', 'VALIDATION_ERROR', 400);
   }
@@ -780,6 +780,17 @@ async function recordSupplierPayment(companyId, userId, supplierId, payload) {
       throw new InventoryError('Supplier not found.', 'NOT_FOUND', 404);
     }
 
+    let resolvedShiftId = shiftId || null;
+    if (String(paymentSource || '').toUpperCase() === 'POS_CASH_DRAWER') {
+      const shRes = resolvedShiftId
+        ? await client.query(`SELECT id, status FROM cashier_shifts WHERE id = $1 AND company_id = $2 FOR UPDATE`, [resolvedShiftId, companyId])
+        : await client.query(`SELECT id, status FROM cashier_shifts WHERE company_id = $1 AND cashier_id = $2 AND status = 'OPEN' ORDER BY opened_at DESC LIMIT 1 FOR UPDATE`, [companyId, userId]);
+      if (shRes.rows.length === 0 || shRes.rows[0].status !== 'OPEN') {
+        throw new InventoryError('An open cashier shift is required when paying a supplier from the POS cash drawer.', 'SHIFT_REQUIRED', 409);
+      }
+      resolvedShiftId = shRes.rows[0].id;
+    }
+
     const payRes = await client.query(
       `INSERT INTO supplier_payments (
          company_id, supplier_id, purchase_id, payment_date, amount, payment_method, reference_number, notes, created_by
@@ -787,6 +798,15 @@ async function recordSupplierPayment(companyId, userId, supplierId, payload) {
        RETURNING *`,
       [companyId, supplierId, purchaseId || null, paymentDate || null, toDecimalString(amount, 4), paymentMethod, referenceNumber || null, notes || null, userId]
     );
+
+    if (String(paymentSource || '').toUpperCase() === 'POS_CASH_DRAWER' && resolvedShiftId) {
+      await client.query(
+        `INSERT INTO cash_drawer_movements (
+           company_id, shift_id, movement_type, amount, source_type, source_id, reference_number, notes, recorded_by
+         ) VALUES ($1, $2, 'SUPPLIER_OUTFLOW', $3, 'SUPPLIER_PAYMENT', $4, $5, $6, $7)`,
+        [companyId, resolvedShiftId, Number(amount).toFixed(2), payRes.rows[0].id, referenceNumber || null, notes || 'Supplier payment from drawer', userId]
+      );
+    }
 
     if (purchaseId) {
       const pRes = await client.query(

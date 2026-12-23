@@ -2724,10 +2724,17 @@ async function getProfitabilityReport(companyId, options = {}) {
        MAX(ii.item_name_snapshot) AS product_name,
        SUM(ii.quantity)::int AS qty_sold,
        COALESCE(SUM(ii.taxable_value), 0.00)::numeric(14,2) AS net_revenue,
-       COALESCE(MAX(rc_cost.unit_cost), 0.00)::numeric(14,4) AS recipe_unit_cost,
-       BOOL_OR(COALESCE(rc_cost.cost_incomplete, FALSE)) AS cost_incomplete
+       COALESCE(SUM(cogs.ingredient_cost), 0.00)::numeric(14,4) AS recorded_ingredient_cost,
+       COALESCE(SUM(cogs.packaging_cost), 0.00)::numeric(14,4) AS recorded_packaging_cost,
+       COALESCE(SUM(cogs.total_cogs), 0.00)::numeric(14,4) AS recorded_cogs,
+       COUNT(*) FILTER (WHERE cogs.id IS NULL)::int AS missing_snapshot_count,
+       COUNT(*) FILTER (WHERE cogs.id IS NOT NULL AND cogs.cost_incomplete = TRUE)::int AS incomplete_snapshot_count,
+       COALESCE(MAX(rc_cost.unit_cost), 0.00)::numeric(14,4) AS current_recipe_unit_cost,
+       BOOL_OR(COALESCE(rc_cost.cost_incomplete, FALSE)) AS current_recipe_incomplete
      FROM v_financial_invoice_items ii
      JOIN v_financial_invoices i ON ii.financial_record_id = i.financial_record_id
+     LEFT JOIN invoice_item_cogs_snapshots cogs
+       ON cogs.company_id = $1 AND cogs.invoice_item_id = ii.financial_item_id
      LEFT JOIN (
        SELECT
          pr.product_id,
@@ -2781,37 +2788,60 @@ async function getProfitabilityReport(companyId, options = {}) {
   const totalGstCollected = round2(Math.max(0, Number(s.total_gst || 0) - Number(cn.cn_tax || 0)));
   const netSalesInclTax = round2(Math.max(0, Number(s.net_sales_incl_tax || 0) - Number(cn.cn_total || 0)));
 
-  const cogsTotal = round2(Math.max(0, Number(cw.sale_cogs || 0) - Number(cw.restock_credit || 0)));
+  const ledgerCogsTotal = round2(Math.max(0, Number(cw.sale_cogs || 0) - Number(cw.restock_credit || 0)));
   const wastageCost = round2(cw.wastage_cost);
   const operatingExpensesTotal = round2(es.total_approved_expenses);
 
+  let missingCogsItemCount = 0;
+  let incompleteCogsItemCount = 0;
+  let snapshotCogsTotal = 0;
+
+  const productProfitability = prodRes.rows.map((p) => {
+    const rev = round2(p.net_revenue);
+    const missingCnt = Number(p.missing_snapshot_count || 0);
+    const incompleteCnt = Number(p.incomplete_snapshot_count || 0);
+    missingCogsItemCount += missingCnt;
+    incompleteCogsItemCount += incompleteCnt;
+
+    const hasMissingSnapshot = missingCnt > 0;
+    const costIncomplete = hasMissingSnapshot || incompleteCnt > 0;
+    const recordedCogs = round2(p.recorded_cogs);
+    snapshotCogsTotal = round2(snapshotCogsTotal + recordedCogs);
+
+    const estCurrentCogs = round2(Number(p.qty_sold || 0) * Number(p.current_recipe_unit_cost || 0));
+    const profit = hasMissingSnapshot ? null : round2(rev - recordedCogs);
+    const margin = (!hasMissingSnapshot && rev > 0) ? round2((profit / rev) * 100) : null;
+
+    return {
+      productId: p.product_id,
+      productName: p.product_name,
+      qtySold: Number(p.qty_sold || 0),
+      netRevenue: rev.toFixed(2),
+      recordedIngredientCost: round2(p.recorded_ingredient_cost).toFixed(2),
+      recordedPackagingCost: round2(p.recorded_packaging_cost).toFixed(2),
+      historicalRecordedCogs: hasMissingSnapshot ? null : recordedCogs.toFixed(2),
+      estimatedCurrentRecipeCogs: estCurrentCogs.toFixed(2),
+      grossProfit: profit !== null ? profit.toFixed(2) : null,
+      marginPct: margin !== null ? margin.toFixed(2) : null,
+      costIncomplete,
+      costStatus: hasMissingSnapshot ? 'MISSING_SNAPSHOT' : (incompleteCnt > 0 ? 'INCOMPLETE_COST' : 'COMPLETE')
+    };
+  });
+
+  // Authoritative company COGS prefers ledger consumption, reconciled against product snapshots
+  const cogsTotal = ledgerCogsTotal;
   const grossProfit = round2(netRevenueExclTax - cogsTotal);
   const grossMarginPct = netRevenueExclTax > 0 ? round2((grossProfit / netRevenueExclTax) * 100) : 0;
-  const netProfit = round2(grossProfit - wastageCost - operatingExpensesTotal);
-  const netMarginPct = netRevenueExclTax > 0 ? round2((netProfit / netRevenueExclTax) * 100) : 0;
+  const estimatedOperatingProfit = round2(grossProfit - wastageCost - operatingExpensesTotal);
+  const estimatedOperatingMarginPct = netRevenueExclTax > 0 ? round2((estimatedOperatingProfit / netRevenueExclTax) * 100) : 0;
+
+  const isFinancialDataComplete = missingCogsItemCount === 0 && incompleteCogsItemCount === 0;
 
   const cashInflowSales = round2(Math.max(0, Number(colRes.rows[0]?.collected || 0) - Number(refRes.rows[0]?.refunded || 0)));
   const cashOutflowExpenses = round2(expPayRes.rows[0]?.exp_paid || 0);
   const cashOutflowSuppliers = round2(supPayRes.rows[0]?.sup_paid || 0);
   const inventoryPurchasesReceived = round2(poRes.rows[0]?.po_received || 0);
   const netCashFlow = round2(cashInflowSales - cashOutflowExpenses - cashOutflowSuppliers);
-
-  const productProfitability = prodRes.rows.map((p) => {
-    const rev = round2(p.net_revenue);
-    const estCogs = round2(Number(p.qty_sold || 0) * Number(p.recipe_unit_cost || 0));
-    const profit = round2(rev - estCogs);
-    const margin = rev > 0 ? round2((profit / rev) * 100) : 0;
-    return {
-      productId: p.product_id,
-      productName: p.product_name,
-      qtySold: Number(p.qty_sold || 0),
-      netRevenue: rev.toFixed(2),
-      estimatedCogs: estCogs.toFixed(2),
-      grossProfit: profit.toFixed(2),
-      marginPct: margin.toFixed(2),
-      costIncomplete: Boolean(p.cost_incomplete) || Number(p.recipe_unit_cost || 0) === 0
-    };
-  });
 
   return {
     period: range,
@@ -2824,6 +2854,8 @@ async function getProfitabilityReport(companyId, options = {}) {
       totalGstCollected: totalGstCollected.toFixed(2),
       netSalesInclTax: netSalesInclTax.toFixed(2),
       cogsTotal: cogsTotal.toFixed(2),
+      snapshotCogsTotal: snapshotCogsTotal.toFixed(2),
+      cogsReconciliationVariance: round2(ledgerCogsTotal - snapshotCogsTotal).toFixed(2),
       grossProfit: grossProfit.toFixed(2),
       grossMarginPct: grossMarginPct.toFixed(2),
       wastageCost: wastageCost.toFixed(2),
@@ -2831,8 +2863,11 @@ async function getProfitabilityReport(companyId, options = {}) {
       expensePaidTotal: round2(es.total_paid_expenses).toFixed(2),
       expenseUnpaidTotal: round2(es.total_unpaid_expenses).toFixed(2),
       approvedExpenseCount: Number(es.approved_count || 0),
-      netProfit: netProfit.toFixed(2),
-      netMarginPct: netMarginPct.toFixed(2)
+      estimatedOperatingProfit: estimatedOperatingProfit.toFixed(2),
+      estimatedOperatingMarginPct: estimatedOperatingMarginPct.toFixed(2),
+      completenessStatus: isFinancialDataComplete ? 'COMPLETE' : 'INCOMPLETE',
+      missingCogsItemCount,
+      incompleteCogsItemCount
     },
     cashFlow: {
       cashInflowSales: cashInflowSales.toFixed(2),

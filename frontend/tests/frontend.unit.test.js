@@ -2174,7 +2174,7 @@ describe('Frontend POS & Administration Interface Tests', () => {
       const dashCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/AdminDashboard.jsx'), 'utf8');
       const apiCode = fs.readFileSync(path.join(__dirname, '../src/services/api.js'), 'utf8');
 
-      assert.ok(repCode.includes('P&L / Profitability') && repCode.includes('Profit &amp; Loss (Accrual Summary)') && repCode.includes('Product-Wise Margin &amp; Profitability'), 'ReportsScreen includes Phase 6 P&L and product margin views');
+      assert.ok(repCode.includes('P&L / Profitability') && repCode.includes('Estimated Operating Profit') && repCode.includes('Product-Wise Historical Margin &amp; Profitability'), 'ReportsScreen includes Phase 6 P&L and historical product margin views');
       assert.ok(dashCode.includes('profitability_reports') && dashCode.includes('initialTab="profitability"') && dashCode.includes('expense.updated'), 'AdminDashboard FINANCE sidebar wires Profitability (P&L) and live expense invalidation');
       assert.ok(apiCode.includes('getProfitability'), 'api.reports exposes getProfitability endpoint');
     });
