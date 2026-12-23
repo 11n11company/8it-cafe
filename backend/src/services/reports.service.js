@@ -2569,6 +2569,330 @@ async function getWastageReport(companyId, options = {}) {
   };
 }
 
+/**
+ * Integrated Financial & Profitability (P&L) Report (Phase 6)
+ * Combines Net Sales (excl. GST, net of credit notes), Ingredient COGS, Wastage,
+ * Approved Operating Expenses, and a separate Cash Flow summary without double-counting
+ * inventory purchases or supplier payments.
+ */
+async function getProfitabilityReport(companyId, options = {}) {
+  const { preset = 'this_month', startDate = null, endDate = null, brandId = null, locationId = null } = options;
+  if (brandId) {
+    await validateBrandBelongsToCompany(companyId, brandId);
+  }
+  const range = resolveDateRange(preset, startDate, endDate);
+  const startDateObj = new Date(range.start);
+  const endDateObj = new Date(range.end);
+  const startIstDate = getISTDateParts(startDateObj);
+  const endInclusive = new Date(endDateObj.getTime() - 1);
+  const endIstDate = getISTDateParts(endInclusive);
+  const startDateStr = `${startIstDate.year}-${String(startIstDate.month).padStart(2, '0')}-${String(startIstDate.day).padStart(2, '0')}`;
+  const endDateStr = `${endIstDate.year}-${String(endIstDate.month).padStart(2, '0')}-${String(endIstDate.day).padStart(2, '0')}`;
+
+  const round2 = (n) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+
+  const salesQuery = brandId
+    ? pool.query(
+        `SELECT
+           COUNT(DISTINCT i.financial_record_id)::int AS invoice_count,
+           COALESCE(SUM(ii.gross_amount), 0.00)::numeric(14,2) AS gross_sales,
+           COALESCE(SUM(ii.discount_amount), 0.00)::numeric(14,2) AS total_discounts,
+           COALESCE(SUM(ii.taxable_value), 0.00)::numeric(14,2) AS net_sales_excl_tax,
+           COALESCE(SUM(ii.cgst_amount + ii.sgst_amount + ii.igst_amount + ii.cess_amount), 0.00)::numeric(14,2) AS total_gst,
+           COALESCE(SUM(ii.line_total), 0.00)::numeric(14,2) AS net_sales_incl_tax
+         FROM v_financial_invoice_items ii
+         JOIN v_financial_invoices i ON ii.financial_record_id = i.financial_record_id
+         WHERE i.company_id = $1 AND ii.brand_id = $2
+           AND i.payment_status NOT IN ('VOIDED', 'PENDING')
+           AND i.is_deleted IS FALSE
+           AND i.created_at >= $3 AND i.created_at < $4`,
+        [companyId, brandId, range.start, range.end]
+      )
+    : pool.query(
+        `SELECT
+           COUNT(financial_record_id)::int AS invoice_count,
+           COALESCE(SUM(subtotal_gross), 0.00)::numeric(14,2) AS gross_sales,
+           COALESCE(SUM(total_discount_amount), 0.00)::numeric(14,2) AS total_discounts,
+           COALESCE(SUM(total_taxable_amount), 0.00)::numeric(14,2) AS net_sales_excl_tax,
+           COALESCE(SUM(total_cgst_amount + total_sgst_amount + total_igst_amount + total_cess_amount), 0.00)::numeric(14,2) AS total_gst,
+           COALESCE(SUM(grand_total), 0.00)::numeric(14,2) AS net_sales_incl_tax
+         FROM v_financial_invoices
+         WHERE company_id = $1
+           AND payment_status NOT IN ('VOIDED', 'PENDING')
+           AND is_deleted IS FALSE
+           AND created_at >= $2 AND created_at < $3`,
+        [companyId, range.start, range.end]
+      );
+
+  const creditNoteQuery = pool.query(
+    `SELECT
+       COUNT(*)::int AS credit_note_count,
+       COALESCE(SUM(total_taxable_amount), 0.00)::numeric(14,2) AS cn_taxable,
+       COALESCE(SUM(total_cgst_amount + total_sgst_amount + total_igst_amount + total_cess_amount), 0.00)::numeric(14,2) AS cn_tax,
+       COALESCE(SUM(grand_total), 0.00)::numeric(14,2) AS cn_total
+     FROM gst_credit_notes
+     WHERE company_id = $1 AND status = 'ISSUED'
+       AND created_at >= $2 AND created_at < $3`,
+    [companyId, range.start, range.end]
+  );
+
+  const locParams = locationId ? [companyId, range.start, range.end, locationId] : [companyId, range.start, range.end];
+  const locClause = locationId ? ' AND location_id = $4' : '';
+
+  const cogsWastageQuery = pool.query(
+    `SELECT
+       COALESCE(SUM(CASE WHEN movement_type = 'SALE' THEN ABS(total_cost) ELSE 0 END), 0.00)::numeric(14,2) AS sale_cogs,
+       COALESCE(SUM(CASE WHEN movement_type = 'RETURN_RESTOCK' THEN ABS(total_cost) ELSE 0 END), 0.00)::numeric(14,2) AS restock_credit,
+       COALESCE(SUM(CASE WHEN movement_type IN ('WASTAGE', 'ADJUSTMENT_OUT') THEN ABS(total_cost) ELSE 0 END), 0.00)::numeric(14,2) AS wastage_cost
+     FROM stock_movement_ledger
+     WHERE company_id = $1 AND created_at >= $2 AND created_at < $3${locClause}`,
+    locParams
+  );
+
+  const expLocParams = locationId ? [companyId, startDateStr, endDateStr, locationId] : [companyId, startDateStr, endDateStr];
+  const expLocClause = locationId ? ' AND e.location_id = $4' : '';
+
+  const expenseSummaryQuery = pool.query(
+    `SELECT
+       COALESCE(SUM(e.amount), 0.00)::numeric(14,2) AS total_approved_expenses,
+       COALESCE(SUM(e.paid_amount), 0.00)::numeric(14,2) AS total_paid_expenses,
+       COALESCE(SUM(GREATEST(e.amount - e.paid_amount, 0)), 0.00)::numeric(14,2) AS total_unpaid_expenses,
+       COUNT(*)::int AS approved_count
+     FROM expenses e
+     WHERE e.company_id = $1 AND e.approval_status = 'APPROVED'
+       AND e.incurred_date >= $2::date AND e.incurred_date <= $3::date${expLocClause}`,
+    expLocParams
+  );
+
+  const expenseByClassQuery = pool.query(
+    `SELECT e.expense_class_snapshot AS expense_class,
+            COUNT(*)::int AS count,
+            COALESCE(SUM(e.amount), 0.00)::numeric(14,2) AS total_amount
+     FROM expenses e
+     WHERE e.company_id = $1 AND e.approval_status = 'APPROVED'
+       AND e.incurred_date >= $2::date AND e.incurred_date <= $3::date${expLocClause}
+     GROUP BY e.expense_class_snapshot
+     ORDER BY total_amount DESC`,
+    expLocParams
+  );
+
+  const expenseByCatQuery = pool.query(
+    `SELECT e.category_name_snapshot AS category_name,
+            e.expense_class_snapshot AS expense_class,
+            COUNT(*)::int AS count,
+            COALESCE(SUM(e.amount), 0.00)::numeric(14,2) AS total_amount,
+            COALESCE(SUM(e.paid_amount), 0.00)::numeric(14,2) AS paid_amount
+     FROM expenses e
+     WHERE e.company_id = $1 AND e.approval_status = 'APPROVED'
+       AND e.incurred_date >= $2::date AND e.incurred_date <= $3::date${expLocClause}
+     GROUP BY e.category_name_snapshot, e.expense_class_snapshot
+     ORDER BY total_amount DESC`,
+    expLocParams
+  );
+
+  const cashFlowQuery = Promise.all([
+    pool.query(
+      `SELECT COALESCE(SUM(amount), 0.00)::numeric(14,2) AS collected
+       FROM payments WHERE company_id = $1 AND status = 'SUCCESS' AND created_at >= $2 AND created_at < $3`,
+      [companyId, range.start, range.end]
+    ),
+    pool.query(
+      `SELECT COALESCE(SUM(amount), 0.00)::numeric(14,2) AS refunded
+       FROM refund_vouchers WHERE company_id = $1 AND status = 'COMPLETED' AND created_at >= $2 AND created_at < $3`,
+      [companyId, range.start, range.end]
+    ),
+    pool.query(
+      `SELECT COALESCE(SUM(amount), 0.00)::numeric(14,2) AS exp_paid
+       FROM expense_payments WHERE company_id = $1 AND status = 'POSTED' AND payment_date >= $2::date AND payment_date <= $3::date`,
+      [companyId, startDateStr, endDateStr]
+    ),
+    pool.query(
+      `SELECT COALESCE(SUM(amount), 0.00)::numeric(14,2) AS sup_paid
+       FROM supplier_payments WHERE company_id = $1 AND payment_date >= $2::date AND payment_date <= $3::date`,
+      [companyId, startDateStr, endDateStr]
+    ),
+    pool.query(
+      `SELECT COALESCE(SUM(total_amount), 0.00)::numeric(14,2) AS po_received
+       FROM stock_purchases WHERE company_id = $1 AND status = 'RECEIVED' AND purchase_date >= $2::date AND purchase_date <= $3::date`,
+      [companyId, startDateStr, endDateStr]
+    )
+  ]);
+
+  const productProfitQuery = pool.query(
+    `SELECT
+       ii.product_id,
+       MAX(ii.item_name_snapshot) AS product_name,
+       SUM(ii.quantity)::int AS qty_sold,
+       COALESCE(SUM(ii.taxable_value), 0.00)::numeric(14,2) AS net_revenue,
+       COALESCE(SUM(cogs.ingredient_cost), 0.00)::numeric(14,4) AS recorded_ingredient_cost,
+       COALESCE(SUM(cogs.packaging_cost), 0.00)::numeric(14,4) AS recorded_packaging_cost,
+       COALESCE(SUM(cogs.total_cogs), 0.00)::numeric(14,4) AS recorded_cogs,
+       COUNT(*) FILTER (WHERE cogs.id IS NULL)::int AS missing_snapshot_count,
+       COUNT(*) FILTER (WHERE cogs.id IS NOT NULL AND cogs.cost_incomplete = TRUE)::int AS incomplete_snapshot_count,
+       COALESCE(MAX(rc_cost.unit_cost), 0.00)::numeric(14,4) AS current_recipe_unit_cost,
+       BOOL_OR(COALESCE(rc_cost.cost_incomplete, FALSE)) AS current_recipe_incomplete
+     FROM v_financial_invoice_items ii
+     JOIN v_financial_invoices i ON ii.financial_record_id = i.financial_record_id
+     LEFT JOIN invoice_item_cogs_snapshots cogs
+       ON cogs.company_id = $1 AND cogs.invoice_item_id = ii.financial_item_id
+     LEFT JOIN (
+       SELECT
+         pr.product_id,
+         COALESCE(SUM(rc.quantity * COALESCE(rc.conversion_factor_snapshot, 1) * COALESCE(inv.current_cost, 0)), 0)::numeric(14,4) AS unit_cost,
+         BOOL_OR(inv.id IS NOT NULL AND COALESCE(inv.current_cost, 0) <= 0) AS cost_incomplete
+       FROM product_recipes pr
+       LEFT JOIN recipe_components rc ON rc.recipe_id = pr.id
+       LEFT JOIN inventory_items inv ON inv.id = rc.inventory_item_id
+       WHERE pr.company_id = $1 AND pr.is_active = TRUE
+       GROUP BY pr.product_id
+     ) rc_cost ON rc_cost.product_id = ii.product_id
+     WHERE i.company_id = $1
+       AND i.payment_status NOT IN ('VOIDED', 'PENDING')
+       AND i.is_deleted IS FALSE
+       AND i.created_at >= $2 AND i.created_at < $3
+       ${brandId ? 'AND ii.brand_id = $4' : ''}
+     GROUP BY ii.product_id
+     ORDER BY net_revenue DESC
+     LIMIT 100`,
+    brandId ? [companyId, range.start, range.end, brandId] : [companyId, range.start, range.end]
+  );
+
+  const [
+    salesRes,
+    cnRes,
+    cogsRes,
+    expSumRes,
+    expClassRes,
+    expCatRes,
+    [colRes, refRes, expPayRes, supPayRes, poRes],
+    prodRes
+  ] = await Promise.all([
+    salesQuery,
+    creditNoteQuery,
+    cogsWastageQuery,
+    expenseSummaryQuery,
+    expenseByClassQuery,
+    expenseByCatQuery,
+    cashFlowQuery,
+    productProfitQuery
+  ]);
+
+  const s = salesRes.rows[0] || {};
+  const cn = cnRes.rows[0] || {};
+  const cw = cogsRes.rows[0] || {};
+  const es = expSumRes.rows[0] || {};
+
+  const grossSales = round2(s.gross_sales);
+  const totalDiscounts = round2(s.total_discounts);
+  const netRevenueExclTax = round2(Math.max(0, Number(s.net_sales_excl_tax || 0) - Number(cn.cn_taxable || 0)));
+  const totalGstCollected = round2(Math.max(0, Number(s.total_gst || 0) - Number(cn.cn_tax || 0)));
+  const netSalesInclTax = round2(Math.max(0, Number(s.net_sales_incl_tax || 0) - Number(cn.cn_total || 0)));
+
+  const ledgerCogsTotal = round2(Math.max(0, Number(cw.sale_cogs || 0) - Number(cw.restock_credit || 0)));
+  const wastageCost = round2(cw.wastage_cost);
+  const operatingExpensesTotal = round2(es.total_approved_expenses);
+
+  let missingCogsItemCount = 0;
+  let incompleteCogsItemCount = 0;
+  let snapshotCogsTotal = 0;
+
+  const productProfitability = prodRes.rows.map((p) => {
+    const rev = round2(p.net_revenue);
+    const missingCnt = Number(p.missing_snapshot_count || 0);
+    const incompleteCnt = Number(p.incomplete_snapshot_count || 0);
+    missingCogsItemCount += missingCnt;
+    incompleteCogsItemCount += incompleteCnt;
+
+    const hasMissingSnapshot = missingCnt > 0;
+    const costIncomplete = hasMissingSnapshot || incompleteCnt > 0;
+    const recordedCogs = round2(p.recorded_cogs);
+    snapshotCogsTotal = round2(snapshotCogsTotal + recordedCogs);
+
+    const estCurrentCogs = round2(Number(p.qty_sold || 0) * Number(p.current_recipe_unit_cost || 0));
+    const profit = hasMissingSnapshot ? null : round2(rev - recordedCogs);
+    const margin = (!hasMissingSnapshot && rev > 0) ? round2((profit / rev) * 100) : null;
+
+    return {
+      productId: p.product_id,
+      productName: p.product_name,
+      qtySold: Number(p.qty_sold || 0),
+      netRevenue: rev.toFixed(2),
+      recordedIngredientCost: round2(p.recorded_ingredient_cost).toFixed(2),
+      recordedPackagingCost: round2(p.recorded_packaging_cost).toFixed(2),
+      historicalRecordedCogs: hasMissingSnapshot ? null : recordedCogs.toFixed(2),
+      estimatedCurrentRecipeCogs: estCurrentCogs.toFixed(2),
+      grossProfit: profit !== null ? profit.toFixed(2) : null,
+      marginPct: margin !== null ? margin.toFixed(2) : null,
+      costIncomplete,
+      costStatus: hasMissingSnapshot ? 'MISSING_SNAPSHOT' : (incompleteCnt > 0 ? 'INCOMPLETE_COST' : 'COMPLETE')
+    };
+  });
+
+  // Authoritative company COGS prefers ledger consumption, reconciled against product snapshots
+  const cogsTotal = ledgerCogsTotal;
+  const grossProfit = round2(netRevenueExclTax - cogsTotal);
+  const grossMarginPct = netRevenueExclTax > 0 ? round2((grossProfit / netRevenueExclTax) * 100) : 0;
+  const estimatedOperatingProfit = round2(grossProfit - wastageCost - operatingExpensesTotal);
+  const estimatedOperatingMarginPct = netRevenueExclTax > 0 ? round2((estimatedOperatingProfit / netRevenueExclTax) * 100) : 0;
+
+  const isFinancialDataComplete = missingCogsItemCount === 0 && incompleteCogsItemCount === 0;
+
+  const cashInflowSales = round2(Math.max(0, Number(colRes.rows[0]?.collected || 0) - Number(refRes.rows[0]?.refunded || 0)));
+  const cashOutflowExpenses = round2(expPayRes.rows[0]?.exp_paid || 0);
+  const cashOutflowSuppliers = round2(supPayRes.rows[0]?.sup_paid || 0);
+  const inventoryPurchasesReceived = round2(poRes.rows[0]?.po_received || 0);
+  const netCashFlow = round2(cashInflowSales - cashOutflowExpenses - cashOutflowSuppliers);
+
+  return {
+    period: range,
+    summary: {
+      invoiceCount: Number(s.invoice_count || 0),
+      creditNoteCount: Number(cn.credit_note_count || 0),
+      grossSales: grossSales.toFixed(2),
+      totalDiscounts: totalDiscounts.toFixed(2),
+      netRevenueExclTax: netRevenueExclTax.toFixed(2),
+      totalGstCollected: totalGstCollected.toFixed(2),
+      netSalesInclTax: netSalesInclTax.toFixed(2),
+      cogsTotal: cogsTotal.toFixed(2),
+      snapshotCogsTotal: snapshotCogsTotal.toFixed(2),
+      cogsReconciliationVariance: round2(ledgerCogsTotal - snapshotCogsTotal).toFixed(2),
+      grossProfit: grossProfit.toFixed(2),
+      grossMarginPct: grossMarginPct.toFixed(2),
+      wastageCost: wastageCost.toFixed(2),
+      operatingExpensesTotal: operatingExpensesTotal.toFixed(2),
+      expensePaidTotal: round2(es.total_paid_expenses).toFixed(2),
+      expenseUnpaidTotal: round2(es.total_unpaid_expenses).toFixed(2),
+      approvedExpenseCount: Number(es.approved_count || 0),
+      estimatedOperatingProfit: estimatedOperatingProfit.toFixed(2),
+      estimatedOperatingMarginPct: estimatedOperatingMarginPct.toFixed(2),
+      completenessStatus: isFinancialDataComplete ? 'COMPLETE' : 'INCOMPLETE',
+      missingCogsItemCount,
+      incompleteCogsItemCount
+    },
+    cashFlow: {
+      cashInflowSales: cashInflowSales.toFixed(2),
+      cashOutflowExpenses: cashOutflowExpenses.toFixed(2),
+      cashOutflowSuppliers: cashOutflowSuppliers.toFixed(2),
+      inventoryPurchasesReceived: inventoryPurchasesReceived.toFixed(2),
+      netCashFlow: netCashFlow.toFixed(2),
+      note: 'Inventory purchases and supplier payments are tracked in Cash Flow and Stock Valuation and are never double-counted in Operating Expenses or COGS.'
+    },
+    expensesByClass: expClassRes.rows.map((r) => ({
+      expenseClass: r.expense_class,
+      count: r.count,
+      totalAmount: round2(r.total_amount).toFixed(2)
+    })),
+    expensesByCategory: expCatRes.rows.map((r) => ({
+      categoryName: r.category_name,
+      expenseClass: r.expense_class,
+      count: r.count,
+      totalAmount: round2(r.total_amount).toFixed(2),
+      paidAmount: round2(r.paid_amount).toFixed(2)
+    })),
+    productProfitability
+  };
+}
+
 module.exports = {
   ReportsError,
   STATUTORY_DISCLAIMER,
@@ -2589,5 +2913,6 @@ module.exports = {
   getCashierReconciliationReport,
   getRefundReport,
   getInventoryReport,
-  getWastageReport
+  getWastageReport,
+  getProfitabilityReport
 };

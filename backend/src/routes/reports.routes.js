@@ -456,6 +456,29 @@ function createReportsRouter(dependencies = {}) {
     }
   );
 
+  router.get(
+    '/profitability',
+    authenticate,
+    requirePermission('report:view'),
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+      try {
+        const { preset, startDate, endDate, brandId, locationId } = req.query;
+        const result = await reportsService.getProfitabilityReport(req.tenant.companyId, {
+          preset,
+          startDate,
+          endDate,
+          brandId: brandId || null,
+          locationId: locationId || null
+        });
+        return res.status(200).json({ success: true, data: result, meta: { timestamp, requestId } });
+      } catch (err) {
+        handleRouteError(err, req, res, next);
+      }
+    }
+  );
+
   return router;
 }
 

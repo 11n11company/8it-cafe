@@ -305,8 +305,9 @@ async function executeRequest(endpoint, options = {}, url, config, method) {
 
 async function request(endpoint, options = {}) {
   const url = `${API_BASE}${endpoint}`;
+  const isFormDataBody = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const headers = {
-    'Content-Type': 'application/json',
+    ...(isFormDataBody ? {} : { 'Content-Type': 'application/json' }),
     ...(options.headers || {})
   };
 
@@ -324,6 +325,7 @@ async function request(endpoint, options = {}) {
   const method = String(config.method).toUpperCase();
 
   const isBinaryBody =
+    (typeof FormData !== 'undefined' && options.body instanceof FormData) ||
     (typeof Blob !== 'undefined' && options.body instanceof Blob) ||
     (typeof ArrayBuffer !== 'undefined' && options.body instanceof ArrayBuffer);
   if (options.body && typeof options.body === 'object' && !isBinaryBody) {
@@ -918,19 +920,111 @@ export const api = {
           name: data.name,
           description: data.description || null,
           uomId: data.uomId || data.uom_id,
-          itemType: data.itemType || data.item_type || 'RAW_MATERIAL',
+          purchaseUomId: data.purchaseUomId || data.purchase_uom_id || data.uomId || data.uom_id,
+          recipeUomId: data.recipeUomId || data.recipe_uom_id || data.uomId || data.uom_id,
+          itemType: data.itemType || data.item_type || 'INGREDIENT',
           categoryId: data.categoryId || data.category_id || null,
           brandId: data.brandId || data.brand_id || null,
+          defaultLocationId: data.defaultLocationId || data.default_location_id || null,
           currentCost: data.currentCost !== undefined ? data.currentCost : (data.cost_price || '0.00'),
           minimumStock: data.minimumStock !== undefined ? data.minimumStock : (data.minimum_stock_level || '0'),
-          reorderLevel: data.reorderLevel !== undefined ? data.reorderLevel : (data.reorder_level || '0')
+          reorderLevel: data.reorderLevel !== undefined ? data.reorderLevel : (data.reorder_level || '0'),
+          reorderQuantity: data.reorderQuantity !== undefined ? data.reorderQuantity : (data.reorder_quantity || '0'),
+          trackExpiry: Boolean(data.trackExpiry || data.track_expiry)
         }
       }),
     updateItem: (id, data) => request(`/inventory/items/${id}`, { method: 'PATCH', body: data }),
     toggleItemActive: (id, isActive) =>
       request(`/inventory/items/${id}/active`, { method: 'PATCH', body: { isActive } }),
     listLocations: () => request('/inventory/locations'),
-    listUoms: () => request('/inventory/uom'),
+    listUoms: (params = {}) => {
+      const q = new URLSearchParams(params);
+      const qs = q.toString();
+      return request(`/inventory/uom${qs ? `?${qs}` : ''}`);
+    },
+    createUom: (data) => request('/inventory/uom', { method: 'POST', body: data }),
+    updateUom: (id, data) => request(`/inventory/uom/${id}`, { method: 'PATCH', body: data }),
+    seedStarterUoms: () => request('/inventory/uom/seed-starter', { method: 'POST' }),
+    listCategories: (params = {}) => {
+      const q = new URLSearchParams(params);
+      const qs = q.toString();
+      return request(`/inventory/categories${qs ? `?${qs}` : ''}`);
+    },
+    createCategory: (data) => request('/inventory/categories', { method: 'POST', body: data }),
+    updateCategory: (id, data) => request(`/inventory/categories/${id}`, { method: 'PATCH', body: data }),
+    seedStarterCategories: () => request('/inventory/categories/seed-starter', { method: 'POST' }),
+    listConversions: (itemId) => request(`/inventory/items/${itemId}/conversions`),
+    createConversion: (itemId, data) =>
+      request(`/inventory/items/${itemId}/conversions`, { method: 'POST', body: data }),
+    previewConversion: (itemId, data) =>
+      request(`/inventory/items/${itemId}/conversions/preview`, { method: 'POST', body: data }),
+    updateConversion: (conversionId, data) =>
+      request(`/inventory/conversions/${conversionId}`, { method: 'PATCH', body: data }),
+    deleteConversion: (conversionId) =>
+      request(`/inventory/conversions/${conversionId}`, { method: 'DELETE' }),
+    getSetupStatus: () => request('/inventory/setup-status'),
+    activateTracking: (enabled = true) =>
+      request('/inventory/setup-activate', { method: 'POST', body: { enabled } }),
+    initializeOpeningStock: (data) =>
+      request('/inventory/opening-stock/initialize', { method: 'POST', body: data }),
+    listSuppliers: (params = {}) => {
+      const q = new URLSearchParams(params);
+      const qs = q.toString();
+      return request(`/inventory/suppliers${qs ? `?${qs}` : ''}`);
+    },
+    getSupplier: (id) => request(`/inventory/suppliers/${id}`),
+    createSupplier: (data) => request('/inventory/suppliers', { method: 'POST', body: data }),
+    updateSupplier: (id, data) => request(`/inventory/suppliers/${id}`, { method: 'PATCH', body: data }),
+    recordSupplierPayment: (supplierId, data) =>
+      request(`/inventory/suppliers/${supplierId}/payments`, { method: 'POST', body: data }),
+    listPurchases: (params = {}) => {
+      const q = new URLSearchParams(params);
+      const qs = q.toString();
+      return request(`/inventory/purchases${qs ? `?${qs}` : ''}`);
+    },
+    getPurchase: (id) => request(`/inventory/purchases/${id}`),
+    createPurchase: (data) => request('/inventory/purchases', { method: 'POST', body: data }),
+    receivePurchase: (id) => request(`/inventory/purchases/${id}/receive`, { method: 'POST' }),
+    completePurchaseCosting: (id, items) =>
+      request(`/inventory/purchases/${id}/complete-costing`, { method: 'POST', body: { items } }),
+    listStockCounts: (params = {}) => {
+      const q = new URLSearchParams(params);
+      const qs = q.toString();
+      return request(`/inventory/stock-counts${qs ? `?${qs}` : ''}`);
+    },
+    submitStockCount: (data) => request('/inventory/stock-counts/submit', { method: 'POST', body: data }),
+    reviewStockCount: (sessionId, data) =>
+      request(`/inventory/stock-counts/${sessionId}/review`, { method: 'POST', body: data }),
+    submitWastageAdjustment: (data) =>
+      request('/inventory/wastage-adjustments', { method: 'POST', body: data }),
+    getDashboard: (locationId = '') =>
+      request(`/inventory/dashboard${locationId ? `?locationId=${encodeURIComponent(locationId)}` : ''}`),
+    getCashierContext: () => request('/inventory/cashier/context'),
+    getRecipeDashboard: (params = {}) => {
+      const q = new URLSearchParams(params);
+      const qs = q.toString();
+      return request(`/inventory/recipes/dashboard${qs ? `?${qs}` : ''}`);
+    },
+    getRecipeCosting: (productId, params = {}) => {
+      const q = new URLSearchParams(params);
+      const qs = q.toString();
+      return request(`/inventory/recipes/${productId}/costing${qs ? `?${qs}` : ''}`);
+    },
+    listRecipeVersions: (productId) => request(`/inventory/recipes/${productId}/versions`),
+    saveRecipe: (data) => request('/inventory/recipes/save', { method: 'POST', body: data }),
+    activateRecipeVersion: (recipeId) =>
+      request(`/inventory/recipes/${recipeId}/activate`, { method: 'POST' }),
+    duplicateRecipe: (recipeId, targetProductId = null) =>
+      request(`/inventory/recipes/${recipeId}/duplicate`, { method: 'POST', body: { targetProductId } }),
+    resolveRecipe: (productId, data) =>
+      request(`/inventory/recipes/${productId}/resolve`, { method: 'POST', body: data }),
+    recordBatchProduction: (data) =>
+      request('/inventory/batch-production', { method: 'POST', body: data }),
+    getShortagePolicy: (locationId = '') =>
+      request(`/inventory/shortage-policy${locationId ? `?locationId=${encodeURIComponent(locationId)}` : ''}`),
+    updateShortagePolicy: (data) =>
+      request('/inventory/shortage-policy', { method: 'PATCH', body: data }),
+    listReservations: () => request('/inventory/reservations'),
     listAlerts: () => request('/inventory/reports/low-stock'),
     listHistory: (params = {}) => {
       const q = new URLSearchParams(params);
@@ -1008,6 +1102,44 @@ export const api = {
       })
   },
 
+  // Restaurant Expense Management (Phase 5)
+  expenses: {
+    listCategories: (params = {}) => request(`/expenses/categories?${qs(params)}`),
+    createCategory: (data) => request('/expenses/categories', { method: 'POST', body: data }),
+    updateCategory: (id, data) => request(`/expenses/categories/${id}`, { method: 'PATCH', body: data }),
+    seedStarterCategories: () => request('/expenses/categories/seed-starter', { method: 'POST' }),
+    getDashboard: (params = {}, reqOpts = {}) => request(`/expenses/dashboard?${qs(params)}`, reqOpts),
+    listRecurring: () => request('/expenses/recurring'),
+    createRecurring: (data) => request('/expenses/recurring', { method: 'POST', body: data }),
+    generateDueRecurring: () => request('/expenses/recurring/generate-due', { method: 'POST' }),
+    create: (data, idempotencyKey = null) => {
+      const headers = {};
+      if (idempotencyKey) headers['X-Idempotency-Key'] = idempotencyKey;
+      return request('/expenses', { method: 'POST', headers, body: data });
+    },
+    review: (id, data) => request(`/expenses/${id}/review`, { method: 'POST', body: data }),
+    correct: (id, data) => request(`/expenses/${id}`, { method: 'PATCH', body: data }),
+    recordPayment: (id, data, idempotencyKey = null) => {
+      const headers = {};
+      if (idempotencyKey) headers['X-Idempotency-Key'] = idempotencyKey;
+      return request(`/expenses/${id}/payments`, { method: 'POST', headers, body: data });
+    },
+    reversePayment: (paymentId, data) => request(`/expenses/payments/${paymentId}/reverse`, { method: 'POST', body: data }),
+    uploadAttachment: (id, file) => {
+      const fd = new FormData();
+      fd.append('file', file);
+      return request(`/expenses/${id}/attachment`, { method: 'POST', body: fd });
+    },
+    downloadAttachment: async (id) => {
+      const token = getToken();
+      const res = await fetch(`${API_BASE}/expenses/${id}/attachment`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      if (!res.ok) throw new Error('Failed to download attachment');
+      return res.blob();
+    }
+  },
+
   // Business Analytics & Reports
   reports: {
     getDashboard: (params = {}, reqOpts = {}) => {
@@ -1064,6 +1196,7 @@ export const api = {
     getRefunds: (params = {}) => request(`/reports/refunds?${qs(params)}`),
     getTaxSummary: (params = {}) => request(`/reports/tax-summary?${qs(params)}`),
     getInventory: (locationId = '') => request(`/reports/inventory${locationId ? `?locationId=${locationId}` : ''}`),
+    getProfitability: (params = {}) => request(`/reports/profitability?${qs(params)}`),
     getWastage: (params = {}) => request(`/reports/wastage?${qs(params)}`)
   },
 

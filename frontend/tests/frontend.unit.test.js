@@ -2095,4 +2095,88 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(chkCode.includes('initialCustomerName'), 'CheckoutModal pre-fills initialCustomerName');
     });
   });
+
+  // ==========================================================================
+  // SUITE 38: INVENTORY FOUNDATION, UNITS, CONVERSIONS & SETUP WIZARD UI
+  // ==========================================================================
+  describe('Suite 38: Inventory Foundation, Units, Conversions & Setup Wizard UI', () => {
+    it('38.1 InventorySetupAndMasters, InventoryAdmin, AdminDashboard, and api.js wire Phase 1 setup and masters', () => {
+      const setupCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/InventorySetupAndMasters.jsx'), 'utf8');
+      const invAdminCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/InventoryAdmin.jsx'), 'utf8');
+      const dashCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/AdminDashboard.jsx'), 'utf8');
+      const apiCode = fs.readFileSync(path.join(__dirname, '../src/services/api.js'), 'utf8');
+
+      assert.ok(setupCode.includes('Initial Inventory Setup Wizard'), 'Setup Wizard heading present');
+      assert.ok(setupCode.includes('Activate Automatic Tracking'), 'Tracking activation button present');
+      assert.ok(setupCode.includes('Preview Conversion Calculator'), 'Conversion preview calculator present');
+      assert.ok(setupCode.includes('Load Starter Categories'), 'Optional starter categories button present');
+      assert.ok(setupCode.includes('Load Starter Units'), 'Optional starter units button present');
+      assert.ok(invAdminCode.includes('InventorySetupAndMasters'), 'InventoryAdmin integrates InventorySetupAndMasters');
+      assert.ok(dashCode.includes('INVENTORY') && dashCode.includes('inventory_setup') && dashCode.includes('measurement_units'), 'AdminDashboard sidebar includes INVENTORY section');
+      assert.ok(apiCode.includes('seedStarterUoms') && apiCode.includes('createConversion') && apiCode.includes('getSetupStatus'), 'api.inventory exposes Phase 1 endpoints');
+    });
+
+    it('38.2 InventoryStockOps and CashierStockManagement wire Phase 2 stock operations', () => {
+      const opsCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/InventoryStockOps.jsx'), 'utf8');
+      const cashCode = fs.readFileSync(path.join(__dirname, '../src/components/cashier/CashierStockManagement.jsx'), 'utf8');
+      const hdrCode = fs.readFileSync(path.join(__dirname, '../src/components/layout/Header.jsx'), 'utf8');
+      const appCode = fs.readFileSync(path.join(__dirname, '../src/App.jsx'), 'utf8');
+
+      assert.ok(opsCode.includes('Opening Stock Initialization') && opsCode.includes('Supplier Management'), 'Admin stock ops includes opening stock and suppliers');
+      assert.ok(opsCode.includes('Complete Costing') && opsCode.includes('reviewStockCount'), 'Admin stock ops includes missing costing and count review');
+      assert.ok(cashCode.includes('Stock Received') && cashCode.includes('Physical Stock Count') && cashCode.includes('Record Wastage'), 'CashierStockManagement exposes daily stock tabs');
+      assert.ok(hdrCode.includes('Stock Management') && appCode.includes('CashierStockManagement'), 'Cashier header and App wire Stock Management');
+    });
+
+    it('38.3 ProductRecipeManager, ProductCategoryAdmin, InventoryAdmin, and api.js wire Phase 3 Recipe/SOP & Costing', () => {
+      const recCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/ProductRecipeManager.jsx'), 'utf8');
+      const prodCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/ProductCategoryAdmin.jsx'), 'utf8');
+      const invCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/InventoryAdmin.jsx'), 'utf8');
+      const apiCode = fs.readFileSync(path.join(__dirname, '../src/services/api.js'), 'utf8');
+
+      assert.ok(recCode.includes('Costing Preview') && recCode.includes('Cost Incomplete') && recCode.includes('Batch Preparation Recipe'), 'ProductRecipeManager includes costing preview, incomplete warning, and batch support');
+      assert.ok(recCode.includes('Dine-In Only') && recCode.includes('Takeaway / Parcel') && recCode.includes('Recipe Version History'), 'ProductRecipeManager supports order scopes and versioning');
+      assert.ok(prodCode.includes('Recipe / SOP') && prodCode.includes('ProductRecipeManager'), 'ProductCategoryAdmin exposes Recipe / SOP tab');
+      assert.ok(invCode.includes('ProductRecipeManager'), 'InventoryAdmin wires ProductRecipeManager');
+      assert.ok(apiCode.includes('getRecipeDashboard') && apiCode.includes('saveRecipe') && apiCode.includes('resolveRecipe'), 'api.inventory exposes Phase 3 recipe endpoints');
+    });
+
+    it('38.4 Phase 4 realtime stock sync, shortage policy, and physical/reserved/available columns are wired', () => {
+      const opsCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/InventoryStockOps.jsx'), 'utf8');
+      const cashCode = fs.readFileSync(path.join(__dirname, '../src/components/cashier/CashierStockManagement.jsx'), 'utf8');
+      const apiCode = fs.readFileSync(path.join(__dirname, '../src/services/api.js'), 'utf8');
+
+      assert.ok(opsCode.includes('Stock Shortage Policy') && opsCode.includes('Active Reservations') && opsCode.includes('inventory.updated'), 'Admin InventoryStockOps shows shortage policy, reservations, and WS sync');
+      assert.ok(cashCode.includes('Physical Stock') && cashCode.includes('Reserved') && cashCode.includes('Available Stock') && cashCode.includes('inventory.updated'), 'CashierStockManagement shows Physical, Reserved, Available stock, and WS sync');
+      assert.ok(apiCode.includes('recordBatchProduction') && apiCode.includes('updateShortagePolicy') && apiCode.includes('listReservations'), 'api.inventory exposes Phase 4 endpoints');
+    });
+
+    it('38.5 ExpenseAdmin, CashierExpenses, AdminDashboard, ReportsScreen, Header, App, and api.js wire Phase 5 Expense Management', () => {
+      const expAdminCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/ExpenseAdmin.jsx'), 'utf8');
+      const cashExpCode = fs.readFileSync(path.join(__dirname, '../src/components/cashier/CashierExpenses.jsx'), 'utf8');
+      const dashCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/AdminDashboard.jsx'), 'utf8');
+      const repCode = fs.readFileSync(path.join(__dirname, '../src/components/reports/ReportsScreen.jsx'), 'utf8');
+      const hdrCode = fs.readFileSync(path.join(__dirname, '../src/components/layout/Header.jsx'), 'utf8');
+      const appCode = fs.readFileSync(path.join(__dirname, '../src/App.jsx'), 'utf8');
+      const apiCode = fs.readFileSync(path.join(__dirname, '../src/services/api.js'), 'utf8');
+
+      assert.ok(expAdminCode.includes('Expense Dashboard') && expAdminCode.includes('Categories & Policies') && expAdminCode.includes('Pending Approvals') && expAdminCode.includes('Recurring Schedules'), 'ExpenseAdmin includes all management tabs');
+      assert.ok(expAdminCode.includes('Import Starter Categories') && expAdminCode.includes('Export CSV') && expAdminCode.includes('expense.updated'), 'ExpenseAdmin includes starter import, CSV export, and WS sync');
+      assert.ok(cashExpCode.includes('Cashier Daily Expenses') && cashExpCode.includes('Drawer Expense Outflow') && cashExpCode.includes('Expected Cash in Drawer'), 'CashierExpenses includes daily entry and cash drawer reconciliation');
+      assert.ok(dashCode.includes('expense_categories') && dashCode.includes('expense_reports') && dashCode.includes('ExpenseAdmin'), 'AdminDashboard FINANCE sidebar wires ExpenseAdmin');
+      assert.ok(repCode.includes('Expense Summary') && repCode.includes('api.expenses.getDashboard'), 'ReportsScreen includes Expense Summary tab');
+      assert.ok(hdrCode.includes("'expenses'") && appCode.includes('CashierExpenses'), 'Header and App wire CashierExpenses');
+      assert.ok(apiCode.includes('seedStarterCategories') && apiCode.includes('recordPayment') && apiCode.includes('generateDueRecurring'), 'api.expenses exposes Phase 5 endpoints');
+    });
+
+    it('38.6 ReportsScreen, AdminDashboard, and api.js wire Phase 6 Integrated P&L & Profitability', () => {
+      const repCode = fs.readFileSync(path.join(__dirname, '../src/components/reports/ReportsScreen.jsx'), 'utf8');
+      const dashCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/AdminDashboard.jsx'), 'utf8');
+      const apiCode = fs.readFileSync(path.join(__dirname, '../src/services/api.js'), 'utf8');
+
+      assert.ok(repCode.includes('P&L / Profitability') && repCode.includes('Estimated Operating Profit') && repCode.includes('Product-Wise Historical Margin &amp; Profitability'), 'ReportsScreen includes Phase 6 P&L and historical product margin views');
+      assert.ok(dashCode.includes('profitability_reports') && dashCode.includes('initialTab="profitability"') && dashCode.includes('expense.updated'), 'AdminDashboard FINANCE sidebar wires Profitability (P&L) and live expense invalidation');
+      assert.ok(apiCode.includes('getProfitability'), 'api.reports exposes getProfitability endpoint');
+    });
+  });
 });

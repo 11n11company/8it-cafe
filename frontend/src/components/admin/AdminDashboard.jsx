@@ -8,6 +8,7 @@ import { DigitalMenuAdmin } from './DigitalMenuAdmin';
 import { TaxAdmin } from './TaxAdmin';
 import { UserAdmin } from './UserAdmin';
 import { InventoryAdmin } from './InventoryAdmin';
+import { ExpenseAdmin } from './ExpenseAdmin';
 import { PrinterAgentAdmin } from './PrinterAgentAdmin';
 import { TableGrid } from '../tables/TableGrid';
 import { ReportsScreen } from '../reports/ReportsScreen';
@@ -62,7 +63,15 @@ const PAGE_META = {
   reports: { title: 'Business Reports', desc: 'Sales analytics by date range, brand and product.' },
   tables: { title: 'Table Management', desc: 'Live floor status and dine-in table configuration.' },
   kitchen: { title: 'Kitchen Display', desc: 'Live kitchen order tickets from tables and takeaway.' },
-  inventory: { title: 'Inventory Management', desc: 'Stock balances, items, recipes and mappings.' },
+  inventory: { title: 'Inventory Dashboard', desc: 'Stock balances, setup wizard, items, recipes and mappings.' },
+  inventory_setup: { title: 'Inventory Setup Wizard', desc: 'Configure units, categories, ingredients, and automatic tracking.' },
+  inventory_categories: { title: 'Ingredient Categories', desc: 'Organize raw ingredients and packaging materials.' },
+  measurement_units: { title: 'Measurement Units', desc: 'Weight, volume, quantity, packaging, and kitchen units.' },
+  ingredients: { title: 'Ingredients & Conversions', desc: 'Manage ingredients and ingredient-specific packaging conversions.' },
+  recipes_sop: { title: 'Recipes / SOP & Costing', desc: 'Configure product recipes, batch yields, packaging scopes, and food cost margins.' },
+  suppliers: { title: 'Supplier Management', desc: 'Manage suppliers, payment terms, purchase history, and payables.' },
+  stock_purchases: { title: 'Stock Purchases & Receiving', desc: 'Record supplier purchases, receive goods, and complete costing.' },
+  stock_count: { title: 'Physical Stock Count', desc: 'Review cashier stock counts and reconcile inventory variances.' },
   stock_movements: { title: 'Stock Movements', desc: 'Stock adjustments and transfers ledger.' },
   wastage: { title: 'Wastage Log', desc: 'Record and review wastage and spoilage.' },
   brands: { title: 'Brand Management', desc: 'Operating brands under your company.' },
@@ -75,7 +84,11 @@ const PAGE_META = {
   devices: { title: 'Devices & Printers', desc: 'Android print agent provisioning, printer network settings and diagnostics.' },
   roles: { title: 'Roles & Permissions', desc: 'Role-based access permissions across modules.' },
   payments: { title: 'Payment History', desc: 'Settled payments by mode and cashier.' },
-  refunds: { title: 'Refunds', desc: 'Refunded and voided invoices.' }
+  refunds: { title: 'Refunds', desc: 'Refunded and voided invoices.' },
+  expense_categories: { title: 'Expense Categories', desc: 'Configure restaurant expense categories, limits and policies.' },
+  expenses: { title: 'Expense Management', desc: 'Record, approve, and track daily & monthly restaurant expenses.' },
+  expense_reports: { title: 'Expense Reports', desc: 'Daily, monthly, category-wise and payment mode expense analysis.' },
+  profitability_reports: { title: 'Profitability & P&L', desc: 'Integrated revenue, ingredient COGS, wastage, operating expenses and net profit.' }
 };
 
 export function AdminDashboard({ onOpenSwitchCashier }) {
@@ -562,7 +575,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
     const unsubKots = subscribeRealtime(['kot.created', 'kot.cancelled'], () =>
       loadKots({ noRetry: true })
     );
-    const unsubStats = subscribeRealtime(['reports.invalidate', 'inventory.updated'], () =>
+    const unsubStats = subscribeRealtime(['reports.invalidate', 'inventory.updated', 'expense.updated'], () =>
       loadStats({ noRetry: true })
     );
     const unsubResync = subscribeRealtime(['realtime.resync'], () => {
@@ -846,6 +859,101 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             </button>
           </div>
 
+          {/* INVENTORY */}
+          <div className="saas-nav-group">
+            <span className="saas-nav-header">INVENTORY</span>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'inventory' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('inventory')}
+            >
+              <span className="saas-nav-icon"><BarChart3 className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Inventory Dashboard</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'inventory_setup' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('inventory_setup')}
+            >
+              <span className="saas-nav-icon"><ClipboardList className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Setup Wizard</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'inventory_categories' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('inventory_categories')}
+            >
+              <span className="saas-nav-icon"><FolderTree className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Ingredient Categories</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'measurement_units' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('measurement_units')}
+            >
+              <span className="saas-nav-icon"><LayoutGrid className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Measurement Units</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'ingredients' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('ingredients')}
+            >
+              <span className="saas-nav-icon"><Package className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Ingredients</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'recipes_sop' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('recipes_sop')}
+            >
+              <span className="saas-nav-icon"><ChefHat className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Recipes / SOP</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'suppliers' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('suppliers')}
+            >
+              <span className="saas-nav-icon"><Users className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Suppliers</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'stock_purchases' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('stock_purchases')}
+            >
+              <span className="saas-nav-icon"><ReceiptText className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Stock Purchases</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'stock_count' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('stock_count')}
+            >
+              <span className="saas-nav-icon"><ClipboardList className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Stock Count</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'wastage' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('wastage')}
+            >
+              <span className="saas-nav-icon"><Trash2 className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Wastage &amp; Adjustments</span>
+            </button>
+          </div>
+
           {/* GROUP 4: MANAGEMENT */}
           <div className="saas-nav-group">
             <span className="saas-nav-header">MANAGEMENT</span>
@@ -898,6 +1006,42 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             >
               <span className="saas-nav-icon"><Undo2 className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Refunds</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'expense_categories' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('expense_categories')}
+            >
+              <span className="saas-nav-icon"><ClipboardList className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Expense Categories</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'expenses' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('expenses')}
+            >
+              <span className="saas-nav-icon"><Banknote className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Expenses</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'expense_reports' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('expense_reports')}
+            >
+              <span className="saas-nav-icon"><BarChart3 className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Expense Reports</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'profitability_reports' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('profitability_reports')}
+            >
+              <span className="saas-nav-icon"><BarChart3 className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Profitability (P&amp;L)</span>
             </button>
           </div>
         </div>
@@ -2272,6 +2416,14 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
               EMBEDDED MODULES (Reusable & Seamless)
               =============================================================== */}
           {activeTab === 'inventory' && <InventoryAdmin initialSubTab="overview" />}
+          {activeTab === 'inventory_setup' && <InventoryAdmin initialSubTab="setup" />}
+          {activeTab === 'inventory_categories' && <InventoryAdmin initialSubTab="categories" />}
+          {activeTab === 'measurement_units' && <InventoryAdmin initialSubTab="units" />}
+          {activeTab === 'ingredients' && <InventoryAdmin initialSubTab="items" />}
+          {activeTab === 'recipes_sop' && <InventoryAdmin initialSubTab="recipes" />}
+          {activeTab === 'suppliers' && <InventoryAdmin initialSubTab="suppliers" />}
+          {activeTab === 'stock_purchases' && <InventoryAdmin initialSubTab="purchases" />}
+          {activeTab === 'stock_count' && <InventoryAdmin initialSubTab="counts" />}
           {activeTab === 'stock_movements' && <InventoryAdmin initialSubTab="adjustments" />}
           {activeTab === 'wastage' && <InventoryAdmin initialSubTab="wastage" />}
           {activeTab === 'brands' && <CompanyBrandAdmin />}
@@ -2282,6 +2434,16 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
           {activeTab === 'company_settings' && <CompanyBrandAdmin />}
           {activeTab === 'users' && <UserAdmin />}
           {activeTab === 'devices' && <PrinterAgentAdmin />}
+          {activeTab === 'expense_categories' && <ExpenseAdmin initialSubTab="categories" />}
+          {activeTab === 'expenses' && <ExpenseAdmin initialSubTab="dashboard" />}
+          {activeTab === 'expense_reports' && <ExpenseAdmin initialSubTab="reports" />}
+          {activeTab === 'profitability_reports' && (
+            <ReportsScreen
+              brandId={selectedBrandId}
+              onBrandChange={setSelectedBrandId}
+              initialTab="profitability"
+            />
+          )}
           {activeTab === 'reports' && (
             <ReportsScreen
               brandId={selectedBrandId}

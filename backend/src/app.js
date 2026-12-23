@@ -23,6 +23,7 @@ const { createTaxRateRouter } = require('./routes/tax-rate.routes');
 const { createBillingRouter } = require('./routes/billing.routes');
 const { createWebhookRouter } = require('./routes/webhook.routes');
 const { createInventoryRouter } = require('./routes/inventory.routes');
+const { createExpenseRouter } = require('./routes/expense.routes');
 const { createReportsRouter } = require('./routes/reports.routes');
 const { createKotRouter } = require('./routes/kot.routes');
 const { createTableRouter } = require('./routes/table.routes');
@@ -195,6 +196,9 @@ function createApp(options = {}) {
 
   const inventoryRouter = createInventoryRouter({ dbPool: options.dbPool });
   app.use(`${config.API_PREFIX}/inventory`, inventoryRouter);
+
+  const expenseRouter = createExpenseRouter({ dbPool: options.dbPool });
+  app.use(`${config.API_PREFIX}/expenses`, expenseRouter);
 
   const reportsRouter = createReportsRouter({ dbPool: options.dbPool });
   app.use(`${config.API_PREFIX}/reports`, reportsRouter);

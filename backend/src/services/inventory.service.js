@@ -34,7 +34,8 @@ function toDecimalString(val, decimals = 4) {
  */
 async function getDefaultStockLocation(client, companyId) {
   const locRes = await client.query(
-    `SELECT id, name, code FROM stock_locations
+    `SELECT id, name, code, COALESCE(inventory_tracking_enabled, TRUE) AS inventory_tracking_enabled
+     FROM stock_locations
      WHERE company_id = $1 AND is_default = TRUE AND is_active = TRUE
      LIMIT 1`,
     [companyId]
@@ -46,7 +47,8 @@ async function getDefaultStockLocation(client, companyId) {
 
   // Fallback to any active location
   const fallbackRes = await client.query(
-    `SELECT id, name, code FROM stock_locations
+    `SELECT id, name, code, COALESCE(inventory_tracking_enabled, TRUE) AS inventory_tracking_enabled
+     FROM stock_locations
      WHERE company_id = $1 AND is_active = TRUE
      ORDER BY created_at ASC LIMIT 1`,
     [companyId]
@@ -58,10 +60,10 @@ async function getDefaultStockLocation(client, companyId) {
 
   // Create default MAIN_STORE
   const insRes = await client.query(
-    `INSERT INTO stock_locations (company_id, name, code, is_default, is_active)
-     VALUES ($1, 'Main Store', 'MAIN_STORE', TRUE, TRUE)
+    `INSERT INTO stock_locations (company_id, name, code, is_default, is_active, inventory_tracking_enabled)
+     VALUES ($1, 'Main Store', 'MAIN_STORE', TRUE, TRUE, TRUE)
      ON CONFLICT (company_id, code) DO UPDATE SET is_active = TRUE
-     RETURNING id, name, code`,
+     RETURNING id, name, code, COALESCE(inventory_tracking_enabled, TRUE) AS inventory_tracking_enabled`,
     [companyId]
   );
   return insRes.rows[0];
@@ -71,43 +73,219 @@ async function getDefaultStockLocation(client, companyId) {
 // 1. UNITS OF MEASUREMENT (UOM)
 // ============================================================================
 
-async function listUnitsOfMeasurement(companyId) {
+const VALID_UOM_DIMENSIONS = ['WEIGHT', 'VOLUME', 'QUANTITY', 'PACKAGING', 'KITCHEN', 'CUSTOM'];
+
+async function listUnitsOfMeasurement(companyId, filters = {}) {
+  const { activeOnly, dimension } = filters || {};
+  const conditions = ['u.company_id = $1'];
+  const params = [companyId];
+  let idx = 2;
+
+  if (activeOnly === true || activeOnly === 'true') {
+    conditions.push('u.is_active = TRUE');
+  }
+  if (dimension && VALID_UOM_DIMENSIONS.includes(String(dimension).toUpperCase())) {
+    conditions.push(`u.dimension = $${idx++}`);
+    params.push(String(dimension).toUpperCase());
+  }
+
   const res = await pool.query(
-    `SELECT id, name, code, base_unit_id, conversion_factor, is_active, created_at
-     FROM units_of_measurement
-     WHERE company_id = $1
-     ORDER BY code ASC`,
-    [companyId]
+    `SELECT u.id, u.name, u.code, COALESCE(u.symbol, u.code) AS symbol, u.dimension,
+            u.base_unit_id, bu.name AS base_unit_name, bu.code AS base_unit_code,
+            u.conversion_factor, u.is_active, u.created_at, u.updated_at
+     FROM units_of_measurement u
+     LEFT JOIN units_of_measurement bu ON u.base_unit_id = bu.id
+     WHERE ${conditions.join(' AND ')}
+     ORDER BY u.dimension ASC, u.code ASC`,
+    params
   );
   return res.rows;
 }
 
 async function createUnitOfMeasurement(companyId, payload) {
-  const { name, code, baseUnitId, conversionFactor } = payload;
+  const { name, code, symbol, dimension, baseUnitId, conversionFactor } = payload;
   if (!name || !code) {
     throw new InventoryError('Name and code are required for unit of measurement.', 'VALIDATION_ERROR', 400);
   }
 
+  const normalizedDimension = dimension ? String(dimension).trim().toUpperCase() : 'CUSTOM';
+  if (!VALID_UOM_DIMENSIONS.includes(normalizedDimension)) {
+    throw new InventoryError(`Invalid measurement dimension "${dimension}".`, 'INVALID_DIMENSION', 400);
+  }
+
+  if (conversionFactor !== undefined && conversionFactor !== null && Number(conversionFactor) <= 0) {
+    throw new InventoryError('Conversion factor must be greater than zero.', 'INVALID_CONVERSION_FACTOR', 400);
+  }
+
+  if (baseUnitId) {
+    const buRes = await pool.query(
+      'SELECT id FROM units_of_measurement WHERE id = $1 AND company_id = $2',
+      [baseUnitId, companyId]
+    );
+    if (buRes.rows.length === 0) {
+      throw new InventoryError('Base unit not found for this company.', 'INVALID_BASE_UNIT', 404);
+    }
+  }
+
   const factor = conversionFactor ? toDecimalString(conversionFactor, 6) : '1.000000';
+  const cleanCode = code.trim().toLowerCase();
+  const cleanSymbol = symbol ? symbol.trim() : cleanCode;
+
+  try {
+    const res = await pool.query(
+      `INSERT INTO units_of_measurement (company_id, name, code, symbol, dimension, base_unit_id, conversion_factor)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, name, code, symbol, dimension, base_unit_id, conversion_factor, is_active, created_at, updated_at`,
+      [companyId, name.trim(), cleanCode, cleanSymbol, normalizedDimension, baseUnitId || null, factor]
+    );
+    return res.rows[0];
+  } catch (err) {
+    if (err.code === '23505') {
+      throw new InventoryError(`Measurement unit with code "${cleanCode}" already exists.`, 'DUPLICATE_UOM', 409);
+    }
+    throw err;
+  }
+}
+
+async function updateUnitOfMeasurement(companyId, unitId, payload) {
+  const curRes = await pool.query(
+    'SELECT * FROM units_of_measurement WHERE id = $1 AND company_id = $2',
+    [unitId, companyId]
+  );
+  if (curRes.rows.length === 0) {
+    throw new InventoryError('Measurement unit not found.', 'NOT_FOUND', 404);
+  }
+  const current = curRes.rows[0];
+
+  const name = payload.name !== undefined ? String(payload.name).trim() : current.name;
+  const symbol = payload.symbol !== undefined ? String(payload.symbol).trim() : (current.symbol || current.code);
+  const dimension = payload.dimension !== undefined
+    ? String(payload.dimension).trim().toUpperCase()
+    : current.dimension;
+
+  if (!VALID_UOM_DIMENSIONS.includes(dimension)) {
+    throw new InventoryError(`Invalid measurement dimension "${dimension}".`, 'INVALID_DIMENSION', 400);
+  }
+
+  const baseUnitId = payload.baseUnitId !== undefined ? (payload.baseUnitId || null) : current.base_unit_id;
+  if (baseUnitId) {
+    if (baseUnitId === unitId) {
+      throw new InventoryError('A unit cannot reference itself as its base unit.', 'CIRCULAR_CONVERSION', 400);
+    }
+    // Check circular chain in units_of_measurement
+    const allUnitsRes = await pool.query(
+      'SELECT id, base_unit_id FROM units_of_measurement WHERE company_id = $1',
+      [companyId]
+    );
+    const parentMap = new Map(allUnitsRes.rows.map((r) => [r.id, r.base_unit_id]));
+    let cursor = baseUnitId;
+    const visited = new Set([unitId]);
+    while (cursor) {
+      if (visited.has(cursor)) {
+        throw new InventoryError('Circular base unit conversion detected.', 'CIRCULAR_CONVERSION', 400);
+      }
+      visited.add(cursor);
+      cursor = parentMap.get(cursor) || null;
+    }
+  }
+
+  const conversionFactor = payload.conversionFactor !== undefined
+    ? toDecimalString(payload.conversionFactor, 6)
+    : current.conversion_factor;
+  if (Number(conversionFactor) <= 0) {
+    throw new InventoryError('Conversion factor must be greater than zero.', 'INVALID_CONVERSION_FACTOR', 400);
+  }
+
+  const isActive = payload.isActive !== undefined ? Boolean(payload.isActive) : current.is_active;
 
   const res = await pool.query(
-    `INSERT INTO units_of_measurement (company_id, name, code, base_unit_id, conversion_factor)
-     VALUES ($1, $2, $3, $4, $5)
-     RETURNING id, name, code, base_unit_id, conversion_factor, is_active, created_at`,
-    [companyId, name.trim(), code.trim().toLowerCase(), baseUnitId || null, factor]
+    `UPDATE units_of_measurement
+     SET name = $1, symbol = $2, dimension = $3, base_unit_id = $4,
+         conversion_factor = $5, is_active = $6, updated_at = clock_timestamp()
+     WHERE id = $7 AND company_id = $8
+     RETURNING id, name, code, symbol, dimension, base_unit_id, conversion_factor, is_active, created_at, updated_at`,
+    [name, symbol, dimension, baseUnitId, conversionFactor, isActive, unitId, companyId]
   );
   return res.rows[0];
+}
+
+async function seedStarterUnitsOfMeasurement(companyId) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const upsertUnit = async (name, code, symbol, dimension, baseCode, factor) => {
+      let baseId = null;
+      if (baseCode) {
+        const bRes = await client.query(
+          'SELECT id FROM units_of_measurement WHERE company_id = $1 AND LOWER(code) = LOWER($2)',
+          [companyId, baseCode]
+        );
+        baseId = bRes.rows[0]?.id || null;
+      }
+      await client.query(
+        `INSERT INTO units_of_measurement (company_id, name, code, symbol, dimension, base_unit_id, conversion_factor, is_active)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
+         ON CONFLICT (company_id, code) DO NOTHING`,
+        [companyId, name, code.toLowerCase(), symbol, dimension, baseId, toDecimalString(factor, 6)]
+      );
+    };
+
+    // Weight
+    await upsertUnit('Gram', 'g', 'g', 'WEIGHT', null, 1);
+    await upsertUnit('Kilogram', 'kg', 'kg', 'WEIGHT', 'g', 1000);
+    await upsertUnit('Milligram', 'mg', 'mg', 'WEIGHT', 'g', 0.001);
+
+    // Volume
+    await upsertUnit('Millilitre', 'ml', 'ml', 'VOLUME', null, 1);
+    await upsertUnit('Litre', 'l', 'L', 'VOLUME', 'ml', 1000);
+
+    // Quantity
+    await upsertUnit('Piece', 'pcs', 'pcs', 'QUANTITY', null, 1);
+    await upsertUnit('Dozen', 'dozen', 'doz', 'QUANTITY', 'pcs', 12);
+    await upsertUnit('Slice', 'slice', 'slice', 'QUANTITY', null, 1);
+    await upsertUnit('Portion', 'portion', 'portion', 'QUANTITY', null, 1);
+
+    // Packaging
+    for (const [name, code] of [
+      ['Packet', 'packet'], ['Box', 'box'], ['Carton', 'carton'], ['Bag', 'bag'],
+      ['Bottle', 'bottle'], ['Tray', 'tray'], ['Crate', 'crate'], ['Tin', 'tin'], ['Jar', 'jar']
+    ]) {
+      await upsertUnit(name, code, code, 'PACKAGING', null, 1);
+    }
+
+    // Kitchen
+    for (const [name, code, sym] of [
+      ['Teaspoon', 'tsp', 'tsp'], ['Tablespoon', 'tbsp', 'tbsp'], ['Cup', 'cup', 'cup'],
+      ['Scoop', 'scoop', 'scoop'], ['Ladle', 'ladle', 'ladle'], ['Pinch', 'pinch', 'pinch'],
+      ['Serving', 'serving', 'serving']
+    ]) {
+      await upsertUnit(name, code, sym, 'KITCHEN', null, 1);
+    }
+
+    await client.query('COMMIT');
+    return await listUnitsOfMeasurement(companyId);
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 // ============================================================================
 // 2. INVENTORY CATEGORIES
 // ============================================================================
 
-async function listInventoryCategories(companyId) {
+async function listInventoryCategories(companyId, filters = {}) {
+  const { activeOnly } = filters || {};
+  const conditions = ['company_id = $1'];
+  if (activeOnly === true || activeOnly === 'true') {
+    conditions.push('is_active = TRUE');
+  }
   const res = await pool.query(
-    `SELECT id, name, code, description, is_active, created_at
+    `SELECT id, name, code, description, is_active, created_at, updated_at
      FROM inventory_categories
-     WHERE company_id = $1
+     WHERE ${conditions.join(' AND ')}
      ORDER BY name ASC`,
     [companyId]
   );
@@ -120,13 +298,70 @@ async function createInventoryCategory(companyId, payload) {
     throw new InventoryError('Name and code are required for inventory category.', 'VALIDATION_ERROR', 400);
   }
 
+  try {
+    const res = await pool.query(
+      `INSERT INTO inventory_categories (company_id, name, code, description)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, name, code, description, is_active, created_at, updated_at`,
+      [companyId, name.trim(), code.trim().toUpperCase(), description || null]
+    );
+    return res.rows[0];
+  } catch (err) {
+    if (err.code === '23505') {
+      throw new InventoryError(`Ingredient category with code "${code}" already exists.`, 'DUPLICATE_CATEGORY', 409);
+    }
+    throw err;
+  }
+}
+
+async function updateInventoryCategory(companyId, categoryId, payload) {
+  const curRes = await pool.query(
+    'SELECT * FROM inventory_categories WHERE id = $1 AND company_id = $2',
+    [categoryId, companyId]
+  );
+  if (curRes.rows.length === 0) {
+    throw new InventoryError('Ingredient category not found.', 'NOT_FOUND', 404);
+  }
+  const current = curRes.rows[0];
+  const name = payload.name !== undefined ? String(payload.name).trim() : current.name;
+  const description = payload.description !== undefined ? payload.description : current.description;
+  const isActive = payload.isActive !== undefined ? Boolean(payload.isActive) : current.is_active;
+
   const res = await pool.query(
-    `INSERT INTO inventory_categories (company_id, name, code, description)
-     VALUES ($1, $2, $3, $4)
-     RETURNING id, name, code, description, is_active, created_at`,
-    [companyId, name.trim(), code.trim().toUpperCase(), description || null]
+    `UPDATE inventory_categories
+     SET name = $1, description = $2, is_active = $3, updated_at = clock_timestamp()
+     WHERE id = $4 AND company_id = $5
+     RETURNING id, name, code, description, is_active, created_at, updated_at`,
+    [name, description, isActive, categoryId, companyId]
   );
   return res.rows[0];
+}
+
+async function seedStarterIngredientCategories(companyId) {
+  const starters = [
+    ['Coffee & Tea', 'COFFEE_TEA', 'Coffee beans, tea leaves, cocoa, and beverage bases'],
+    ['Dairy Products', 'DAIRY', 'Milk, cream, butter, cheese, and yogurt'],
+    ['Fruits', 'FRUITS', 'Fresh and frozen fruits'],
+    ['Vegetables', 'VEGETABLES', 'Fresh vegetables and herbs'],
+    ['Meat & Poultry', 'MEAT_POULTRY', 'Chicken, meat, and cold cuts'],
+    ['Seafood', 'SEAFOOD', 'Fish and seafood items'],
+    ['Grains & Flour', 'GRAINS_FLOUR', 'Flour, rice, oats, and dry grains'],
+    ['Spices & Seasonings', 'SPICES', 'Spices, salt, sugar, and seasonings'],
+    ['Bakery Ingredients', 'BAKERY', 'Baking powder, yeast, chocolate, and bread'],
+    ['Sauces & Syrups', 'SAUCES_SYRUPS', 'Flavored syrups, sauces, and condiments'],
+    ['Oils & Fats', 'OILS_FATS', 'Cooking oils and ghee'],
+    ['Packaging Materials', 'PACKAGING', 'Takeaway cups, lids, boxes, napkins, and bags'],
+    ['Other Ingredients', 'OTHER', 'Miscellaneous kitchen and bar ingredients']
+  ];
+  for (const [name, code, description] of starters) {
+    await pool.query(
+      `INSERT INTO inventory_categories (company_id, name, code, description, is_active)
+       VALUES ($1, $2, $3, $4, TRUE)
+       ON CONFLICT (company_id, code) DO NOTHING`,
+      [companyId, name, code, description]
+    );
+  }
+  return await listInventoryCategories(companyId);
 }
 
 // ============================================================================
@@ -220,17 +455,24 @@ async function listInventoryItems(companyId, filters = {}) {
   const total = countRes.rows[0].total;
 
   const dataQuery = `
-    SELECT i.id, i.company_id, i.sku, i.name, i.description, i.item_type,
-           i.current_cost, i.reorder_level, i.minimum_stock, i.allow_negative_stock,
-           i.is_active, i.created_at, i.updated_at,
+    SELECT i.id, i.company_id, i.category_id, i.uom_id, i.purchase_uom_id, i.recipe_uom_id,
+           i.brand_id, i.default_location_id, i.sku, i.name, i.description, i.item_type,
+           i.current_cost, i.reorder_level, i.reorder_quantity, i.minimum_stock,
+           i.allow_negative_stock, i.track_expiry, i.is_active, i.created_at, i.updated_at,
            c.name AS category_name, c.code AS category_code,
-           u.name AS uom_name, u.code AS uom_code,
+           u.name AS uom_name, u.code AS uom_code, u.dimension AS uom_dimension,
+           pu.name AS purchase_uom_name, pu.code AS purchase_uom_code,
+           ru.name AS recipe_uom_name, ru.code AS recipe_uom_code,
            b.name AS brand_name, b.code AS brand_code,
            COALESCE(SUM(sb.quantity_on_hand), 0.0000) AS total_on_hand,
-           COALESCE(sb_avg.weighted_avg_cost, i.current_cost) AS valuation_cost
+           COALESCE(SUM(sb.reserved_quantity), 0.0000) AS total_reserved,
+           COALESCE(sb_avg.weighted_avg_cost, i.current_cost) AS valuation_cost,
+           COALESCE(conv_cnt.cnt, 0)::int AS conversions_count
     FROM inventory_items i
     LEFT JOIN inventory_categories c ON i.category_id = c.id
     JOIN units_of_measurement u ON i.uom_id = u.id
+    LEFT JOIN units_of_measurement pu ON i.purchase_uom_id = pu.id
+    LEFT JOIN units_of_measurement ru ON i.recipe_uom_id = ru.id
     LEFT JOIN brands b ON i.brand_id = b.id
     LEFT JOIN stock_balances sb ON sb.inventory_item_id = i.id
     LEFT JOIN (
@@ -242,8 +484,16 @@ async function listInventoryItems(companyId, filters = {}) {
       FROM stock_balances
       GROUP BY inventory_item_id
     ) sb_avg ON sb_avg.inventory_item_id = i.id
+    LEFT JOIN (
+      SELECT inventory_item_id, COUNT(*)::int AS cnt
+      FROM ingredient_unit_conversions
+      WHERE is_active = TRUE
+      GROUP BY inventory_item_id
+    ) conv_cnt ON conv_cnt.inventory_item_id = i.id
     WHERE ${conditions.join(' AND ')}
-    GROUP BY i.id, c.name, c.code, u.name, u.code, b.name, b.code, sb_avg.weighted_avg_cost
+    GROUP BY i.id, c.name, c.code, u.name, u.code, u.dimension,
+             pu.name, pu.code, ru.name, ru.code, b.name, b.code,
+             sb_avg.weighted_avg_cost, conv_cnt.cnt
     ORDER BY i.name ASC
     LIMIT $${paramIdx++} OFFSET $${paramIdx++}
   `;
@@ -297,9 +547,9 @@ async function getInventoryItemById(companyId, itemId) {
 
 async function createInventoryItem(companyId, userId, payload) {
   const {
-    categoryId, uomId, brandId, sku, name, description,
-    itemType, currentCost, reorderLevel, minimumStock,
-    allowNegativeStock, initialStock, locationId
+    categoryId, uomId, purchaseUomId, recipeUomId, brandId, defaultLocationId,
+    sku, name, description, itemType, currentCost, reorderLevel, reorderQuantity,
+    minimumStock, allowNegativeStock, trackExpiry, initialStock, locationId
   } = payload;
 
   if (!sku || !name || !uomId || !itemType) {
@@ -310,13 +560,15 @@ async function createInventoryItem(companyId, userId, payload) {
   try {
     await client.query('BEGIN');
 
-    // Verify UOM belongs to company
-    const uomRes = await client.query(
-      'SELECT id FROM units_of_measurement WHERE id = $1 AND company_id = $2',
-      [uomId, companyId]
-    );
-    if (uomRes.rows.length === 0) {
-      throw new InventoryError('Specified UOM not found under company.', 'INVALID_UOM', 404);
+    // Verify UOM(s) belong to company
+    for (const checkUomId of [uomId, purchaseUomId, recipeUomId].filter(Boolean)) {
+      const uomRes = await client.query(
+        'SELECT id FROM units_of_measurement WHERE id = $1 AND company_id = $2',
+        [checkUomId, companyId]
+      );
+      if (uomRes.rows.length === 0) {
+        throw new InventoryError('Specified UOM not found under company.', 'INVALID_UOM', 404);
+      }
     }
 
     // Verify Category if specified
@@ -343,18 +595,22 @@ async function createInventoryItem(companyId, userId, payload) {
 
     const insRes = await client.query(
       `INSERT INTO inventory_items (
-         company_id, category_id, uom_id, brand_id, sku, name,
-         description, item_type, current_cost, reorder_level,
-         minimum_stock, allow_negative_stock
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         company_id, category_id, uom_id, purchase_uom_id, recipe_uom_id,
+         brand_id, default_location_id, sku, name, description, item_type,
+         current_cost, reorder_level, reorder_quantity, minimum_stock,
+         allow_negative_stock, track_expiry
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
        RETURNING *`,
       [
-        companyId, categoryId || null, uomId, brandId || null,
+        companyId, categoryId || null, uomId, purchaseUomId || uomId, recipeUomId || uomId,
+        brandId || null, defaultLocationId || null,
         sku.trim().toUpperCase(), name.trim(), description || null,
         itemType, toDecimalString(currentCost || 0, 4),
         toDecimalString(reorderLevel || 0, 4),
+        toDecimalString(reorderQuantity || 0, 4),
         toDecimalString(minimumStock || 0, 4),
-        Boolean(allowNegativeStock)
+        Boolean(allowNegativeStock),
+        Boolean(trackExpiry)
       ]
     );
 
@@ -419,24 +675,31 @@ async function updateInventoryItem(companyId, userId, itemId, payload) {
 
     const name = payload.name !== undefined ? payload.name.trim() : current.name;
     const categoryId = payload.categoryId !== undefined ? payload.categoryId : current.category_id;
+    const purchaseUomId = payload.purchaseUomId !== undefined ? (payload.purchaseUomId || current.uom_id) : current.purchase_uom_id;
+    const recipeUomId = payload.recipeUomId !== undefined ? (payload.recipeUomId || current.uom_id) : current.recipe_uom_id;
     const brandId = payload.brandId !== undefined ? payload.brandId : current.brand_id;
+    const defaultLocationId = payload.defaultLocationId !== undefined ? (payload.defaultLocationId || null) : current.default_location_id;
     const description = payload.description !== undefined ? payload.description : current.description;
     const currentCost = payload.currentCost !== undefined ? toDecimalString(payload.currentCost, 4) : current.current_cost;
     const reorderLevel = payload.reorderLevel !== undefined ? toDecimalString(payload.reorderLevel, 4) : current.reorder_level;
+    const reorderQuantity = payload.reorderQuantity !== undefined ? toDecimalString(payload.reorderQuantity, 4) : (current.reorder_quantity || '0.0000');
     const minimumStock = payload.minimumStock !== undefined ? toDecimalString(payload.minimumStock, 4) : current.minimum_stock;
     const allowNegativeStock = payload.allowNegativeStock !== undefined ? Boolean(payload.allowNegativeStock) : current.allow_negative_stock;
+    const trackExpiry = payload.trackExpiry !== undefined ? Boolean(payload.trackExpiry) : Boolean(current.track_expiry);
 
     const upRes = await client.query(
       `UPDATE inventory_items
-       SET name = $1, category_id = $2, brand_id = $3, description = $4,
-           current_cost = $5, reorder_level = $6, minimum_stock = $7,
-           allow_negative_stock = $8, updated_at = clock_timestamp()
-       WHERE id = $9 AND company_id = $10
+       SET name = $1, category_id = $2, purchase_uom_id = $3, recipe_uom_id = $4,
+           brand_id = $5, default_location_id = $6, description = $7,
+           current_cost = $8, reorder_level = $9, reorder_quantity = $10, minimum_stock = $11,
+           allow_negative_stock = $12, track_expiry = $13, updated_at = clock_timestamp()
+       WHERE id = $14 AND company_id = $15
        RETURNING *`,
       [
-        name, categoryId, brandId, description,
-        currentCost, reorderLevel, minimumStock,
-        allowNegativeStock, itemId, companyId
+        name, categoryId, purchaseUomId, recipeUomId,
+        brandId, defaultLocationId, description,
+        currentCost, reorderLevel, reorderQuantity, minimumStock,
+        allowNegativeStock, trackExpiry, itemId, companyId
       ]
     );
 
@@ -760,7 +1023,15 @@ async function recordStockMovementTx(client, {
   recipeVersion = null,
   userId = null,
   reason = null,
-  notes = null
+  notes = null,
+  inputQuantity = null,
+  inputUomId = null,
+  conversionFactorSnapshot = null,
+  conversionLabelSnapshot = null,
+  effectiveDate = null,
+  expiryDate = null,
+  batchNumber = null,
+  costMissing = false
 }) {
   const qtyNum = Number(quantity);
   const costNum = Number(unitCost);
@@ -830,12 +1101,16 @@ async function recordStockMovementTx(client, {
        company_id, inventory_item_id, location_id, movement_type,
        quantity, balance_after, unit_cost, total_cost,
        source_type, source_id, source_reference,
-       recipe_id, recipe_version, created_by, reason, notes
+       recipe_id, recipe_version, created_by, reason, notes,
+       input_quantity, input_uom_id, conversion_factor_snapshot, conversion_label_snapshot,
+       effective_date, expiry_date, batch_number, cost_missing
      ) VALUES (
        $1, $2, $3, $4,
        $5, $6, $7, $8,
        $9, $10, $11,
-       $12, $13, $14, $15, $16
+       $12, $13, $14, $15, $16,
+       $17, $18, $19, $20,
+       COALESCE($21::date, CURRENT_DATE), $22::date, $23, $24
      ) RETURNING *`,
     [
       companyId, inventoryItemId, locationId, movementType,
@@ -844,7 +1119,15 @@ async function recordStockMovementTx(client, {
       toDecimalString(costNum > 0 ? costNum : currentAvgCost, 4),
       toDecimalString(totalCost, 4),
       sourceType, sourceId, sourceReference,
-      recipeId, recipeVersion, userId, reason, notes
+      recipeId, recipeVersion, userId, reason, notes,
+      inputQuantity !== null ? toDecimalString(inputQuantity, 4) : null,
+      inputUomId || null,
+      conversionFactorSnapshot !== null ? toDecimalString(conversionFactorSnapshot, 6) : null,
+      conversionLabelSnapshot || null,
+      effectiveDate || null,
+      expiryDate || null,
+      batchNumber || null,
+      Boolean(costMissing)
     ]
   );
 
@@ -1306,151 +1589,9 @@ async function createStockTransfer(companyId, userId, payload) {
  *   2. Prepared products (product_recipes & recipe_components)
  * Strict stock checking: rolls back transaction if any ingredient/item has insufficient stock.
  */
-async function consumeStockForInvoiceTx(client, { companyId, invoiceId, userId }) {
-  // Idempotency: verify if stock was already consumed for this invoice
-  const existingMov = await client.query(
-    `SELECT id FROM stock_movement_ledger
-     WHERE company_id = $1 AND source_type = 'INVOICE' AND source_id = $2
-     LIMIT 1`,
-    [companyId, invoiceId]
-  );
-  if (existingMov.rows.length > 0) {
-    // Already consumed (idempotent replay)
-    return { consumed: false, reason: 'ALREADY_CONSUMED' };
-  }
-
-  // Fetch invoice details and items
-  const invRes = await client.query(
-    'SELECT invoice_number FROM invoices WHERE id = $1 AND company_id = $2',
-    [invoiceId, companyId]
-  );
-  if (invRes.rows.length === 0) {
-    throw new InventoryError('Invoice not found.', 'NOT_FOUND', 404);
-  }
-  const invoiceNumber = invRes.rows[0].invoice_number;
-
-  const itemsRes = await client.query(
-    `SELECT id, product_id, quantity, item_name_snapshot, brand_name_snapshot
-     FROM invoice_items
-     WHERE invoice_id = $1 AND company_id = $2`,
-    [invoiceId, companyId]
-  );
-
-  const defaultLoc = await getDefaultStockLocation(client, companyId);
-
-  // Collect all stock requirements before deducting
-  // Key: inventoryItemId, Value: { item, requiredQty }
-  const deductions = [];
-
-  for (const item of itemsRes.rows) {
-    const soldQty = Number(item.quantity);
-
-    // 1. Check direct product inventory mapping (packaged good)
-    const mapRes = await client.query(
-      `SELECT m.inventory_item_id, m.quantity_multiplier, i.sku, i.name, i.allow_negative_stock
-       FROM product_inventory_mappings m
-       JOIN inventory_items i ON m.inventory_item_id = i.id
-       WHERE m.product_id = $1 AND m.company_id = $2 AND m.is_active = TRUE`,
-      [item.product_id, companyId]
-    );
-
-    if (mapRes.rows.length > 0) {
-      const map = mapRes.rows[0];
-      const requiredQty = soldQty * Number(map.quantity_multiplier);
-      deductions.push({
-        inventoryItemId: map.inventory_item_id,
-        sku: map.sku,
-        name: map.name,
-        allowNegative: map.allow_negative_stock,
-        quantity: requiredQty,
-        sourceType: 'INVOICE',
-        sourceId: invoiceId,
-        sourceReference: invoiceNumber,
-        recipeId: null,
-        recipeVersion: null,
-        reason: `Sale of ${item.item_name_snapshot} (Qty: ${soldQty})`
-      });
-      continue;
-    }
-
-    // 2. Check recipe (prepared goods)
-    const recRes = await client.query(
-      `SELECT r.id AS recipe_id, r.version, r.yield_quantity,
-              rc.inventory_item_id, rc.quantity AS component_quantity,
-              i.sku, i.name, i.allow_negative_stock
-       FROM product_recipes r
-       JOIN recipe_components rc ON rc.recipe_id = r.id
-       JOIN inventory_items i ON rc.inventory_item_id = i.id
-       WHERE r.product_id = $1 AND r.company_id = $2 AND r.is_active = TRUE`,
-      [item.product_id, companyId]
-    );
-
-    if (recRes.rows.length > 0) {
-      for (const row of recRes.rows) {
-        const yieldQty = Number(row.yield_quantity || 1);
-        const compQty = Number(row.component_quantity);
-        const requiredQty = (soldQty * compQty) / yieldQty;
-
-        deductions.push({
-          inventoryItemId: row.inventory_item_id,
-          sku: row.sku,
-          name: row.name,
-          allowNegative: row.allow_negative_stock,
-          quantity: requiredQty,
-          sourceType: 'INVOICE',
-          sourceId: invoiceId,
-          sourceReference: invoiceNumber,
-          recipeId: row.recipe_id,
-          recipeVersion: row.version,
-          reason: `Recipe consumption for ${item.item_name_snapshot} (Qty: ${soldQty})`
-        });
-      }
-    }
-  }
-
-  // Preflight check: verify all deductions have sufficient stock
-  for (const d of deductions) {
-    if (!d.allowNegative) {
-      const balRes = await client.query(
-        `SELECT COALESCE(quantity_on_hand, 0) AS on_hand
-         FROM stock_balances
-         WHERE company_id = $1 AND inventory_item_id = $2 AND location_id = $3
-         FOR UPDATE`,
-        [companyId, d.inventoryItemId, defaultLoc.id]
-      );
-
-      const onHand = balRes.rows.length > 0 ? Number(balRes.rows[0].on_hand) : 0;
-      if (onHand < d.quantity) {
-        throw new InventoryError(
-          `INSUFFICIENT_STOCK: Item "${d.name}" (SKU: ${d.sku}) has insufficient stock. Available: ${onHand.toFixed(2)}, Required: ${d.quantity.toFixed(2)}.`,
-          'INSUFFICIENT_STOCK',
-          400
-        );
-      }
-    }
-  }
-
-  // Execute all stock movements
-  const postedMovements = [];
-  for (const d of deductions) {
-    const mov = await recordStockMovementTx(client, {
-      companyId,
-      inventoryItemId: d.inventoryItemId,
-      locationId: defaultLoc.id,
-      movementType: 'SALE',
-      quantity: toDecimalString(-Math.abs(d.quantity), 4),
-      sourceType: d.sourceType,
-      sourceId: d.sourceId,
-      sourceReference: d.sourceReference,
-      recipeId: d.recipeId,
-      recipeVersion: d.recipeVersion,
-      userId,
-      reason: d.reason
-    });
-    postedMovements.push(mov);
-  }
-
-  return { consumed: true, count: postedMovements.length, movements: postedMovements };
+async function consumeStockForInvoiceTx(client, { companyId, invoiceId, userId, tableSessionId = null }) {
+  const { consumeOrderForInvoiceTx } = require('./stock-lifecycle.service');
+  return await consumeOrderForInvoiceTx(client, { companyId, invoiceId, userId, tableSessionId });
 }
 
 // ============================================================================
@@ -1725,12 +1866,540 @@ async function getConsolidatedCompanyReport(companyId) {
   };
 }
 
+// ============================================================================
+// 9. INGREDIENT-SPECIFIC PACKAGING & KITCHEN CONVERSIONS
+// ============================================================================
+
+async function resolveUomFactorToTarget(client, companyId, fromUomId, targetUomId, itemDimensionCache = null) {
+  if (fromUomId === targetUomId) return 1;
+
+  const uomRes = await client.query(
+    `SELECT id, code, dimension, base_unit_id, conversion_factor
+     FROM units_of_measurement
+     WHERE company_id = $1`,
+    [companyId]
+  );
+  const uomMap = new Map(uomRes.rows.map((u) => [u.id, u]));
+
+  const computeToRoot = (uomId) => {
+    let curId = uomId;
+    let factor = 1;
+    const seen = new Set();
+    while (curId) {
+      if (seen.has(curId)) {
+        throw new InventoryError('Circular unit conversion chain detected.', 'CIRCULAR_CONVERSION', 400);
+      }
+      seen.add(curId);
+      const u = uomMap.get(curId);
+      if (!u) break;
+      if (!u.base_unit_id) {
+        return { rootId: u.id, dimension: u.dimension, factorToRoot: factor };
+      }
+      factor *= Number(u.conversion_factor || 1);
+      curId = u.base_unit_id;
+    }
+    return { rootId: curId, dimension: uomMap.get(curId)?.dimension || 'CUSTOM', factorToRoot: factor };
+  };
+
+  const fromRoot = computeToRoot(fromUomId);
+  const targetRoot = computeToRoot(targetUomId);
+
+  if (fromRoot.rootId === targetRoot.rootId) {
+    return fromRoot.factorToRoot / targetRoot.factorToRoot;
+  }
+
+  return null;
+}
+
+async function resolveConversionToBaseFactor(client, companyId, inventoryItemId, fromUomId, conversionId = null) {
+  const itemRes = await client.query(
+    `SELECT i.id, i.uom_id, u.code AS base_uom_code, u.dimension AS base_dimension
+     FROM inventory_items i
+     JOIN units_of_measurement u ON i.uom_id = u.id
+     WHERE i.id = $1 AND i.company_id = $2`,
+    [inventoryItemId, companyId]
+  );
+  if (itemRes.rows.length === 0) {
+    throw new InventoryError('Inventory item not found.', 'NOT_FOUND', 404);
+  }
+  const item = itemRes.rows[0];
+
+  if (!conversionId && (!fromUomId || fromUomId === item.uom_id)) {
+    return { factor: 1, label: null, conversionId: null, baseUomId: item.uom_id, baseUomCode: item.base_uom_code };
+  }
+
+  // Load ingredient-specific conversions
+  const convRes = await client.query(
+    `SELECT id, from_uom_id, to_uom_id, to_conversion_id, conversion_factor, label, is_active
+     FROM ingredient_unit_conversions
+     WHERE company_id = $1 AND inventory_item_id = $2 AND is_active = TRUE`,
+    [companyId, inventoryItemId]
+  );
+  const convList = convRes.rows;
+  const convById = new Map(convList.map((c) => [c.id, c]));
+
+  const resolveConvChain = async (conv) => {
+    let cur = conv;
+    let totalFactor = 1;
+    const seen = new Set();
+    while (cur) {
+      if (seen.has(cur.id)) {
+        throw new InventoryError('Circular ingredient conversion detected.', 'CIRCULAR_CONVERSION', 400);
+      }
+      seen.add(cur.id);
+      totalFactor *= Number(cur.conversion_factor);
+      if (cur.to_conversion_id) {
+        cur = convById.get(cur.to_conversion_id);
+        if (!cur) {
+          throw new InventoryError('Referenced parent conversion is inactive or missing.', 'INVALID_CONVERSION', 400);
+        }
+      } else {
+        // Reached terminal UOM of the conversion; convert to item's base UOM if compatible
+        const tailFactor = await resolveUomFactorToTarget(client, companyId, cur.to_uom_id, item.uom_id);
+        if (tailFactor === null) {
+          throw new InventoryError(
+            'Ingredient conversion target unit is incompatible with the ingredient base unit.',
+            'INCOMPATIBLE_CONVERSION',
+            400
+          );
+        }
+        return totalFactor * tailFactor;
+      }
+    }
+    return totalFactor;
+  };
+
+  if (conversionId) {
+    const conv = convById.get(conversionId);
+    if (!conv) {
+      throw new InventoryError('Ingredient conversion not found.', 'INVALID_CONVERSION', 404);
+    }
+    const factor = await resolveConvChain(conv);
+    return {
+      factor,
+      label: conv.label || null,
+      conversionId: conv.id,
+      baseUomId: item.uom_id,
+      baseUomCode: item.base_uom_code
+    };
+  }
+
+  // Try matching an ingredient-specific conversion by fromUomId (prefer single match)
+  const matching = convList.filter((c) => c.from_uom_id === fromUomId);
+  if (matching.length > 0) {
+    const factor = await resolveConvChain(matching[0]);
+    return {
+      factor,
+      label: matching[0].label || null,
+      conversionId: matching[0].id,
+      baseUomId: item.uom_id,
+      baseUomCode: item.base_uom_code
+    };
+  }
+
+  // Fallback to compatible standard UOM conversion (e.g., kg -> g, L -> ml, dozen -> pcs)
+  const stdFactor = await resolveUomFactorToTarget(client, companyId, fromUomId, item.uom_id);
+  if (stdFactor !== null) {
+    return {
+      factor: stdFactor,
+      label: null,
+      conversionId: null,
+      baseUomId: item.uom_id,
+      baseUomCode: item.base_uom_code
+    };
+  }
+
+  throw new InventoryError(
+    'No valid conversion found between the selected unit and this ingredient\'s base unit. Configure an ingredient-specific conversion first.',
+    'INCOMPATIBLE_CONVERSION',
+    400
+  );
+}
+
+async function listIngredientConversions(companyId, inventoryItemId) {
+  const client = await pool.connect();
+  try {
+    const itemRes = await client.query(
+      `SELECT i.id, i.uom_id, u.code AS base_uom_code, u.name AS base_uom_name
+       FROM inventory_items i
+       JOIN units_of_measurement u ON i.uom_id = u.id
+       WHERE i.id = $1 AND i.company_id = $2`,
+      [inventoryItemId, companyId]
+    );
+    if (itemRes.rows.length === 0) {
+      throw new InventoryError('Inventory item not found.', 'NOT_FOUND', 404);
+    }
+
+    const res = await client.query(
+      `SELECT c.id, c.inventory_item_id, c.from_uom_id, fu.name AS from_uom_name, fu.code AS from_uom_code,
+              c.to_uom_id, tu.name AS to_uom_name, tu.code AS to_uom_code,
+              c.to_conversion_id, pc.label AS to_conversion_label,
+              c.conversion_factor, c.label, c.is_purchase_default, c.is_recipe_default,
+              c.is_active, c.created_at, c.updated_at
+       FROM ingredient_unit_conversions c
+       JOIN units_of_measurement fu ON c.from_uom_id = fu.id
+       JOIN units_of_measurement tu ON c.to_uom_id = tu.id
+       LEFT JOIN ingredient_unit_conversions pc ON c.to_conversion_id = pc.id
+       WHERE c.company_id = $1 AND c.inventory_item_id = $2
+       ORDER BY c.is_active DESC, c.created_at ASC`,
+      [companyId, inventoryItemId]
+    );
+
+    const enriched = [];
+    for (const row of res.rows) {
+      let resolvedBaseFactor = null;
+      if (row.is_active) {
+        try {
+          const resolved = await resolveConversionToBaseFactor(client, companyId, inventoryItemId, row.from_uom_id, row.id);
+          resolvedBaseFactor = toDecimalString(resolved.factor, 6);
+        } catch (_e) {
+          resolvedBaseFactor = null;
+        }
+      }
+      enriched.push({
+        ...row,
+        base_uom_id: itemRes.rows[0].uom_id,
+        base_uom_code: itemRes.rows[0].base_uom_code,
+        base_uom_name: itemRes.rows[0].base_uom_name,
+        resolved_base_factor: resolvedBaseFactor
+      });
+    }
+    return enriched;
+  } finally {
+    client.release();
+  }
+}
+
+async function createIngredientConversion(companyId, userId, inventoryItemId, payload) {
+  const { fromUomId, toUomId, toConversionId, conversionFactor, label, isPurchaseDefault, isRecipeDefault } = payload;
+
+  if (!fromUomId || (!toUomId && !toConversionId) || !conversionFactor) {
+    throw new InventoryError('fromUomId, target unit/conversion, and conversionFactor are required.', 'VALIDATION_ERROR', 400);
+  }
+  if (Number(conversionFactor) <= 0) {
+    throw new InventoryError('Conversion factor must be greater than zero.', 'INVALID_CONVERSION_FACTOR', 400);
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const itemRes = await client.query(
+      'SELECT id, uom_id FROM inventory_items WHERE id = $1 AND company_id = $2',
+      [inventoryItemId, companyId]
+    );
+    if (itemRes.rows.length === 0) {
+      throw new InventoryError('Inventory item not found.', 'NOT_FOUND', 404);
+    }
+
+    const fromRes = await client.query(
+      'SELECT id, dimension FROM units_of_measurement WHERE id = $1 AND company_id = $2',
+      [fromUomId, companyId]
+    );
+    if (fromRes.rows.length === 0) {
+      throw new InventoryError('Source unit of measurement not found.', 'INVALID_UOM', 404);
+    }
+
+    let resolvedToUomId = toUomId || null;
+    if (toConversionId) {
+      const parentRes = await client.query(
+        'SELECT id, from_uom_id, to_uom_id, inventory_item_id FROM ingredient_unit_conversions WHERE id = $1 AND company_id = $2',
+        [toConversionId, companyId]
+      );
+      if (parentRes.rows.length === 0 || parentRes.rows[0].inventory_item_id !== inventoryItemId) {
+        throw new InventoryError('Target parent conversion not found for this ingredient.', 'INVALID_CONVERSION', 404);
+      }
+      resolvedToUomId = parentRes.rows[0].from_uom_id;
+    } else {
+      const toRes = await client.query(
+        'SELECT id, dimension FROM units_of_measurement WHERE id = $1 AND company_id = $2',
+        [resolvedToUomId, companyId]
+      );
+      if (toRes.rows.length === 0) {
+        throw new InventoryError('Target unit of measurement not found.', 'INVALID_UOM', 404);
+      }
+      if (fromUomId === resolvedToUomId) {
+        throw new InventoryError('Source and target units cannot be identical.', 'CIRCULAR_CONVERSION', 400);
+      }
+    }
+
+    if (isPurchaseDefault) {
+      await client.query(
+        'UPDATE ingredient_unit_conversions SET is_purchase_default = FALSE WHERE company_id = $1 AND inventory_item_id = $2',
+        [companyId, inventoryItemId]
+      );
+    }
+    if (isRecipeDefault) {
+      await client.query(
+        'UPDATE ingredient_unit_conversions SET is_recipe_default = FALSE WHERE company_id = $1 AND inventory_item_id = $2',
+        [companyId, inventoryItemId]
+      );
+    }
+
+    const insRes = await client.query(
+      `INSERT INTO ingredient_unit_conversions (
+         company_id, inventory_item_id, from_uom_id, to_uom_id, to_conversion_id,
+         conversion_factor, label, is_purchase_default, is_recipe_default, created_by
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       RETURNING *`,
+      [
+        companyId, inventoryItemId, fromUomId, resolvedToUomId, toConversionId || null,
+        toDecimalString(conversionFactor, 6), label ? String(label).trim() : null,
+        Boolean(isPurchaseDefault), Boolean(isRecipeDefault), userId
+      ]
+    );
+
+    const created = insRes.rows[0];
+    // Validate full chain resolves to item base UOM without cycle or incompatibility
+    const resolved = await resolveConversionToBaseFactor(client, companyId, inventoryItemId, created.from_uom_id, created.id);
+
+    await recordAuditEventTx(client, {
+      companyId,
+      userId,
+      action: 'INGREDIENT_CONVERSION_CREATED',
+      entityType: 'INGREDIENT_CONVERSION',
+      entityId: created.id,
+      newValues: { inventoryItemId, label: created.label, conversionFactor: created.conversion_factor, resolvedBaseFactor: resolved.factor }
+    });
+
+    await client.query('COMMIT');
+    return { ...created, resolved_base_factor: toDecimalString(resolved.factor, 6) };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (err.code === '23505') {
+      throw new InventoryError('A conversion with this unit and package label already exists for this ingredient.', 'DUPLICATE_CONVERSION', 409);
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function updateIngredientConversion(companyId, userId, conversionId, payload) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const curRes = await client.query(
+      'SELECT * FROM ingredient_unit_conversions WHERE id = $1 AND company_id = $2 FOR UPDATE',
+      [conversionId, companyId]
+    );
+    if (curRes.rows.length === 0) {
+      throw new InventoryError('Ingredient conversion not found.', 'NOT_FOUND', 404);
+    }
+    const current = curRes.rows[0];
+
+    const conversionFactor = payload.conversionFactor !== undefined
+      ? toDecimalString(payload.conversionFactor, 6)
+      : current.conversion_factor;
+    if (Number(conversionFactor) <= 0) {
+      throw new InventoryError('Conversion factor must be greater than zero.', 'INVALID_CONVERSION_FACTOR', 400);
+    }
+    const label = payload.label !== undefined ? (payload.label ? String(payload.label).trim() : null) : current.label;
+    const isActive = payload.isActive !== undefined ? Boolean(payload.isActive) : current.is_active;
+    const isPurchaseDefault = payload.isPurchaseDefault !== undefined ? Boolean(payload.isPurchaseDefault) : current.is_purchase_default;
+    const isRecipeDefault = payload.isRecipeDefault !== undefined ? Boolean(payload.isRecipeDefault) : current.is_recipe_default;
+
+    if (isPurchaseDefault) {
+      await client.query(
+        'UPDATE ingredient_unit_conversions SET is_purchase_default = FALSE WHERE company_id = $1 AND inventory_item_id = $2 AND id <> $3',
+        [companyId, current.inventory_item_id, conversionId]
+      );
+    }
+    if (isRecipeDefault) {
+      await client.query(
+        'UPDATE ingredient_unit_conversions SET is_recipe_default = FALSE WHERE company_id = $1 AND inventory_item_id = $2 AND id <> $3',
+        [companyId, current.inventory_item_id, conversionId]
+      );
+    }
+
+    const upRes = await client.query(
+      `UPDATE ingredient_unit_conversions
+       SET conversion_factor = $1, label = $2, is_active = $3,
+           is_purchase_default = $4, is_recipe_default = $5, updated_at = clock_timestamp()
+       WHERE id = $6 AND company_id = $7
+       RETURNING *`,
+      [conversionFactor, label, isActive, isPurchaseDefault, isRecipeDefault, conversionId, companyId]
+    );
+
+    await client.query('COMMIT');
+    return upRes.rows[0];
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function deleteIngredientConversion(companyId, userId, conversionId) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const childRes = await client.query(
+      'SELECT id FROM ingredient_unit_conversions WHERE company_id = $1 AND to_conversion_id = $2 AND is_active = TRUE',
+      [companyId, conversionId]
+    );
+    if (childRes.rows.length > 0) {
+      throw new InventoryError('Cannot remove conversion while nested package conversions reference it.', 'CONVERSION_IN_USE', 409);
+    }
+
+    const res = await client.query(
+      'DELETE FROM ingredient_unit_conversions WHERE id = $1 AND company_id = $2 RETURNING id',
+      [conversionId, companyId]
+    );
+    if (res.rows.length === 0) {
+      throw new InventoryError('Ingredient conversion not found.', 'NOT_FOUND', 404);
+    }
+    await client.query('COMMIT');
+    return { deleted: true, id: conversionId };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function previewIngredientConversion(companyId, inventoryItemId, payload) {
+  const { quantity = 1, fromUomId, conversionId } = payload || {};
+  if (Number(quantity) <= 0) {
+    throw new InventoryError('Preview quantity must be greater than zero.', 'VALIDATION_ERROR', 400);
+  }
+  const client = await pool.connect();
+  try {
+    const resolved = await resolveConversionToBaseFactor(client, companyId, inventoryItemId, fromUomId, conversionId || null);
+    const baseQty = Number(quantity) * resolved.factor;
+    return {
+      inputQuantity: toDecimalString(quantity, 4),
+      conversionFactor: toDecimalString(resolved.factor, 6),
+      baseQuantity: toDecimalString(baseQty, 4),
+      baseUomId: resolved.baseUomId,
+      baseUomCode: resolved.baseUomCode,
+      label: resolved.label
+    };
+  } finally {
+    client.release();
+  }
+}
+
+// ============================================================================
+// 10. INITIAL INVENTORY SETUP WIZARD
+// ============================================================================
+
+async function getInventorySetupStatus(companyId) {
+  const [
+    compRes,
+    uomRes,
+    catRes,
+    itemRes,
+    convRes,
+    openingRes,
+    recipeRes,
+    lowStockRes,
+    expCatCheck
+  ] = await Promise.all([
+    pool.query('SELECT inventory_tracking_enabled, inventory_activated_at FROM companies WHERE id = $1', [companyId]),
+    pool.query('SELECT COUNT(*)::int AS cnt FROM units_of_measurement WHERE company_id = $1 AND is_active = TRUE', [companyId]),
+    pool.query('SELECT COUNT(*)::int AS cnt FROM inventory_categories WHERE company_id = $1 AND is_active = TRUE', [companyId]),
+    pool.query('SELECT COUNT(*)::int AS cnt FROM inventory_items WHERE company_id = $1 AND is_active = TRUE', [companyId]),
+    pool.query('SELECT COUNT(*)::int AS cnt FROM ingredient_unit_conversions WHERE company_id = $1 AND is_active = TRUE', [companyId]),
+    pool.query("SELECT COUNT(*)::int AS cnt FROM stock_movement_ledger WHERE company_id = $1 AND movement_type = 'OPENING_STOCK'", [companyId]),
+    pool.query('SELECT COUNT(*)::int AS cnt FROM product_recipes WHERE company_id = $1 AND is_active = TRUE', [companyId]),
+    pool.query('SELECT COUNT(*)::int AS cnt FROM inventory_items WHERE company_id = $1 AND is_active = TRUE AND (minimum_stock > 0 OR reorder_level > 0)', [companyId]),
+    pool.query(`SELECT to_regclass('public.expense_categories') AS tbl`)
+  ]);
+
+  let expenseCategoriesCount = 0;
+  if (expCatCheck.rows[0]?.tbl) {
+    const eRes = await pool.query('SELECT COUNT(*)::int AS cnt FROM expense_categories WHERE company_id = $1 AND is_active = TRUE', [companyId]);
+    expenseCategoriesCount = eRes.rows[0]?.cnt || 0;
+  }
+
+  const company = compRes.rows[0] || { inventory_tracking_enabled: false, inventory_activated_at: null };
+  const steps = [
+    { key: 'measurement_units', step: 1, title: 'Configure measurement units', completed: uomRes.rows[0].cnt > 0, count: uomRes.rows[0].cnt, requiredForActivation: true },
+    { key: 'ingredient_categories', step: 2, title: 'Create ingredient categories', completed: catRes.rows[0].cnt > 0, count: catRes.rows[0].cnt, requiredForActivation: true },
+    { key: 'ingredients', step: 3, title: 'Create ingredient records', completed: itemRes.rows[0].cnt > 0, count: itemRes.rows[0].cnt, requiredForActivation: true },
+    { key: 'packaging_conversions', step: 4, title: 'Configure purchase & packaging conversions', completed: convRes.rows[0].cnt > 0, count: convRes.rows[0].cnt, requiredForActivation: false },
+    { key: 'opening_stock', step: 5, title: 'Enter opening stock and opening costs', completed: openingRes.rows[0].cnt > 0, count: openingRes.rows[0].cnt, requiredForActivation: false },
+    { key: 'product_recipes', step: 6, title: 'Configure product recipes / SOPs', completed: recipeRes.rows[0].cnt > 0, count: recipeRes.rows[0].cnt, requiredForActivation: false },
+    { key: 'low_stock_levels', step: 7, title: 'Configure low-stock levels', completed: lowStockRes.rows[0].cnt > 0, count: lowStockRes.rows[0].cnt, requiredForActivation: false },
+    { key: 'expense_categories', step: 8, title: 'Configure expense categories', completed: expenseCategoriesCount > 0, count: expenseCategoriesCount, requiredForActivation: false },
+    { key: 'activate_tracking', step: 9, title: 'Activate automatic inventory tracking', completed: Boolean(company.inventory_tracking_enabled), count: company.inventory_tracking_enabled ? 1 : 0, requiredForActivation: false }
+  ];
+
+  const completedCount = steps.filter((s) => s.completed).length;
+  const missingRequirements = steps.filter((s) => !s.completed).map((s) => s.title);
+  const readyToActivate = steps.filter((s) => s.requiredForActivation).every((s) => s.completed);
+
+  return {
+    inventoryTrackingEnabled: Boolean(company.inventory_tracking_enabled),
+    inventoryActivatedAt: company.inventory_activated_at,
+    completedSteps: completedCount,
+    totalSteps: steps.length,
+    progressPercent: Math.round((completedCount / steps.length) * 100),
+    readyToActivate,
+    missingRequirements,
+    steps
+  };
+}
+
+async function activateInventoryTracking(companyId, userId, enabled = true) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    if (enabled) {
+      const status = await getInventorySetupStatus(companyId);
+      if (!status.readyToActivate) {
+        throw new InventoryError(
+          'Cannot activate automatic inventory tracking until measurement units, ingredient categories, and at least one ingredient are configured.',
+          'SETUP_INCOMPLETE',
+          400
+        );
+      }
+    }
+
+    const res = await client.query(
+      `UPDATE companies
+       SET inventory_tracking_enabled = $1,
+           inventory_activated_at = CASE WHEN $1 THEN COALESCE(inventory_activated_at, clock_timestamp()) ELSE NULL END,
+           inventory_activated_by = CASE WHEN $1 THEN $2::uuid ELSE NULL END
+       WHERE id = $3
+       RETURNING id, inventory_tracking_enabled, inventory_activated_at`,
+      [Boolean(enabled), userId, companyId]
+    );
+
+    await recordAuditEventTx(client, {
+      companyId,
+      userId,
+      action: enabled ? 'INVENTORY_TRACKING_ACTIVATED' : 'INVENTORY_TRACKING_DEACTIVATED',
+      entityType: 'COMPANY',
+      entityId: companyId,
+      newValues: { inventory_tracking_enabled: Boolean(enabled) }
+    });
+
+    await client.query('COMMIT');
+    return res.rows[0];
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 module.exports = {
   InventoryError,
+  toDecimalString,
+  recordAuditEventTx,
   listUnitsOfMeasurement,
   createUnitOfMeasurement,
+  updateUnitOfMeasurement,
+  seedStarterUnitsOfMeasurement,
   listInventoryCategories,
   createInventoryCategory,
+  updateInventoryCategory,
+  seedStarterIngredientCategories,
   listStockLocations,
   createStockLocation,
   getDefaultStockLocation,
@@ -1739,6 +2408,14 @@ module.exports = {
   createInventoryItem,
   updateInventoryItem,
   toggleInventoryItemActive,
+  listIngredientConversions,
+  createIngredientConversion,
+  updateIngredientConversion,
+  deleteIngredientConversion,
+  resolveConversionToBaseFactor,
+  previewIngredientConversion,
+  getInventorySetupStatus,
+  activateInventoryTracking,
   mapProductToInventoryItem,
   getProductInventoryMapping,
   createOrUpdateProductRecipe,

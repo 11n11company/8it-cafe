@@ -31,6 +31,9 @@
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
+
+process.env.NODE_ENV = 'test';
+
 const { pool } = require('../src/config/database');
 const { createApp } = require('../src/app');
 const { signAccessToken } = require('../src/utils/jwt');

@@ -11,6 +11,7 @@ const { recordAuditEvent } = require('./audit.service');
 const { dispatchKotToKitchenPrinters, dispatchCancellationKot } = require('./kot.service');
 const { normalizeRole } = require('../middleware/authorize');
 const { publishEventTx } = require('./realtime-events.service');
+const { syncOrderLineReservationTx, releaseOrderLineReservationTx } = require('./stock-lifecycle.service');
 
 class TableError extends Error {
   constructor(message, code = 'TABLE_ERROR', statusCode = 400) {
@@ -845,6 +846,21 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
            WHERE id = $5`,
           [newQuantity, newSentQty, newNotes, newKotStatus, existing.id]
         );
+
+        await syncOrderLineReservationTx(dbClient, {
+          companyId,
+          sourceType: 'TABLE_ORDER_ITEM',
+          sourceId: existing.id,
+          tableSessionId: sessionId,
+          billingGroupId: session.billing_group_id || null,
+          productId: existing.product_id,
+          orderedQuantity: newQuantity,
+          orderType: 'DINE_IN',
+          variantName: existing.variant_name || null,
+          modifierIds: Array.isArray(existing.modifier_ids) ? existing.modifier_ids : [],
+          boundRecipeVersion: existing.recipe_version || null,
+          userId
+        });
       } else {
         if (quantity <= 0) {
           throw new TableError('Quantity must be a positive integer.', 'INVALID_QUANTITY', 400);
@@ -870,12 +886,13 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
         }
 
         // Insert new line item with sent_quantity = 0, kot_status = 'PENDING'
-        await dbClient.query(
+        const insOrderItemRes = await dbClient.query(
           `INSERT INTO table_order_items (
               company_id, session_id, product_id, brand_id,
               product_name_snapshot, brand_name_snapshot, unit_price,
               quantity, sent_quantity, is_kitchen_item, notes, kot_status
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, 'PENDING')`,
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, 'PENDING')
+           RETURNING id`,
           [
             companyId,
             sessionId,
@@ -889,6 +906,18 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
             notes
           ]
         );
+
+        await syncOrderLineReservationTx(dbClient, {
+          companyId,
+          sourceType: 'TABLE_ORDER_ITEM',
+          sourceId: insOrderItemRes.rows[0].id,
+          tableSessionId: sessionId,
+          billingGroupId: session.billing_group_id || null,
+          productId: prod.id,
+          orderedQuantity: quantity,
+          orderType: 'DINE_IN',
+          userId
+        });
       }
     }
 
@@ -1465,6 +1494,7 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
     // Pass counterCode & notes linking Table #
     const invoicePayload = {
       orderType: 'DINE_IN',
+      consumeTableSessionId: sessionId,
       tableNumberSnapshot: session.table_name,
       items: itemsPayload,
       tenders,
@@ -1985,7 +2015,7 @@ async function deleteTable(companyId, userId, tableId, dbPool = pool) {
  * Dispatches a KOT_CANCELLATION print job to active KITCHEN_KOT printers for items already sent to kitchen,
  * and records an append-only audit entry in order_cancellations & audit_logs.
  */
-async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reason, items = null, idempotencyKey = null } = {}, dbPool = pool) {
+async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reason, items = null, idempotencyKey = null, prepared = false, wasted = false } = {}, dbPool = pool) {
   const cleanReason = String(reason || '').trim();
   if (!cleanReason) {
     throw new TableError('Cancellation reason is required.', 'CANCELLATION_REASON_REQUIRED', 400);
@@ -2111,6 +2141,18 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
         brandName: row.brand_name,
         quantity: cancelQty,
         categoryId: row.category_id
+      });
+
+      await releaseOrderLineReservationTx(client, {
+        companyId,
+        sourceType: 'TABLE_ORDER_ITEM',
+        sourceId: row.id,
+        cancelledQty: cancelQty,
+        totalQtyBefore: row.quantity,
+        prepared: Boolean(prepared),
+        wasted: Boolean(wasted),
+        userId,
+        reason: cleanReason
       });
 
       if (sentCancelled > 0 || prevSent > 0) {

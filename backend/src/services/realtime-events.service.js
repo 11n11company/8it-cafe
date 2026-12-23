@@ -23,6 +23,7 @@ const EVENT_CONTRACTS = Object.freeze({
   'invoice.refunded': { version: EVENT_VERSION, aggregateType: 'INVOICE', minRole: 'MANAGER' },
   'payment.updated': { version: EVENT_VERSION, aggregateType: 'PAYMENT', minRole: 'STAFF' },
   'inventory.updated': { version: EVENT_VERSION, aggregateType: 'INVENTORY', minRole: 'MANAGER' },
+  'expense.updated': { version: EVENT_VERSION, aggregateType: 'EXPENSE', minRole: 'STAFF' },
   'reports.invalidate': { version: EVENT_VERSION, aggregateType: 'REPORT', minRole: 'MANAGER' },
   'menu.availability_changed': { version: EVENT_VERSION, aggregateType: 'MENU', minRole: 'CUSTOMER' },
   'loyalty.updated': { version: EVENT_VERSION, aggregateType: 'CUSTOMER', minRole: 'STAFF' },
