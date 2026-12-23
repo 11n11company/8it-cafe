@@ -806,4 +806,55 @@ describe('Phase 3 Real PostgreSQL Integration: Safe Transactional Permanent Invo
       await pool.query(`DELETE FROM companies WHERE id = $1`, [prodLikeCompanyId]).catch(() => {});
     }
   });
+
+  it('preserves issued invoice numbers on deletion, prevents retained-number reuse even without invoice_sequences, and isolates UUID lookups during collision', async () => {
+    const first = await seedInvoice({ paymentStatus: 'PAID' });
+    const second = await seedInvoice({ paymentStatus: 'PAID' });
+
+    // Deleting first as ACCIDENTAL_ENTRY must NOT renumber second (Migration 056)
+    await billingService.deleteInvoice(companyAId, adminUserId, first.invoiceId, {
+      reason: 'Accidental bill',
+      classification: 'ACCIDENTAL_ENTRY',
+      confirmPermanent: true
+    });
+    const secondAfter = (await pool.query(`SELECT invoice_number FROM invoices WHERE id = $1`, [second.invoiceId])).rows[0];
+    assert.strictEqual(secondAfter.invoice_number, second.invoiceNumber);
+
+    // Archive second into retained_financial_records, then clear invoice_sequences for today to prove generateInvoiceNumber checks retained_financial_records too
+    const archiveRes = await billingService.deleteInvoice(companyAId, adminUserId, second.invoiceId, {
+      reason: 'Genuine archive',
+      classification: 'GENUINE_COMPLETED',
+      confirmPermanent: true
+    });
+    assert.ok(archiveRes.retainedRecordId);
+    const yyyymmdd = second.invoiceNumber.split('-')[1];
+    await pool.query(`DELETE FROM invoice_sequences WHERE company_id = $1 AND financial_year = $2`, [companyAId, yyyymmdd]);
+
+    const client = await pool.connect();
+    let generatedNum;
+    try {
+      await client.query('BEGIN');
+      generatedNum = await billingService.generateInvoiceNumber(client, companyAId);
+      await client.query('COMMIT');
+    } finally {
+      client.release();
+    }
+    assert.notStrictEqual(generatedNum, second.invoiceNumber);
+    assert.ok(generatedNum > second.invoiceNumber, `Expected ${generatedNum} > ${second.invoiceNumber}`);
+
+    // UUID-based receipt lookup & reporting remain isolated even if two distinct UUIDs share an invoice_number
+    const activeCollision = await seedInvoice({ paymentStatus: 'PAID' });
+    await pool.query(`UPDATE invoices SET invoice_number = $1 WHERE id = $2`, [second.invoiceNumber, activeCollision.invoiceId]);
+    const fetchedActive = await billingService.getInvoiceById(companyAId, activeCollision.invoiceId);
+    const fetchedRetained = await billingService.getInvoiceById(companyAId, second.invoiceId);
+    assert.strictEqual(fetchedActive.id, activeCollision.invoiceId);
+    assert.strictEqual(fetchedRetained.id, second.invoiceId);
+    assert.notStrictEqual(fetchedActive.id, fetchedRetained.id);
+
+    const vfin = (await pool.query(
+      `SELECT record_source, financial_record_id FROM v_financial_invoices WHERE company_id = $1 AND invoice_number = $2`,
+      [companyAId, second.invoiceNumber]
+    )).rows;
+    assert.strictEqual(vfin.length, 2);
+  });
 });

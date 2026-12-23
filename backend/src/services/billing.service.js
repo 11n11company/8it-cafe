@@ -70,11 +70,17 @@ async function generateInvoiceNumber(client, companyId, date = new Date()) {
 
   const res = await client.query(
     `SELECT invoice_number
-     FROM invoices
-     WHERE company_id = $1 AND invoice_number LIKE $2
+     FROM (
+       SELECT invoice_number
+       FROM invoices
+       WHERE company_id = $1 AND invoice_number LIKE $2
+       UNION ALL
+       SELECT invoice_number
+       FROM retained_financial_records
+       WHERE company_id = $1 AND invoice_number LIKE $2
+     ) combined_nums
      ORDER BY LENGTH(invoice_number) DESC, invoice_number DESC
-     LIMIT 1
-     FOR UPDATE`,
+     LIMIT 1`,
     [companyId, `${periodPrefix}%`]
   );
 
@@ -494,7 +500,7 @@ async function createInvoice(companyId, userId, payload, idempotencyKey = null) 
           });
           await client.query('RELEASE SAVEPOINT sp_parcel_inv_paid');
         } catch (syncErr) {
-          await client.query('ROLLBACK TO SAVEPOINT sp_parcel_inv_paid').catch(() => {});
+          await client.query('ROLLBACK TO SAVEPOINT sp_parcel_inv_paid').catch(() => { });
           if (syncErr.code !== '42P01') throw syncErr;
         }
       }
@@ -552,7 +558,7 @@ async function createInvoice(companyId, userId, payload, idempotencyKey = null) 
         });
         await client.query('RELEASE SAVEPOINT sp_parcel_inv_draft');
       } catch (syncErr) {
-        await client.query('ROLLBACK TO SAVEPOINT sp_parcel_inv_draft').catch(() => {});
+        await client.query('ROLLBACK TO SAVEPOINT sp_parcel_inv_draft').catch(() => { });
         if (syncErr.code !== '42P01') throw syncErr;
       }
     }
@@ -564,7 +570,7 @@ async function createInvoice(companyId, userId, payload, idempotencyKey = null) 
     };
   } catch (err) {
     if (!clientReleased) {
-      await client.query('ROLLBACK').catch(() => {});
+      await client.query('ROLLBACK').catch(() => { });
     }
     throw err;
   } finally {
@@ -906,7 +912,7 @@ async function checkoutInvoiceTx(client, { companyId, userId, invoiceId, idempot
       });
       await client.query('RELEASE SAVEPOINT sp_parcel_inv_checkout');
     } catch (syncErr) {
-      await client.query('ROLLBACK TO SAVEPOINT sp_parcel_inv_checkout').catch(() => {});
+      await client.query('ROLLBACK TO SAVEPOINT sp_parcel_inv_checkout').catch(() => { });
       if (syncErr.code !== '42P01') throw syncErr;
     }
   }
@@ -2215,7 +2221,7 @@ async function getInvoiceById(companyId, invoiceId) {
             item_name_snapshot, sku_snapshot, hsn_sac_code_snapshot, is_kitchen_item_snapshot,
             quantity, unit_price, gross_amount, discount_amount, taxable_value, tax_rate_percentage,
             cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount,
-            cess_rate, cess_amount, rounding_residual, line_total, notes, created_at
+            cess_rate, cess_amount, rounding_residual, line_total, notes
      FROM invoice_items
      WHERE invoice_id = $1
      ORDER BY id ASC`,
@@ -2223,9 +2229,7 @@ async function getInvoiceById(companyId, invoiceId) {
   );
 
   const paymentsRes = await pool.query(
-    `SELECT id, company_id, invoice_id, payment_method, amount, tendered_amount, change_returned,
-            status, transaction_reference, gateway_payment_id, gateway_order_id,
-            verification_status, verified_at, verified_by, notes, created_at
+    `SELECT *
      FROM payments
      WHERE invoice_id = $1
      ORDER BY created_at ASC`,
@@ -2593,7 +2597,7 @@ async function recordPartialPayment({ companyId, userId, invoiceId, payment, ide
         );
       }
 
-      await consumeStockForInvoiceTx(client, { companyId, invoiceId, userId, tableSessionId: invoice.table_session_id || null });
+      await consumeStockForInvoiceTx(client, { companyId, invoiceId, userId, tableSessionId: consumeTableSessionId || invoice.table_session_id || null });
 
       await recordAuditEventTx(client, {
         companyId,
@@ -2712,7 +2716,7 @@ async function recordPartialPayment({ companyId, userId, invoiceId, payment, ide
     return responsePayload;
   } catch (err) {
     if (!clientReleased) {
-      await client.query('ROLLBACK').catch(() => {});
+      await client.query('ROLLBACK').catch(() => { });
     }
     throw err;
   } finally {
@@ -2820,21 +2824,21 @@ async function getCashierDailySummary({ companyId, cashierId, date = null }) {
 
   const drawerExpRes = activeShift
     ? await pool.query(
-        `SELECT
+      `SELECT
            COALESCE(SUM(CASE WHEN movement_type IN ('EXPENSE_OUTFLOW', 'SUPPLIER_OUTFLOW') THEN amount WHEN movement_type = 'EXPENSE_REVERSAL_INFLOW' THEN -amount ELSE 0 END), 0.00)::numeric(12,2) as total_outflow,
            COUNT(*) FILTER (WHERE movement_type IN ('EXPENSE_OUTFLOW', 'SUPPLIER_OUTFLOW'))::int as outflow_count
          FROM cash_drawer_movements
          WHERE company_id = $1 AND shift_id = $2`,
-        [companyId, activeShift.id]
-      )
+      [companyId, activeShift.id]
+    )
     : await pool.query(
-        `SELECT
+      `SELECT
            COALESCE(SUM(CASE WHEN movement_type IN ('EXPENSE_OUTFLOW', 'SUPPLIER_OUTFLOW') THEN amount WHEN movement_type = 'EXPENSE_REVERSAL_INFLOW' THEN -amount ELSE 0 END), 0.00)::numeric(12,2) as total_outflow,
            COUNT(*) FILTER (WHERE movement_type IN ('EXPENSE_OUTFLOW', 'SUPPLIER_OUTFLOW'))::int as outflow_count
          FROM cash_drawer_movements
          WHERE company_id = $1 AND recorded_by = $2 AND created_at >= $3 AND created_at <= $4`,
-        [companyId, cashierId, windowStart, windowEnd]
-      );
+      [companyId, cashierId, windowStart, windowEnd]
+    );
   const drawerExpenseOutflow = parseFloat(drawerExpRes.rows[0]?.total_outflow) || 0;
   const drawerExpenseCount = drawerExpRes.rows[0]?.outflow_count || 0;
 
