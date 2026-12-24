@@ -10,6 +10,7 @@ const {
   createTaxRate,
   updateTaxRate,
   updateTaxRateStatus,
+  deleteTaxRate,
   calculateTaxPreview,
 } = require('../services/tax-rate.service');
 const { createAuthMiddleware } = require('../middleware/authenticate');
@@ -226,6 +227,45 @@ function createTaxRateRouter(dependencies = {}) {
           companyId,
           req.params.id,
           rawActive,
+          req.user.id,
+          auditContext,
+          dbPool
+        );
+
+        return res.status(200).json({
+          success: true,
+          data: result,
+          meta: { timestamp, requestId },
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  /**
+   * DELETE /api/v1/tax-rates/:id
+   * Delete an unused tax rate slab.
+   * Access: ADMIN, STORE_MANAGER (tax:update)
+   */
+  router.delete(
+    '/:id',
+    authenticate,
+    requirePermission('tax:update'),
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+
+      try {
+        const companyId = req.tenant.companyId;
+        const auditContext = {
+          ipAddress: req.ip || req.socket?.remoteAddress,
+          userAgent: req.headers['user-agent'] || null,
+        };
+
+        const result = await deleteTaxRate(
+          companyId,
+          req.params.id,
           req.user.id,
           auditContext,
           dbPool

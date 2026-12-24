@@ -214,6 +214,24 @@ export function UserAdmin() {
     }
   };
 
+  // DELETE USER
+  const handleDeleteUser = async (u) => {
+    if (u.id === currentUser?.id) {
+      alert('You cannot delete your own active session account.');
+      return;
+    }
+    const label = u.fullName || u.full_name || u.username;
+    if (!window.confirm(`Permanently delete staff account "${label}" (@${u.username})?\n\nThis action cannot be undone.`)) {
+      return;
+    }
+    try {
+      await api.users.delete(u.id);
+      await loadData();
+    } catch (err) {
+      alert(err.message || 'Failed to delete user');
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
       {error && <Alert type="error" message={error} />}
@@ -280,13 +298,24 @@ export function UserAdmin() {
                           </Button>
                         )}
                         {u.id !== currentUser?.id && (
-                          <Button
-                            variant={isActive ? 'danger' : 'success'}
-                            size="sm"
-                            onClick={() => handleToggleStatus(u)}
-                          >
-                            {isActive ? 'Disable' : 'Enable'}
-                          </Button>
+                          <>
+                            <Button
+                              variant={isActive ? 'danger' : 'success'}
+                              size="sm"
+                              onClick={() => handleToggleStatus(u)}
+                            >
+                              {isActive ? 'Disable' : 'Enable'}
+                            </Button>
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              onClick={() => handleDeleteUser(u)}
+                              style={{ background: '#FEE2E2', color: '#DC2626', border: '1px solid #FECACA' }}
+                              title={`Delete user ${fullName}`}
+                            >
+                              Delete
+                            </Button>
+                          </>
                         )}
                       </div>
                     </td>
@@ -350,14 +379,31 @@ export function UserAdmin() {
                     </Button>
                   )}
                   {u.id !== currentUser?.id && (
-                    <Button
-                      variant={isActive ? 'danger' : 'success'}
-                      size="sm"
-                      onClick={() => handleToggleStatus(u)}
-                      style={{ minHeight: '38px', padding: '0 12px' }}
-                    >
-                      {isActive ? 'Disable' : 'Enable'}
-                    </Button>
+                    <>
+                      <Button
+                        variant={isActive ? 'danger' : 'success'}
+                        size="sm"
+                        onClick={() => handleToggleStatus(u)}
+                        style={{ minHeight: '38px', padding: '0 12px' }}
+                      >
+                        {isActive ? 'Disable' : 'Enable'}
+                      </Button>
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        onClick={() => handleDeleteUser(u)}
+                        style={{
+                          background: '#FEE2E2',
+                          color: '#DC2626',
+                          border: '1px solid #FECACA',
+                          minHeight: '38px',
+                          padding: '0 12px'
+                        }}
+                        title={`Delete user ${fullName}`}
+                      >
+                        Delete
+                      </Button>
+                    </>
                   )}
                 </div>
               </div>

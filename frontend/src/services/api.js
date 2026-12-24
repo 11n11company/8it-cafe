@@ -396,6 +396,10 @@ export const api = {
       request(`/brands/${id}/status`, {
         method: 'PATCH',
         body: { isActive: Boolean(isActive), is_active: Boolean(isActive) }
+      }),
+    delete: (id) =>
+      request(`/brands/${id}`, {
+        method: 'DELETE'
       })
   },
 
@@ -542,6 +546,10 @@ export const api = {
       request(`/tax-rates/${id}/status`, {
         method: 'PATCH',
         body: { isActive: Boolean(isActive), is_active: Boolean(isActive) }
+      }),
+    delete: (id) =>
+      request(`/tax-rates/${id}`, {
+        method: 'DELETE'
       })
   },
 
@@ -839,6 +847,10 @@ export const api = {
         method: 'PATCH',
         body: { isActive, is_active: isActive }
       }),
+    delete: (id) =>
+      request(`/users/${id}`, {
+        method: 'DELETE'
+      }),
     resetPassword: (id, newPassword) =>
       request(`/users/${id}/reset-password`, {
         method: 'POST',
@@ -944,6 +956,7 @@ export const api = {
     },
     createUom: (data) => request('/inventory/uom', { method: 'POST', body: data }),
     updateUom: (id, data) => request(`/inventory/uom/${id}`, { method: 'PATCH', body: data }),
+    deleteUom: (id) => request(`/inventory/uom/${id}`, { method: 'DELETE' }),
     seedStarterUoms: () => request('/inventory/uom/seed-starter', { method: 'POST' }),
     listCategories: (params = {}) => {
       const q = new URLSearchParams(params);
@@ -952,6 +965,7 @@ export const api = {
     },
     createCategory: (data) => request('/inventory/categories', { method: 'POST', body: data }),
     updateCategory: (id, data) => request(`/inventory/categories/${id}`, { method: 'PATCH', body: data }),
+    deleteCategory: (id) => request(`/inventory/categories/${id}`, { method: 'DELETE' }),
     seedStarterCategories: () => request('/inventory/categories/seed-starter', { method: 'POST' }),
     listConversions: (itemId) => request(`/inventory/items/${itemId}/conversions`),
     createConversion: (itemId, data) =>

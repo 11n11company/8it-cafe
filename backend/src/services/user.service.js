@@ -758,6 +758,102 @@ async function resetUserPin(companyId, targetUserId, newPin, requestingUserId, c
   }
 }
 
+async function deleteUser(companyId, targetUserId, requestingUserId, auditMetadata = {}, dbPool = pool) {
+  if (!targetUserId || !UUID_REGEX.test(targetUserId)) {
+    const err = new Error('userId must be a valid UUID');
+    err.statusCode = 400;
+    err.code = 'VALIDATION_FAILED';
+    throw err;
+  }
+
+  if (targetUserId === requestingUserId) {
+    const err = new Error('You cannot delete your own active session account.');
+    err.statusCode = 400;
+    err.code = 'CANNOT_DELETE_SELF';
+    throw err;
+  }
+
+  const { ipAddress = null, userAgent = null } = auditMetadata;
+  const client = await dbPool.connect();
+
+  try {
+    await client.query('BEGIN;');
+
+    const lockRes = await client.query(
+      `SELECT u.id, u.username, u.full_name, u.is_active, r.code AS role_code
+       FROM users u
+       JOIN roles r ON u.role_id = r.id
+       WHERE u.id = $1 AND u.company_id = $2
+       FOR UPDATE OF u;`,
+      [targetUserId, companyId]
+    );
+
+    if (lockRes.rowCount === 0) {
+      const err = new Error('User not found');
+      err.statusCode = 404;
+      err.code = 'USER_NOT_FOUND';
+      throw err;
+    }
+
+    const current = lockRes.rows[0];
+
+    if (current.role_code === 'ADMIN' && current.is_active) {
+      const adminCountRes = await client.query(
+        `SELECT COUNT(*)::int AS count
+         FROM users u
+         JOIN roles r ON u.role_id = r.id
+         WHERE u.company_id = $1 AND r.code = 'ADMIN' AND u.is_active = TRUE;`,
+        [companyId]
+      );
+      if ((adminCountRes.rows[0]?.count || 0) <= 1) {
+        const err = new Error('Cannot delete the last active administrator account.');
+        err.statusCode = 409;
+        err.code = 'LAST_ADMIN_CANNOT_BE_DELETED';
+        throw err;
+      }
+    }
+
+    try {
+      await client.query('SAVEPOINT sp_del_user;');
+      await client.query('DELETE FROM users WHERE id = $1 AND company_id = $2;', [targetUserId, companyId]);
+      await client.query('RELEASE SAVEPOINT sp_del_user;');
+    } catch (fkErr) {
+      if (fkErr.code === '23503') {
+        await client.query('ROLLBACK TO SAVEPOINT sp_del_user;');
+        const err = new Error(`Cannot delete staff user "${current.full_name || current.username}" because they have historical activity. Disable the account instead.`);
+        err.statusCode = 409;
+        err.code = 'USER_HAS_HISTORY';
+        throw err;
+      }
+      throw fkErr;
+    }
+
+    await recordAuditEventTx(client, {
+      companyId,
+      userId: requestingUserId,
+      action: 'USER_DELETED',
+      entityType: 'USER',
+      entityId: targetUserId,
+      oldValues: {
+        username: current.username,
+        fullName: current.full_name,
+        roleCode: current.role_code,
+        isActive: current.is_active
+      },
+      ipAddress,
+      userAgent
+    });
+
+    await client.query('COMMIT;');
+    return { id: targetUserId, deleted: true };
+  } catch (err) {
+    await client.query('ROLLBACK;');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 module.exports = {
   listUsers,
   getUserById,
@@ -765,6 +861,7 @@ module.exports = {
   updateUser,
   updateUserRole,
   updateUserStatus,
+  deleteUser,
   resetUserPassword,
   resetUserPin,
   mapUserRowToDto,

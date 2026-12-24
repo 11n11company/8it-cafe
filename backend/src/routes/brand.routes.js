@@ -9,7 +9,8 @@ const {
   getBrandById,
   createBrand,
   updateBrand,
-  updateBrandStatus
+  updateBrandStatus,
+  deleteBrand
 } = require('../services/brand.service');
 const { createAuthMiddleware } = require('../middleware/authenticate');
 const { requirePermission, enforceTenantIsolation } = require('../middleware/authorize');
@@ -194,6 +195,45 @@ function createBrandRouter(dependencies = {}) {
         return res.status(200).json({
           success: true,
           data: updated,
+          meta: { timestamp, requestId }
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  /**
+   * DELETE /api/v1/brands/:id
+   * Delete an unused brand.
+   */
+  router.delete(
+    '/:id',
+    authenticate,
+    requirePermission('brand:update'),
+    enforceTenantIsolation('companyId'),
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+
+      try {
+        const companyId = req.tenant.companyId;
+        const brandId = req.params.id;
+        const userId = req.user.id;
+        const clientIp = req.ip || req.socket.remoteAddress;
+        const userAgent = req.headers['user-agent'] || 'unknown';
+
+        const result = await deleteBrand(
+          companyId,
+          brandId,
+          userId,
+          { ipAddress: clientIp, userAgent },
+          dbPool
+        );
+
+        return res.status(200).json({
+          success: true,
+          data: result,
           meta: { timestamp, requestId }
         });
       } catch (err) {

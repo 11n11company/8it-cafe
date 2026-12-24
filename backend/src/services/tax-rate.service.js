@@ -737,11 +737,84 @@ async function calculateTaxPreview(companyId, payload, dbPool = pool) {
   };
 }
 
+async function deleteTaxRate(companyId, taxRateId, requestingUserId, auditContext = {}, dbPool = pool) {
+  if (!taxRateId || !UUID_REGEX.test(taxRateId)) {
+    const err = new Error('taxRateId must be a valid UUID');
+    err.statusCode = 400;
+    err.code = 'VALIDATION_FAILED';
+    throw err;
+  }
+
+  const { ipAddress = null, userAgent = null } = auditContext;
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN;');
+
+    const lockRes = await client.query(
+      'SELECT id, name, rate_percentage, is_active FROM tax_rates WHERE id = $1 AND company_id = $2 FOR UPDATE;',
+      [taxRateId, companyId]
+    );
+    if (lockRes.rowCount === 0) {
+      const err = new Error('Tax rate not found');
+      err.statusCode = 404;
+      err.code = 'TAX_RATE_NOT_FOUND';
+      throw err;
+    }
+    const current = lockRes.rows[0];
+
+    const prodRes = await client.query(
+      'SELECT COUNT(*)::int AS count FROM products WHERE tax_rate_id = $1 AND company_id = $2;',
+      [taxRateId, companyId]
+    );
+    if ((prodRes.rows[0]?.count || 0) > 0) {
+      const err = new Error(`Cannot delete tax slab "${current.name}". It is assigned to ${prodRes.rows[0].count} product(s). Please reassign or deactivate it instead.`);
+      err.statusCode = 409;
+      err.code = 'TAX_RATE_IN_USE';
+      throw err;
+    }
+
+    try {
+      await client.query('SAVEPOINT sp_del_tax;');
+      await client.query('DELETE FROM tax_rates WHERE id = $1 AND company_id = $2;', [taxRateId, companyId]);
+      await client.query('RELEASE SAVEPOINT sp_del_tax;');
+    } catch (fkErr) {
+      if (fkErr.code === '23503') {
+        await client.query('ROLLBACK TO SAVEPOINT sp_del_tax;');
+        const err = new Error(`Cannot delete tax slab "${current.name}" because it is referenced by historical records. Deactivate it instead.`);
+        err.statusCode = 409;
+        err.code = 'TAX_RATE_IN_USE';
+        throw err;
+      }
+      throw fkErr;
+    }
+
+    await recordAuditEventTx(client, {
+      companyId,
+      userId: requestingUserId,
+      action: 'TAX_RATE_DELETED',
+      entityType: 'TAX_RATE',
+      entityId: taxRateId,
+      oldValues: { name: current.name, ratePercentage: current.rate_percentage, isActive: current.is_active },
+      ipAddress,
+      userAgent
+    });
+
+    await client.query('COMMIT;');
+    return { id: taxRateId, deleted: true };
+  } catch (err) {
+    await client.query('ROLLBACK;');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 module.exports = {
   listTaxRates,
   getTaxRateById,
   createTaxRate,
   updateTaxRate,
   updateTaxRateStatus,
+  deleteTaxRate,
   calculateTaxPreview,
 };

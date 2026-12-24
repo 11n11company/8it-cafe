@@ -160,6 +160,18 @@ export function CompanyBrandAdmin() {
     }
   };
 
+  const handleDeleteBrand = async (brand) => {
+    if (!window.confirm(`Permanently delete brand "${brand.name}"?\n\nThis action cannot be undone.`)) {
+      return;
+    }
+    try {
+      await api.brands.delete(brand.id);
+      await loadData();
+    } catch (err) {
+      alert(err.message || 'Failed to delete brand');
+    }
+  };
+
   if (loading) {
     return <div style={{ color: 'var(--color-text-muted)', padding: '24px', textAlign: 'center' }}>Loading company & brand details...</div>;
   }
@@ -264,6 +276,15 @@ export function CompanyBrandAdmin() {
                           >
                             {isBrandActive ? 'Deactivate' : 'Activate'}
                           </Button>
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            onClick={() => handleDeleteBrand(b)}
+                            style={{ background: '#FEE2E2', color: '#DC2626', border: '1px solid #FECACA' }}
+                            title={`Delete brand ${b.name}`}
+                          >
+                            Delete
+                          </Button>
                         </div>
                       </td>
                     </tr>
@@ -311,6 +332,21 @@ export function CompanyBrandAdmin() {
                       style={{ flex: 1, minHeight: '38px' }}
                     >
                       {isBrandActive ? 'Deactivate' : 'Activate'}
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      onClick={() => handleDeleteBrand(b)}
+                      style={{
+                        background: '#FEE2E2',
+                        color: '#DC2626',
+                        border: '1px solid #FECACA',
+                        minHeight: '38px',
+                        padding: '0 14px'
+                      }}
+                      title={`Delete brand ${b.name}`}
+                    >
+                      Delete
                     </Button>
                   </div>
                 </div>

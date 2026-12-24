@@ -2388,6 +2388,85 @@ async function activateInventoryTracking(companyId, userId, enabled = true) {
   }
 }
 
+async function deleteUnitOfMeasurement(companyId, unitId) {
+  const curRes = await pool.query(
+    'SELECT id, name, code FROM units_of_measurement WHERE id = $1 AND company_id = $2',
+    [unitId, companyId]
+  );
+  if (curRes.rows.length === 0) {
+    throw new InventoryError('Measurement unit not found.', 'NOT_FOUND', 404);
+  }
+  const current = curRes.rows[0];
+
+  const depRes = await pool.query(
+    `SELECT
+       (SELECT COUNT(*)::int FROM inventory_items WHERE uom_id = $1 AND company_id = $2) AS item_count,
+       (SELECT COUNT(*)::int FROM units_of_measurement WHERE base_unit_id = $1 AND company_id = $2) AS child_uom_count`,
+    [unitId, companyId]
+  );
+  const { item_count: itemCount, child_uom_count: childUomCount } = depRes.rows[0];
+  if (itemCount > 0 || childUomCount > 0) {
+    throw new InventoryError(
+      `Cannot delete measurement unit "${current.name}". It is used by ${itemCount} ingredient(s) and ${childUomCount} derived unit(s). Deactivate it instead.`,
+      'UOM_IN_USE',
+      409
+    );
+  }
+
+  try {
+    await pool.query('DELETE FROM units_of_measurement WHERE id = $1 AND company_id = $2', [unitId, companyId]);
+  } catch (fkErr) {
+    if (fkErr.code === '23503') {
+      throw new InventoryError(
+        `Cannot delete measurement unit "${current.name}" because it is referenced by recipes, conversions, or stock movements. Deactivate it instead.`,
+        'UOM_IN_USE',
+        409
+      );
+    }
+    throw fkErr;
+  }
+
+  return { id: unitId, deleted: true };
+}
+
+async function deleteInventoryCategory(companyId, categoryId) {
+  const curRes = await pool.query(
+    'SELECT id, name FROM inventory_categories WHERE id = $1 AND company_id = $2',
+    [categoryId, companyId]
+  );
+  if (curRes.rows.length === 0) {
+    throw new InventoryError('Ingredient category not found.', 'NOT_FOUND', 404);
+  }
+  const current = curRes.rows[0];
+
+  const depRes = await pool.query(
+    'SELECT COUNT(*)::int AS count FROM inventory_items WHERE category_id = $1 AND company_id = $2',
+    [categoryId, companyId]
+  );
+  if ((depRes.rows[0]?.count || 0) > 0) {
+    throw new InventoryError(
+      `Cannot delete ingredient category "${current.name}". It contains ${depRes.rows[0].count} ingredient(s). Reassign or deactivate it instead.`,
+      'CATEGORY_IN_USE',
+      409
+    );
+  }
+
+  try {
+    await pool.query('DELETE FROM inventory_categories WHERE id = $1 AND company_id = $2', [categoryId, companyId]);
+  } catch (fkErr) {
+    if (fkErr.code === '23503') {
+      throw new InventoryError(
+        `Cannot delete ingredient category "${current.name}" because it is referenced by inventory records. Deactivate it instead.`,
+        'CATEGORY_IN_USE',
+        409
+      );
+    }
+    throw fkErr;
+  }
+
+  return { id: categoryId, deleted: true };
+}
+
 module.exports = {
   InventoryError,
   toDecimalString,
@@ -2395,10 +2474,12 @@ module.exports = {
   listUnitsOfMeasurement,
   createUnitOfMeasurement,
   updateUnitOfMeasurement,
+  deleteUnitOfMeasurement,
   seedStarterUnitsOfMeasurement,
   listInventoryCategories,
   createInventoryCategory,
   updateInventoryCategory,
+  deleteInventoryCategory,
   seedStarterIngredientCategories,
   listStockLocations,
   createStockLocation,

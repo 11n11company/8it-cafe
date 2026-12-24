@@ -118,6 +118,18 @@ export function TaxAdmin() {
     }
   };
 
+  const handleDeleteTaxRate = async (tr) => {
+    if (!window.confirm(`Permanently delete tax rate "${tr.name}"?\n\nThis action cannot be undone.`)) {
+      return;
+    }
+    try {
+      await api.taxRates.delete(tr.id);
+      await loadTaxRates();
+    } catch (err) {
+      alert(err.message || 'Failed to delete tax rate');
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
       {error && <Alert type="error" message={error} />}
@@ -190,13 +202,24 @@ export function TaxAdmin() {
                   <td className="text-right mono">{Number(tr.cess_rate || 0).toFixed(2)}%</td>
                   <td><Badge status={(tr.isActive !== undefined ? tr.isActive : tr.is_active) ? 'ACTIVE' : 'INACTIVE'} /></td>
                   <td style={{ textAlign: 'right' }}>
-                    <Button
-                      variant={(tr.isActive !== undefined ? tr.isActive : tr.is_active) ? 'danger' : 'success'}
-                      size="sm"
-                      onClick={() => handleToggleStatus(tr)}
-                    >
-                      {(tr.isActive !== undefined ? tr.isActive : tr.is_active) ? 'Deactivate' : 'Activate'}
-                    </Button>
+                    <div style={{ display: 'inline-flex', gap: '6px' }}>
+                      <Button
+                        variant={(tr.isActive !== undefined ? tr.isActive : tr.is_active) ? 'danger' : 'success'}
+                        size="sm"
+                        onClick={() => handleToggleStatus(tr)}
+                      >
+                        {(tr.isActive !== undefined ? tr.isActive : tr.is_active) ? 'Deactivate' : 'Activate'}
+                      </Button>
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        onClick={() => handleDeleteTaxRate(tr)}
+                        style={{ background: '#FEE2E2', color: '#DC2626', border: '1px solid #FECACA' }}
+                        title={`Delete tax slab ${tr.name}`}
+                      >
+                        Delete
+                      </Button>
+                    </div>
                   </td>
                 </tr>
               ))}

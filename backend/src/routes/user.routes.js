@@ -11,6 +11,7 @@ const {
   updateUser,
   updateUserRole,
   updateUserStatus,
+  deleteUser,
   resetUserPassword,
   resetUserPin
 } = require('../services/user.service');
@@ -315,6 +316,45 @@ function createUserRouter(dependencies = {}) {
           companyId,
           targetUserId,
           newPin,
+          requestingUserId,
+          { ipAddress: clientIp, userAgent },
+          dbPool
+        );
+
+        return res.status(200).json({
+          success: true,
+          data: result,
+          meta: { timestamp, requestId }
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  /**
+   * DELETE /api/v1/users/:id
+   * Delete an unused staff user account.
+   */
+  router.delete(
+    '/:id',
+    authenticate,
+    requirePermission('user:update'),
+    enforceTenantIsolation('companyId'),
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+
+      try {
+        const companyId = req.tenant.companyId;
+        const targetUserId = req.params.id;
+        const requestingUserId = req.user.id;
+        const clientIp = req.ip || req.socket.remoteAddress;
+        const userAgent = req.headers['user-agent'] || 'unknown';
+
+        const result = await deleteUser(
+          companyId,
+          targetUserId,
           requestingUserId,
           { ipAddress: clientIp, userAgent },
           dbPool

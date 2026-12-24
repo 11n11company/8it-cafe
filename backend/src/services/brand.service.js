@@ -367,11 +367,90 @@ async function updateBrandStatus(companyId, brandId, isActive, requestingUserId,
   }
 }
 
+async function deleteBrand(companyId, brandId, requestingUserId, auditMetadata = {}, dbPool = pool) {
+  if (!brandId || !UUID_REGEX.test(brandId)) {
+    const err = new Error('brandId must be a valid UUID');
+    err.statusCode = 400;
+    err.code = 'VALIDATION_FAILED';
+    throw err;
+  }
+
+  const { ipAddress = null, userAgent = null } = auditMetadata;
+  const client = await dbPool.connect();
+
+  try {
+    await client.query('BEGIN;');
+
+    const lockRes = await client.query(
+      'SELECT id, name, code, is_active FROM brands WHERE id = $1 AND company_id = $2 FOR UPDATE;',
+      [brandId, companyId]
+    );
+
+    if (lockRes.rowCount === 0) {
+      const err = new Error('Brand not found');
+      err.statusCode = 404;
+      err.code = 'BRAND_NOT_FOUND';
+      throw err;
+    }
+
+    const current = lockRes.rows[0];
+
+    const depRes = await client.query(
+      `SELECT
+         (SELECT COUNT(*)::int FROM categories WHERE brand_id = $1 AND company_id = $2) AS cat_count,
+         (SELECT COUNT(*)::int FROM products WHERE brand_id = $1 AND company_id = $2) AS prod_count`,
+      [brandId, companyId]
+    );
+    const { cat_count: catCount, prod_count: prodCount } = depRes.rows[0];
+    if (catCount > 0 || prodCount > 0) {
+      const err = new Error(`Cannot delete brand "${current.name}". It has ${catCount} category(ies) and ${prodCount} product(s). Please remove or reassign them first.`);
+      err.statusCode = 409;
+      err.code = 'BRAND_IN_USE';
+      throw err;
+    }
+
+    try {
+      await client.query('SAVEPOINT sp_del_brand;');
+      await client.query('DELETE FROM brands WHERE id = $1 AND company_id = $2;', [brandId, companyId]);
+      await client.query('RELEASE SAVEPOINT sp_del_brand;');
+    } catch (fkErr) {
+      if (fkErr.code === '23503') {
+        await client.query('ROLLBACK TO SAVEPOINT sp_del_brand;');
+        const err = new Error(`Cannot delete brand "${current.name}" because it is referenced by historical records. Deactivate it instead.`);
+        err.statusCode = 409;
+        err.code = 'BRAND_IN_USE';
+        throw err;
+      }
+      throw fkErr;
+    }
+
+    await recordAuditEventTx(client, {
+      companyId,
+      userId: requestingUserId,
+      action: 'BRAND_DELETED',
+      entityType: 'BRAND',
+      entityId: brandId,
+      oldValues: { name: current.name, code: current.code, isActive: current.is_active },
+      ipAddress,
+      userAgent
+    });
+
+    await client.query('COMMIT;');
+    return { id: brandId, deleted: true };
+  } catch (err) {
+    await client.query('ROLLBACK;');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 module.exports = {
   listBrands,
   getBrandById,
   createBrand,
   updateBrand,
   updateBrandStatus,
+  deleteBrand,
   mapBrandRowToDto
 };

@@ -74,6 +74,26 @@ function createInventoryRouter() {
     }
   );
 
+  router.delete(
+    '/uom/:id',
+    authenticate,
+    authorizeRoles('ADMIN', 'STORE_MANAGER'),
+    requirePermission('inventory:adjust'),
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+      try {
+        const result = await inventoryService.deleteUnitOfMeasurement(req.tenant.companyId, req.params.id);
+        return res.status(200).json({ success: true, data: result, meta: { timestamp, requestId } });
+      } catch (err) {
+        if (err.statusCode) {
+          return res.status(err.statusCode).json({ success: false, error: { code: err.code, message: err.message }, meta: { timestamp, requestId } });
+        }
+        next(err);
+      }
+    }
+  );
+
   router.post(
     '/uom/seed-starter',
     authenticate,
@@ -141,6 +161,26 @@ function createInventoryRouter() {
       try {
         const cat = await inventoryService.updateInventoryCategory(req.tenant.companyId, req.params.id, req.body);
         return res.status(200).json({ success: true, data: cat, meta: { timestamp, requestId } });
+      } catch (err) {
+        if (err.statusCode) {
+          return res.status(err.statusCode).json({ success: false, error: { code: err.code, message: err.message }, meta: { timestamp, requestId } });
+        }
+        next(err);
+      }
+    }
+  );
+
+  router.delete(
+    '/categories/:id',
+    authenticate,
+    authorizeRoles('ADMIN', 'STORE_MANAGER'),
+    requirePermission('inventory:adjust'),
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+      try {
+        const result = await inventoryService.deleteInventoryCategory(req.tenant.companyId, req.params.id);
+        return res.status(200).json({ success: true, data: result, meta: { timestamp, requestId } });
       } catch (err) {
         if (err.statusCode) {
           return res.status(err.statusCode).json({ success: false, error: { code: err.code, message: err.message }, meta: { timestamp, requestId } });

@@ -185,6 +185,19 @@ export function InventorySetupAndMasters({ activeSection = 'setup', onNavigateSe
     }
   };
 
+  const handleDeleteCategory = async (cat) => {
+    if (!window.confirm(`Permanently delete ingredient category "${cat.name}"?\n\nThis action cannot be undone.`)) {
+      return;
+    }
+    setError(null);
+    try {
+      await api.inventory.deleteCategory(cat.id);
+      await loadAll();
+    } catch (err) {
+      setError(err.message || 'Failed to delete ingredient category');
+    }
+  };
+
   // UOM CRUD
   const handleSeedUoms = async () => {
     setSubmitting(true);
@@ -240,6 +253,19 @@ export function InventorySetupAndMasters({ activeSection = 'setup', onNavigateSe
       await loadAll();
     } catch (err) {
       setError(err.message || 'Failed to toggle unit status');
+    }
+  };
+
+  const handleDeleteUom = async (u) => {
+    if (!window.confirm(`Permanently delete measurement unit "${u.name}"?\n\nThis action cannot be undone.`)) {
+      return;
+    }
+    setError(null);
+    try {
+      await api.inventory.deleteUom(u.id);
+      await loadAll();
+    } catch (err) {
+      setError(err.message || 'Failed to delete measurement unit');
     }
   };
 
@@ -506,6 +532,15 @@ export function InventorySetupAndMasters({ activeSection = 'setup', onNavigateSe
                       <Button size="sm" variant="secondary" onClick={() => handleToggleCategoryActive(c)}>
                         {c.is_active ? 'Deactivate' : 'Activate'}
                       </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => handleDeleteCategory(c)}
+                        style={{ background: '#FEE2E2', color: '#DC2626', border: '1px solid #FECACA' }}
+                        title={`Delete category ${c.name}`}
+                      >
+                        Delete
+                      </Button>
                     </td>
                   </tr>
                 ))}
@@ -588,6 +623,15 @@ export function InventorySetupAndMasters({ activeSection = 'setup', onNavigateSe
                       </Button>
                       <Button size="sm" variant="secondary" onClick={() => handleToggleUomActive(u)}>
                         {u.is_active ? 'Deactivate' : 'Activate'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => handleDeleteUom(u)}
+                        style={{ background: '#FEE2E2', color: '#DC2626', border: '1px solid #FECACA' }}
+                        title={`Delete unit ${u.name}`}
+                      >
+                        Delete
                       </Button>
                     </td>
                   </tr>
