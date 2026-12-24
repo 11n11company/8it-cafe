@@ -10,6 +10,12 @@ const DEFAULT_EVENT_RETENTION_HOURS = 24;
 
 const EVENT_CONTRACTS = Object.freeze({
   'table.updated': { version: EVENT_VERSION, aggregateType: 'TABLE', minRole: 'STAFF' },
+  'table.merged': { version: EVENT_VERSION, aggregateType: 'TABLE', minRole: 'STAFF' },
+  'table.transferred': { version: EVENT_VERSION, aggregateType: 'TABLE', minRole: 'CUSTOMER' },
+  'table.group_updated': { version: EVENT_VERSION, aggregateType: 'TABLE', minRole: 'CUSTOMER' },
+  'table.released': { version: EVENT_VERSION, aggregateType: 'TABLE', minRole: 'STAFF' },
+  'billing.combined_requested': { version: EVENT_VERSION, aggregateType: 'BILLING', minRole: 'STAFF' },
+  'billing.combined_completed': { version: EVENT_VERSION, aggregateType: 'INVOICE', minRole: 'STAFF' },
   'order.updated': { version: EVENT_VERSION, aggregateType: 'ORDER', minRole: 'CUSTOMER' },
   'digital_order.created': { version: EVENT_VERSION, aggregateType: 'QR_ORDER', minRole: 'STAFF' },
   'digital_order.updated': { version: EVENT_VERSION, aggregateType: 'QR_ORDER', minRole: 'CUSTOMER' },

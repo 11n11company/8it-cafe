@@ -222,6 +222,24 @@ export function TableGrid({
                   )}
                 </div>
 
+                {table.diningGroup?.displayLabel && (
+                  <div
+                    style={{
+                      fontSize: '0.72rem',
+                      fontWeight: 700,
+                      color: '#0A3D29',
+                      background: 'rgba(16, 185, 129, 0.14)',
+                      border: '1px solid rgba(16, 185, 129, 0.3)',
+                      borderRadius: '6px',
+                      padding: '2px 7px',
+                      marginBottom: '6px',
+                      display: 'inline-block'
+                    }}
+                  >
+                    Merged: {table.diningGroup.displayLabel}
+                  </div>
+                )}
+
                 {/* Body: Session Details or Multi-Group Occupancy */}
                 <div className="table-card-body">
                   {isMultiGroup ? (

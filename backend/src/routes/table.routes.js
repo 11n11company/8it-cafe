@@ -25,6 +25,18 @@ const {
   listKotsForSession,
   cancelDineInOrder
 } = require('../services/table.service');
+const {
+  mergeTables,
+  extendDiningGroup,
+  releaseTableFromDiningGroup,
+  reconfigureDiningGroup,
+  transferTableSession,
+  previewCombinedBill,
+  requestCombinedBill,
+  listCombinedBillRequests,
+  checkoutCombinedSessions,
+  listTableOperationHistory
+} = require('../services/table-ops.service');
 const { createAuthMiddleware } = require('../middleware/authenticate');
 const { requirePermission, requireRoleOrPermission, authorizeRoles, normalizeRole } = require('../middleware/authorize');
 
@@ -379,6 +391,158 @@ function createTableRouter(dependencies = {}) {
   // -------------------------------------------------------------
   // TABLE MASTER & FLOOR ROUTES
   // -------------------------------------------------------------
+
+  // ==========================================================================
+  // ADVANCED TABLE OPERATIONS & CONSOLIDATED BILLING (/ops/*)
+  // ==========================================================================
+
+  router.post(
+    '/ops/merge',
+    authenticate,
+    requirePermission('table:merge'),
+    async (req, res, next) => {
+      try {
+        const result = await mergeTables(req.tenant.companyId, req.body || {}, req.user.id);
+        return res.status(200).json({ success: true, data: result, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+      } catch (err) {
+        return handleError(err, req, res, next);
+      }
+    }
+  );
+
+  router.post(
+    '/ops/dining-groups/:diningGroupId/extend',
+    authenticate,
+    requirePermission('table:merge'),
+    async (req, res, next) => {
+      try {
+        const result = await extendDiningGroup(req.tenant.companyId, req.params.diningGroupId, req.body || {}, req.user.id);
+        return res.status(200).json({ success: true, data: result, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+      } catch (err) {
+        return handleError(err, req, res, next);
+      }
+    }
+  );
+
+  router.post(
+    '/ops/dining-groups/:diningGroupId/release-table',
+    authenticate,
+    requirePermission('table:merge'),
+    async (req, res, next) => {
+      try {
+        const result = await releaseTableFromDiningGroup(req.tenant.companyId, req.params.diningGroupId, req.body || {}, req.user.id);
+        return res.status(200).json({ success: true, data: result, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+      } catch (err) {
+        return handleError(err, req, res, next);
+      }
+    }
+  );
+
+  router.post(
+    '/ops/dining-groups/:diningGroupId/reconfigure',
+    authenticate,
+    requirePermission('table:merge'),
+    async (req, res, next) => {
+      try {
+        const result = await reconfigureDiningGroup(req.tenant.companyId, req.params.diningGroupId, req.body || {}, req.user.id);
+        return res.status(200).json({ success: true, data: result, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+      } catch (err) {
+        return handleError(err, req, res, next);
+      }
+    }
+  );
+
+  router.post(
+    '/ops/sessions/:sessionId/transfer',
+    authenticate,
+    requirePermission('table:transfer'),
+    async (req, res, next) => {
+      try {
+        const result = await transferTableSession(req.tenant.companyId, req.params.sessionId, req.body || {}, req.user.id);
+        return res.status(200).json({ success: true, data: result, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+      } catch (err) {
+        return handleError(err, req, res, next);
+      }
+    }
+  );
+
+  router.post(
+    '/ops/combined-bill/preview',
+    authenticate,
+    requirePermission('table:read'),
+    async (req, res, next) => {
+      try {
+        const sessionIds = Array.isArray(req.body?.sessionIds) ? req.body.sessionIds : [];
+        const result = await previewCombinedBill(req.tenant.companyId, sessionIds);
+        return res.status(200).json({ success: true, data: result, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+      } catch (err) {
+        return handleError(err, req, res, next);
+      }
+    }
+  );
+
+  router.post(
+    '/ops/combined-bill/request',
+    authenticate,
+    requirePermission('table:combine_bill_request'),
+    async (req, res, next) => {
+      try {
+        const result = await requestCombinedBill(req.tenant.companyId, req.body || {}, req.user.id);
+        return res.status(201).json({ success: true, data: result, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+      } catch (err) {
+        return handleError(err, req, res, next);
+      }
+    }
+  );
+
+  router.get(
+    '/ops/combined-bill/requests',
+    authenticate,
+    requirePermission('table:read'),
+    async (req, res, next) => {
+      try {
+        const status = req.query.status !== undefined ? (req.query.status || null) : 'PENDING';
+        const result = await listCombinedBillRequests(req.tenant.companyId, { status });
+        return res.status(200).json({ success: true, data: result, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+      } catch (err) {
+        return handleError(err, req, res, next);
+      }
+    }
+  );
+
+  router.post(
+    '/ops/combined-bill/checkout',
+    authenticate,
+    authorizeRoles('ADMIN', 'STORE_MANAGER', 'CASHIER'),
+    requirePermission('table:combine_checkout'),
+    async (req, res, next) => {
+      try {
+        const idempotencyKey = req.headers['x-idempotency-key'] || req.body?.idempotencyKey || null;
+        const result = await checkoutCombinedSessions(
+          req.tenant.companyId,
+          { ...(req.body || {}), idempotencyKey },
+          req.user.id
+        );
+        return res.status(200).json({ success: true, data: result, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+      } catch (err) {
+        return handleError(err, req, res, next);
+      }
+    }
+  );
+
+  router.get(
+    '/ops/history',
+    authenticate,
+    authorizeRoles('ADMIN', 'STORE_MANAGER'),
+    async (req, res, next) => {
+      try {
+        const result = await listTableOperationHistory(req.tenant.companyId, { limit: req.query.limit });
+        return res.status(200).json({ success: true, data: result, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+      } catch (err) {
+        return handleError(err, req, res, next);
+      }
+    }
+  );
 
   /**
    * POST /api/v1/tables

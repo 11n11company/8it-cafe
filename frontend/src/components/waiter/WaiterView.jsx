@@ -4,6 +4,7 @@ import { useRealtime } from '../../context/RealtimeContext';
 import { api } from '../../services/api';
 import { TableGrid } from '../tables/TableGrid';
 import { BillingGroupModal } from '../tables/BillingGroupModal';
+import { TableOpsModal } from '../tables/TableOpsModal';
 import { WaiterOrderScreen } from './WaiterOrderScreen';
 import { WaiterIncomingOrdersModal } from './WaiterIncomingOrdersModal';
 import { WaiterServiceCallsModal } from './WaiterServiceCallsModal';
@@ -45,6 +46,8 @@ export function WaiterView() {
   const [incomingModalOpen, setIncomingModalOpen] = useState(false);
   const [serviceCalls, setServiceCalls] = useState([]);
   const [serviceCallsModalOpen, setServiceCallsModalOpen] = useState(false);
+  const [tableOpsOpen, setTableOpsOpen] = useState(false);
+  const [tableOpsTab, setTableOpsTab] = useState('merge');
 
   // Seating Modal State
   const [seatingModalOpen, setSeatingModalOpen] = useState(false);
@@ -121,7 +124,24 @@ export function WaiterView() {
         }, 3000)
       : null;
     const unsubRealtime = subscribeRealtime(
-      ['table.updated', 'kot.created', 'kot.cancelled', 'sale.completed', 'menu.availability_changed', 'digital_order.created', 'digital_order.updated', 'service_call.created', 'service_call.updated', 'realtime.resync'],
+      [
+        'table.updated',
+        'table.merged',
+        'table.transferred',
+        'table.group_updated',
+        'table.released',
+        'billing.combined_requested',
+        'billing.combined_completed',
+        'kot.created',
+        'kot.cancelled',
+        'sale.completed',
+        'menu.availability_changed',
+        'digital_order.created',
+        'digital_order.updated',
+        'service_call.created',
+        'service_call.updated',
+        'realtime.resync'
+      ],
       (evt) => {
         if (evt.type === 'digital_order.created' || evt.type === 'digital_order.updated' || evt.type === 'realtime.resync') {
           fetchIncomingOrders();
@@ -358,6 +378,29 @@ export function WaiterView() {
 
           <button
             type="button"
+            onClick={() => {
+              setTableOpsTab('merge');
+              setTableOpsOpen(true);
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '7px 12px',
+              borderRadius: '8px',
+              border: '1px solid var(--color-border-strong)',
+              background: '#FFFFFF',
+              color: '#0A3D29',
+              fontWeight: 700,
+              fontSize: '0.82rem',
+              cursor: 'pointer'
+            }}
+          >
+            <span>Merge / Transfer</span>
+          </button>
+
+          <button
+            type="button"
             className="waiter-fullscreen-btn"
             onClick={toggleFullscreen}
             title={isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen (Tablet POS)"}
@@ -528,6 +571,17 @@ export function WaiterView() {
         calls={serviceCalls}
         onClose={() => setServiceCallsModalOpen(false)}
         onRefresh={fetchServiceCalls}
+      />
+
+      <TableOpsModal
+        isOpen={tableOpsOpen}
+        onClose={() => setTableOpsOpen(false)}
+        initialTab={tableOpsTab}
+        role="WAITER"
+        tables={tables}
+        onSuccess={async () => {
+          await fetchTables();
+        }}
       />
     </div>
   );

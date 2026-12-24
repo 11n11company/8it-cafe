@@ -325,9 +325,14 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
     setTableActionError(null);
   };
 
+  const [tableOpsHistory, setTableOpsHistory] = useState([]);
+  const [pendingCombinedReqs, setPendingCombinedReqs] = useState([]);
+
   useEffect(() => {
     if (activeTab === 'tables') {
       fetchAdminTables();
+      api.tables.ops.listHistory(30).then((r) => setTableOpsHistory(r?.data || [])).catch(() => {});
+      api.tables.ops.listCombinedBillRequests('PENDING').then((r) => setPendingCombinedReqs(r?.data || [])).catch(() => {});
     }
   }, [activeTab, fetchAdminTables]);
 
@@ -1828,6 +1833,59 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                 role="ADMIN"
                 onRefresh={fetchAdminTables}
               />
+
+              {pendingCombinedReqs.length > 0 && (
+                <div className="admin-table-card" style={{ padding: '16px', marginTop: '18px' }}>
+                  <h3 style={{ margin: '0 0 10px', fontSize: '0.95rem', fontWeight: 700 }}>
+                    Pending Combined-Bill Requests ({pendingCombinedReqs.length})
+                  </h3>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {pendingCombinedReqs.map((r) => (
+                      <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 12px', borderRadius: '8px', background: '#FEF3C7', border: '1px solid #F59E0B', fontSize: '0.85rem' }}>
+                        <span><strong>{r.summary_snapshot?.consolidatedLabel || 'Combined Request'}</strong> · Requested by {r.requested_by_name || r.requested_by_username || 'Staff'}</span>
+                        <strong className="mono">₹{Number(r.requested_total || 0).toFixed(2)}</strong>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="admin-table-card" style={{ padding: '16px', marginTop: '18px' }}>
+                <h3 style={{ margin: '0 0 10px', fontSize: '0.95rem', fontWeight: 700 }}>
+                  Table Operations Audit History
+                </h3>
+                {tableOpsHistory.length === 0 ? (
+                  <p className="text-xs text-muted" style={{ margin: 0 }}>No table merge, transfer, or consolidated billing operations recorded yet.</p>
+                ) : (
+                  <div style={{ overflowX: 'auto' }}>
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>Time</th>
+                          <th>Operation</th>
+                          <th>Details</th>
+                          <th>Staff</th>
+                          <th>Invoice</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {tableOpsHistory.map((h) => (
+                          <tr key={h.id}>
+                            <td className="text-xs">{new Date(h.created_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</td>
+                            <td><code>{h.operation_type}</code></td>
+                            <td className="text-xs">
+                              {h.details?.displayLabel || h.details?.consolidatedLabel || (h.details?.previousLabel ? `${h.details.previousLabel} → ${h.details.currentLabel}` : '—')}
+                              {h.reason ? ` (${h.reason})` : ''}
+                            </td>
+                            <td className="text-xs">{h.performed_by_name || h.performed_by_username || 'System'}</td>
+                            <td className="text-xs mono">{h.invoice_number || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
 
               {selectedAdminTable && (() => {
                 const hasAnyActiveSession = Boolean(selectedAdminTable.activeSession) || (selectedAdminTable.billingGroups || []).some((g) => Boolean(g.activeSession));

@@ -3,6 +3,7 @@ import { api } from '../../services/api';
 import { useRealtime } from '../../context/RealtimeContext';
 import { TableGrid } from '../tables/TableGrid';
 import { BillingGroupModal } from '../tables/BillingGroupModal';
+import { TableOpsModal } from '../tables/TableOpsModal';
 import { CheckoutModal } from '../pos/CheckoutModal';
 import { ReceiptModal } from '../pos/ReceiptModal';
 
@@ -29,6 +30,10 @@ export function CashierTableView({ company, onOpenPos = null }) {
   const [printNotification, setPrintNotification] = useState(null);
   const [lastSettledInvoice, setLastSettledInvoice] = useState(null);
   const [isRetryingPrint, setIsRetryingPrint] = useState(false);
+  const [tableOpsOpen, setTableOpsOpen] = useState(false);
+  const [tableOpsTab, setTableOpsTab] = useState('merge');
+  const [combinedRequests, setCombinedRequests] = useState([]);
+  const [consolidatedCheckout, setConsolidatedCheckout] = useState(null);
 
   // Auto-dismiss print notification toast after 4 seconds
   useEffect(() => {
@@ -57,6 +62,15 @@ export function CashierTableView({ company, onOpenPos = null }) {
 
   const floorInFlightRef = useRef(false);
   const detailsRequestSeqRef = useRef(0);
+
+  const fetchCombinedRequests = useCallback(async () => {
+    try {
+      const res = await api.tables.ops.listCombinedBillRequests('PENDING');
+      setCombinedRequests(res?.data || []);
+    } catch {
+      // non-fatal
+    }
+  }, []);
 
   // Fetch tables list
   const fetchTables = useCallback(async (reqOpts = {}) => {
@@ -233,10 +247,12 @@ export function CashierTableView({ company, onOpenPos = null }) {
   // Event-driven realtime sync with 3s adaptive fallback polling when WS is disconnected
   useEffect(() => {
     fetchTables();
+    fetchCombinedRequests();
     const interval = !isRealtimeConnected
       ? setInterval(() => {
           if (typeof document !== 'undefined' && document.hidden) return;
           fetchTables({ noRetry: true });
+          fetchCombinedRequests();
           const currentTable = selectedTableRef.current;
           // Do not poll drawer details if checkout modal is currently open or no table selected
           if (currentTable && !checkoutModalOpenRef.current) {
@@ -246,9 +262,29 @@ export function CashierTableView({ company, onOpenPos = null }) {
       : null;
 
     const unsubRealtime = subscribeRealtime(
-      ['table.updated', 'order.updated', 'kot.created', 'kot.cancelled', 'sale.completed', 'realtime.resync'],
+      [
+        'table.updated',
+        'table.merged',
+        'table.transferred',
+        'table.group_updated',
+        'table.released',
+        'billing.combined_requested',
+        'billing.combined_completed',
+        'order.updated',
+        'kot.created',
+        'kot.cancelled',
+        'sale.completed',
+        'realtime.resync'
+      ],
       (evt) => {
         fetchTables({ noRetry: true });
+        if (
+          evt.type === 'billing.combined_requested' ||
+          evt.type === 'billing.combined_completed' ||
+          evt.type === 'realtime.resync'
+        ) {
+          fetchCombinedRequests();
+        }
         const currentTable = selectedTableRef.current;
         if (!currentTable) return;
 
@@ -416,15 +452,40 @@ export function CashierTableView({ company, onOpenPos = null }) {
           <p>Retrieve active dine-in table orders, collect customer payments, print tax receipts, and close tables.</p>
         </div>
 
-        {onOpenPos && (
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
           <button
             type="button"
             className="switch-to-counter-btn"
-            onClick={onOpenPos}
+            onClick={() => {
+              setTableOpsTab('merge');
+              setTableOpsOpen(true);
+            }}
           >
-            <span>Switch to Counter POS</span>
+            <span>Merge / Transfer</span>
           </button>
-        )}
+
+          <button
+            type="button"
+            className="switch-to-counter-btn"
+            style={combinedRequests.length > 0 ? { borderColor: '#F59E0B', background: '#FEF3C7', color: '#92400E' } : undefined}
+            onClick={() => {
+              setTableOpsTab('combine');
+              setTableOpsOpen(true);
+            }}
+          >
+            <span>Combine Bills{combinedRequests.length > 0 ? ` (${combinedRequests.length})` : ''}</span>
+          </button>
+
+          {onOpenPos && (
+            <button
+              type="button"
+              className="switch-to-counter-btn"
+              onClick={onOpenPos}
+            >
+              <span>Switch to Counter POS</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* MAIN SPLIT: TABLES GRID + SETTLEMENT DRAWER */}
@@ -698,6 +759,56 @@ export function CashierTableView({ company, onOpenPos = null }) {
           expectedBillingGroupId={Number(selectedTable?.billingGroupCount || 1) > 1 ? selectedBillingGroupId : null}
         />
       )}
+
+      {/* CONSOLIDATED MULTI-SESSION CHECKOUT MODAL */}
+      {consolidatedCheckout && (
+        <CheckoutModal
+          isOpen={Boolean(consolidatedCheckout)}
+          onClose={() => setConsolidatedCheckout(null)}
+          cartItems={consolidatedCheckout.items.map((it) => ({
+            product: { id: it.productId, name: it.productName, brand_name: it.brandName, selling_price: it.unitPrice },
+            quantity: it.quantity,
+            discountAmount: 0
+          }))}
+          calculation={consolidatedCheckout.totals}
+          consolidatedSessionIds={consolidatedCheckout.sessionIds}
+          consolidatedRequestId={consolidatedCheckout.requestId || null}
+          consolidatedLabel={consolidatedCheckout.consolidatedLabel}
+          initialCustomerName={consolidatedCheckout.sessions.find((s) => s.customerName)?.customerName || ''}
+          onCheckoutSuccess={(inv) => {
+            setConsolidatedCheckout(null);
+            resetDrawerState();
+            fetchTables();
+            fetchCombinedRequests();
+            setLastSettledInvoice(inv);
+            setSettledInvoice(inv);
+            setReceiptModalOpen(true);
+            setPrintNotification({ type: 'success', message: 'Consolidated bill settled & sent to printer' });
+          }}
+        />
+      )}
+
+      <TableOpsModal
+        isOpen={tableOpsOpen}
+        onClose={() => setTableOpsOpen(false)}
+        initialTab={tableOpsTab}
+        role="CASHIER"
+        tables={tables}
+        initialSessionId={sessionDetails?.id || null}
+        initialDiningGroupId={sessionDetails?.diningGroupId || selectedTable?.diningGroup?.id || null}
+        combinedRequests={combinedRequests}
+        onSuccess={async (msg) => {
+          await fetchTables();
+          await fetchCombinedRequests();
+          if (selectedTableRef.current) {
+            await loadTableDetails(selectedTableRef.current, true);
+          }
+          if (msg) setPrintNotification({ type: 'success', message: msg });
+        }}
+        onStartConsolidatedCheckout={(preview, reqId) => {
+          setConsolidatedCheckout({ ...preview, requestId: reqId });
+        }}
+      />
 
       {/* Non-blocking Cashier Print Notification Toast */}
       {printNotification && (

@@ -462,7 +462,8 @@ async function createInvoice(companyId, userId, payload, idempotencyKey = null) 
         idempotencyKey: idempotencyKey || `auto-${invoice.id}`,
         tenders,
         customerName,
-        consumeTableSessionId: payload.consumeTableSessionId || null
+        consumeTableSessionId: payload.consumeTableSessionId || null,
+        consumeTableSessionIds: payload.consumeTableSessionIds || null
       });
 
       if (tableSessionId) {
@@ -700,7 +701,7 @@ async function updateDraftInvoiceItems(companyId, userId, invoiceId, payload) {
  * Transactional POS Checkout implementation with advisory locks, idempotency,
  * row locks, tender validation, atomic settlement, and DB trigger reconciliation.
  */
-async function checkoutInvoiceTx(client, { companyId, userId, invoiceId, idempotencyKey, tenders, customerName, consumeTableSessionId = null }) {
+async function checkoutInvoiceTx(client, { companyId, userId, invoiceId, idempotencyKey, tenders, customerName, consumeTableSessionId = null, consumeTableSessionIds = null }) {
   const payloadCanonical = JSON.stringify({ invoiceId, tenders });
   const payloadHash = crypto.createHash('sha256').update(payloadCanonical).digest('hex');
 
@@ -918,7 +919,7 @@ async function checkoutInvoiceTx(client, { companyId, userId, invoiceId, idempot
   }
 
   // Atomically consume inventory for settled invoice items (packaged mapping or recipe BOM)
-  await consumeStockForInvoiceTx(client, { companyId, invoiceId, userId, tableSessionId: consumeTableSessionId || invoice.table_session_id || null });
+  await consumeStockForInvoiceTx(client, { companyId, invoiceId, userId, tableSessionId: consumeTableSessionId || invoice.table_session_id || null, tableSessionIds: consumeTableSessionIds || null });
 
   // Audit event
   await recordAuditEventTx(client, {

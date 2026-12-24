@@ -805,7 +805,31 @@ export const api = {
         body: payload
       });
     },
-    listKots: (sessionId) => request(`/tables/sessions/${sessionId}/kots`)
+    listKots: (sessionId) => request(`/tables/sessions/${sessionId}/kots`),
+    ops: {
+      merge: (data = {}) => request('/tables/ops/merge', { method: 'POST', body: data }),
+      extendGroup: (diningGroupId, data = {}) =>
+        request(`/tables/ops/dining-groups/${encodeURIComponent(diningGroupId)}/extend`, { method: 'POST', body: data }),
+      releaseGroupTable: (diningGroupId, data = {}) =>
+        request(`/tables/ops/dining-groups/${encodeURIComponent(diningGroupId)}/release-table`, { method: 'POST', body: data }),
+      reconfigureGroup: (diningGroupId, data = {}) =>
+        request(`/tables/ops/dining-groups/${encodeURIComponent(diningGroupId)}/reconfigure`, { method: 'POST', body: data }),
+      transferSession: (sessionId, data = {}) =>
+        request(`/tables/ops/sessions/${encodeURIComponent(sessionId)}/transfer`, { method: 'POST', body: data }),
+      previewCombinedBill: (sessionIds = []) =>
+        request('/tables/ops/combined-bill/preview', { method: 'POST', body: { sessionIds } }),
+      requestCombinedBill: (data = {}) =>
+        request('/tables/ops/combined-bill/request', { method: 'POST', body: data }),
+      listCombinedBillRequests: (status = 'PENDING') =>
+        request(`/tables/ops/combined-bill/requests${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+      checkoutCombinedBill: (data = {}, idempotencyKey = null) => {
+        const headers = {};
+        if (idempotencyKey) headers['X-Idempotency-Key'] = idempotencyKey;
+        return request('/tables/ops/combined-bill/checkout', { method: 'POST', headers, body: data });
+      },
+      listHistory: (limit = 50) =>
+        request(`/tables/ops/history?limit=${encodeURIComponent(limit)}`)
+    }
   },
 
   // Staff Users & Roles

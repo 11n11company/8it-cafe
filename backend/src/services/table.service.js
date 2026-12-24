@@ -184,6 +184,65 @@ function buildSessionSummaryFromRow(row) {
  * Lists all restaurant tables for a company with their live statuses,
  * billing groups, active sessions, waiter assignments, order amounts, item counts, and elapsed times.
  */
+async function getActiveDiningGroupsMap(companyId, dbPool = pool) {
+  const res = await dbPool.query(
+    `SELECT dg.id AS dining_group_id,
+            dg.primary_table_id,
+            dg.primary_billing_group_id,
+            dg.table_session_id,
+            dg.display_label,
+            m.table_id,
+            m.billing_group_id,
+            m.is_primary,
+            g.display_label AS member_group_label,
+            t.table_number
+     FROM table_dining_groups dg
+     JOIN table_dining_group_members m ON m.dining_group_id = dg.id AND m.released_at IS NULL
+     JOIN table_billing_groups g ON g.id = m.billing_group_id
+     JOIN restaurant_tables t ON t.id = m.table_id
+     WHERE dg.company_id = $1 AND dg.status = 'ACTIVE'
+     ORDER BY t.table_number ASC, g.group_index ASC`,
+    [companyId]
+  );
+
+  const byGroupId = new Map();
+  for (const r of res.rows) {
+    if (!byGroupId.has(r.dining_group_id)) {
+      byGroupId.set(r.dining_group_id, {
+        id: r.dining_group_id,
+        displayLabel: r.display_label,
+        primaryTableId: r.primary_table_id,
+        primaryBillingGroupId: r.primary_billing_group_id,
+        tableSessionId: r.table_session_id,
+        memberTableIds: [],
+        memberBillingGroupIds: [],
+        memberLabels: []
+      });
+    }
+    const dg = byGroupId.get(r.dining_group_id);
+    if (!dg.memberTableIds.includes(r.table_id)) dg.memberTableIds.push(r.table_id);
+    if (!dg.memberBillingGroupIds.includes(r.billing_group_id)) dg.memberBillingGroupIds.push(r.billing_group_id);
+    dg.memberLabels.push(r.member_group_label);
+  }
+
+  const byBillingGroupId = new Map();
+  const bySessionId = new Map();
+  for (const dg of byGroupId.values()) {
+    if (dg.tableSessionId) bySessionId.set(dg.tableSessionId, dg);
+    for (const bgId of dg.memberBillingGroupIds) {
+      byBillingGroupId.set(bgId, {
+        ...dg,
+        isPrimary: bgId === dg.primaryBillingGroupId
+      });
+    }
+  }
+
+  return { byBillingGroupId, bySessionId };
+}
+
+/**
+ * Lists all active tables for a company with their active dining sessions and summary totals.
+ */
 async function listTables(companyId, dbPool = pool) {
   const result = await dbPool.query(
     `SELECT 
@@ -234,6 +293,7 @@ async function listTables(companyId, dbPool = pool) {
   );
 
   const tablesMap = new Map();
+  const sessionSummaryById = new Map();
 
   for (const row of result.rows) {
     if (!tablesMap.has(row.id)) {
@@ -251,6 +311,9 @@ async function listTables(companyId, dbPool = pool) {
     const tableObj = tablesMap.get(row.id);
     if (row.group_id) {
       const sessionSummary = buildSessionSummaryFromRow(row);
+      if (sessionSummary) {
+        sessionSummaryById.set(sessionSummary.id, sessionSummary);
+      }
       tableObj.billingGroups.push({
         id: row.group_id,
         groupIndex: Number(row.group_index),
@@ -259,6 +322,32 @@ async function listTables(companyId, dbPool = pool) {
         status: sessionSummary ? sessionSummary.status : 'AVAILABLE',
         activeSession: sessionSummary
       });
+    }
+  }
+
+  const { byBillingGroupId } = await getActiveDiningGroupsMap(companyId, dbPool);
+  for (const t of tablesMap.values()) {
+    for (const g of t.billingGroups) {
+      const dg = byBillingGroupId.get(g.id);
+      if (dg) {
+        g.diningGroup = dg;
+        if (!g.activeSession && dg.tableSessionId && sessionSummaryById.has(dg.tableSessionId)) {
+          g.activeSession = {
+            ...sessionSummaryById.get(dg.tableSessionId),
+            isMergedMember: true,
+            diningGroupId: dg.id,
+            diningGroupLabel: dg.displayLabel
+          };
+          g.status = g.activeSession.status;
+        } else if (g.activeSession) {
+          g.activeSession = {
+            ...g.activeSession,
+            isMergedMember: !dg.isPrimary,
+            diningGroupId: dg.id,
+            diningGroupLabel: dg.displayLabel
+          };
+        }
+      }
     }
   }
 
@@ -305,6 +394,7 @@ async function listTables(companyId, dbPool = pool) {
     }
 
     const singleActiveSession = t.billingGroupCount === 1 ? (t.billingGroups[0]?.activeSession || null) : null;
+    const singleDiningGroup = t.billingGroupCount === 1 ? (t.billingGroups[0]?.diningGroup || null) : null;
 
     return {
       ...t,
@@ -313,6 +403,7 @@ async function listTables(companyId, dbPool = pool) {
       occupiedSummary: `${activeGroupCount}/${t.billingGroupCount}`,
       totalOrderAmount: t.billingGroupCount === 1 ? totalOrderAmount.toFixed(2) : null,
       totalOrderedItemsCount: t.billingGroupCount === 1 ? totalOrderedItemsCount : 0,
+      diningGroup: singleDiningGroup,
       activeSession: singleActiveSession,
       menuVisitors: visitorsByTable.get(t.id) || []
     };
@@ -358,14 +449,18 @@ async function getTableById(companyId, tableId, dbPool = pool, options = {}) {
     [tableId, companyId]
   );
 
+  const { byBillingGroupId } = await getActiveDiningGroupsMap(companyId, dbPool);
+
   const billingGroups = groupsRes.rows.map((row) => {
     const summary = buildSessionSummaryFromRow(row);
+    const dg = byBillingGroupId.get(row.group_id) || null;
     return {
       id: row.group_id,
       groupIndex: Number(row.group_index),
       groupSuffix: row.group_suffix || '',
       displayLabel: row.group_display_label,
-      status: summary ? summary.status : 'AVAILABLE',
+      diningGroup: dg,
+      status: summary ? summary.status : (dg?.tableSessionId ? 'OCCUPIED' : 'AVAILABLE'),
       activeSession: summary
     };
   });
@@ -377,31 +472,53 @@ async function getTableById(companyId, tableId, dbPool = pool, options = {}) {
   }
 
   let activeSession = null;
-  if (targetGroup && targetGroup.activeSession) {
-    const s = targetGroup.activeSession;
-    const items = await getSessionItems(companyId, s.id, dbPool);
-    const totalAmount = items.reduce((sum, i) => sum + (Number(i.unitPrice) * i.quantity), 0);
-    const totalItems = items.reduce((sum, i) => sum + i.quantity, 0);
+  const resolvedSessionId = targetGroup?.activeSession?.id || targetGroup?.diningGroup?.tableSessionId || null;
+  if (targetGroup && resolvedSessionId) {
+    let s = targetGroup.activeSession;
+    if (!s) {
+      const sharedRes = await dbPool.query(
+        `SELECT s.id AS session_id, s.billing_group_id, s.group_label_snapshot AS group_label,
+                s.status AS session_status, s.waiter_id, s.customer_name, s.guest_count, s.notes AS session_notes,
+                s.invoice_id, s.started_at, s.bill_requested_at,
+                u.full_name AS waiter_name, u.username AS waiter_username
+         FROM table_sessions s
+         LEFT JOIN users u ON s.waiter_id = u.id
+         WHERE s.id = $1 AND s.company_id = $2 AND s.closed_at IS NULL`,
+        [resolvedSessionId, companyId]
+      );
+      if (sharedRes.rows[0]) {
+        s = buildSessionSummaryFromRow(sharedRes.rows[0]);
+        targetGroup.activeSession = s;
+        targetGroup.status = s.status;
+      }
+    }
+    if (s) {
+      const items = await getSessionItems(companyId, s.id, dbPool);
+      const totalAmount = items.reduce((sum, i) => sum + (Number(i.unitPrice) * i.quantity), 0);
+      const totalItems = items.reduce((sum, i) => sum + i.quantity, 0);
 
-    activeSession = {
-      id: s.id,
-      billingGroupId: targetGroup.id,
-      groupLabel: targetGroup.displayLabel,
-      waiterId: s.waiterId,
-      waiterName: s.waiterName,
-      customerName: s.customerName || null,
-      status: s.status,
-      guestCount: s.guestCount,
-      notes: s.notes,
-      invoiceId: s.invoiceId,
-      startedAt: s.startedAt,
-      billRequestedAt: s.billRequestedAt,
-      timeSinceOrderStarted: s.timeSinceOrderStarted,
-      elapsedMinutes: s.elapsedMinutes,
-      items,
-      totalAmount: totalAmount.toFixed(2),
-      orderedItemsCount: totalItems
-    };
+      activeSession = {
+        id: s.id,
+        billingGroupId: s.billingGroupId || targetGroup.id,
+        groupLabel: targetGroup.diningGroup ? targetGroup.diningGroup.displayLabel : targetGroup.displayLabel,
+        diningGroupId: targetGroup.diningGroup?.id || null,
+        diningGroup: targetGroup.diningGroup || null,
+        waiterId: s.waiterId,
+        waiterName: s.waiterName,
+        customerName: s.customerName || null,
+        status: s.status,
+        guestCount: s.guestCount,
+        notes: s.notes,
+        invoiceId: s.invoiceId,
+        startedAt: s.startedAt,
+        billRequestedAt: s.billRequestedAt,
+        timeSinceOrderStarted: s.timeSinceOrderStarted,
+        elapsedMinutes: s.elapsedMinutes,
+        items,
+        totalAmount: totalAmount.toFixed(2),
+        orderedItemsCount: totalItems
+      };
+    }
   }
 
   const activeGroupCount = billingGroups.filter((g) => Boolean(g.activeSession)).length;
@@ -559,6 +676,22 @@ async function openTableSession(companyId, tableId, waiterId, options = {}, clie
 
     if (activeRes.rows.length > 0) {
       throw new TableError(`${targetGroup.display_label} is already occupied by another session.`, 'TABLE_ALREADY_OCCUPIED', 409);
+    }
+
+    const mergedMemberRes = await dbClient.query(
+      `SELECT dg.id, dg.display_label
+       FROM table_dining_group_members m
+       JOIN table_dining_groups dg ON dg.id = m.dining_group_id
+       WHERE m.billing_group_id = $1 AND m.company_id = $2 AND m.released_at IS NULL AND dg.status = 'ACTIVE'
+       LIMIT 1`,
+      [targetGroup.id, companyId]
+    );
+    if (mergedMemberRes.rows.length > 0) {
+      throw new TableError(
+        `${targetGroup.display_label} is currently part of merged dining group "${mergedMemberRes.rows[0].display_label}".`,
+        'TABLE_IN_MERGED_GROUP',
+        409
+      );
     }
 
     if (!options.allowQrApproval) {
@@ -1492,10 +1625,11 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
 
     // 3. Create and atomically settle customer invoice using billing service
     // Pass counterCode & notes linking Table #
+    const shortTableSnapshot = String(session.table_name || '').slice(0, 20);
     const invoicePayload = {
       orderType: 'DINE_IN',
       consumeTableSessionId: sessionId,
-      tableNumberSnapshot: session.table_name,
+      tableNumberSnapshot: shortTableSnapshot,
       items: itemsPayload,
       tenders,
       counterCode,
@@ -1520,6 +1654,23 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
        WHERE id = $2`,
       [settledInvoice.id, sessionId]
     );
+
+    // Close any active merged dining group linked to this session and release its members
+    const closedDgRes = await client.query(
+      `UPDATE table_dining_groups
+       SET status = 'CLOSED', closed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+       WHERE table_session_id = $1 AND company_id = $2 AND status = 'ACTIVE'
+       RETURNING id`,
+      [sessionId, companyId]
+    );
+    if (closedDgRes.rows.length > 0) {
+      await client.query(
+        `UPDATE table_dining_group_members
+         SET released_at = CURRENT_TIMESTAMP
+         WHERE dining_group_id = ANY($1::uuid[]) AND released_at IS NULL`,
+        [closedDgRes.rows.map((r) => r.id)]
+      );
+    }
 
     // Invalidate any QR guest sessions bound to this closed table session and expire their pending requests
     const closedGsRes = await client.query(
@@ -1556,7 +1707,7 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
            table_session_id = $1,
            table_number_snapshot = $2
        WHERE id = $3`,
-      [sessionId, session.table_name, settledInvoice.id]
+      [sessionId, shortTableSnapshot, settledInvoice.id]
     );
 
     // 5. Link any table KOTs that were missing invoice_id
