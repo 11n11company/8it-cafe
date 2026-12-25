@@ -55,7 +55,7 @@ try {
   }
 
   Write-Host "Applying database migrations..."
-  node backend/src/db/migrate.js
+  node database/migrate.js up
   if ($LASTEXITCODE -ne 0) { throw "Database migration failed." }
 
   Write-Host "Gateway $Mode completed successfully."
