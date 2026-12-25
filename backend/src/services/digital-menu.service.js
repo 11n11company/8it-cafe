@@ -11,6 +11,7 @@ const { pool } = require('../config/database');
 const { recordAuditEvent } = require('./audit.service');
 const { publishEventTx } = require('./realtime-events.service');
 const { normalizeRole } = require('../middleware/authorize');
+const { assertCloudWriteAllowedTx } = require('./hybrid-gateway.service');
 const {
   openTableSession,
   addOrUpdateTableItems,
@@ -258,6 +259,7 @@ async function updateDigitalMenuItem(companyId, userId, productId, data = {}, db
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
     await client.query(
       `UPDATE products
        SET show_on_digital_menu = $1,
@@ -394,6 +396,7 @@ async function regenerateTableQr(companyId, userId, tableId, dbPool = pool) {
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
     const res = await client.query(
       `UPDATE restaurant_tables
        SET qr_token = $1, qr_enabled = TRUE, qr_updated_at = CURRENT_TIMESTAMP
@@ -990,6 +993,7 @@ async function submitCustomerOrderRequest(tableToken, guestToken, { requestedBil
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
 
     // Re-lock guest session & check atomic billing-group reservation/occupancy
     const gsLockRes = await client.query(
@@ -1193,6 +1197,7 @@ async function requestJoinOccupiedGroup(tableToken, guestToken, { billingGroupId
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
     const requestId = crypto.randomUUID();
     const expiryMinutes = Number(row.pending_request_expiry_minutes || 30);
     await client.query(
@@ -1325,6 +1330,7 @@ async function confirmRevisedCustomerOrder(tableToken, guestToken, requestId, db
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
     const reqRes = await client.query(
       `SELECT id, status FROM qr_order_requests
        WHERE id = $1 AND company_id = $2 AND qr_guest_session_id = $3
@@ -1369,6 +1375,7 @@ async function cancelCustomerOrderRequest(tableToken, guestToken, requestId, dbP
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
     const reqRes = await client.query(
       `SELECT id, status FROM qr_order_requests
        WHERE id = $1 AND company_id = $2 AND qr_guest_session_id = $3
@@ -1452,6 +1459,7 @@ async function approveQrOrderRequest(companyId, waiterId, waiterRole, requestId,
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
 
     // 1. Lock the QR order request row to prevent concurrent duplicate waiter approvals
     const reqRes = await client.query(
@@ -1725,6 +1733,7 @@ async function reviseQrOrderRequest(companyId, waiterId, waiterRole, requestId, 
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
     const reqRes = await client.query(
       `SELECT id, status, qr_guest_session_id, table_id
        FROM qr_order_requests
@@ -1808,6 +1817,7 @@ async function rejectQrOrderRequest(companyId, waiterId, waiterRole, requestId, 
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
     const reqRes = await client.query(
       `SELECT id, status, qr_guest_session_id, table_id
        FROM qr_order_requests
@@ -1972,6 +1982,7 @@ async function requestWaiterServiceCall(tableToken, guestToken = null, { idempot
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
 
     // Cooldown check: also prevent rapid-fire resolved->new spam within cooldown window
     const existingRes = await findExistingActive(client);
@@ -2132,6 +2143,7 @@ async function acknowledgeServiceCall(companyId, waiterId, waiterRole, callId, d
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
     const upd = await client.query(
       `UPDATE waiter_service_calls
        SET status = 'ACKNOWLEDGED',
@@ -2180,6 +2192,7 @@ async function resolveServiceCall(companyId, waiterId, waiterRole, callId, dbPoo
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
     const upd = await client.query(
       `UPDATE waiter_service_calls
        SET status = 'RESOLVED',

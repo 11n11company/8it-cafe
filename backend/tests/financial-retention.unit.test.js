@@ -55,7 +55,9 @@ describe('Financial Retention Service & Migration 041 Unit Tests', () => {
 
     assert.strictEqual(result.alreadyArchived, true);
     assert.strictEqual(result.retainedRecordId, 'ret-1');
-    assert.strictEqual(queries.length, 1);
+    assert.strictEqual(queries.length, 2);
+    assert.ok(queries[0].sql.includes('pg_advisory_xact_lock'));
+    assert.ok(queries[1].sql.includes('FROM retained_financial_records'));
   });
 
   it('should reject archiving PENDING operational invoices', async () => {

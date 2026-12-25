@@ -7,6 +7,7 @@
 const { pool } = require('../config/database');
 const { recordAuditEventTx } = require('./audit.service');
 const { publishEventTx } = require('./realtime-events.service');
+const { maybeEnqueueLocalOutboxTx } = require('./hybrid-sync.service');
 
 class InventoryError extends Error {
   constructor(message, code = 'INVENTORY_ERROR', statusCode = 400) {
@@ -1142,6 +1143,16 @@ async function recordStockMovementTx(client, {
       balanceAfter: toDecimalString(newQty, 4)
     }
   });
+
+  if (movementType !== 'SALE') {
+    await maybeEnqueueLocalOutboxTx(client, {
+      companyId,
+      aggregateType: 'STOCK_MOVEMENT',
+      aggregateId: ledRes.rows[0].id,
+      operationType: 'STOCK_MOVEMENT_SYNC',
+      payload: { movement: ledRes.rows[0] }
+    });
+  }
 
   return ledRes.rows[0];
 }

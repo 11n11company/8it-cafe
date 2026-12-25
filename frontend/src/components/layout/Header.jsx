@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { Badge } from '../common/Badge';
+import { GatewayStatusBadge } from '../common/GatewayStatusBadge';
 import { useFullscreen } from '../../hooks/useFullscreen';
 import { Banknote, BarChart3, ExternalLink, LogOut, Maximize, Minimize, Package, ReceiptText, Settings, ShoppingCart, Users, UtensilsCrossed } from 'lucide-react';
 
@@ -166,6 +167,7 @@ export function Header({ currentView, setView, onOpenSwitchCashier, onOpenInvoic
 
       {/* Cashier Status, Clock & Actions */}
       <div className="header-right">
+        <GatewayStatusBadge />
         {/* Fullscreen Mode (Tablet POS Kiosk) */}
         <button
           type="button"

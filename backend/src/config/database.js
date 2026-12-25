@@ -7,6 +7,7 @@ const { Pool } = require('pg');
 const { config } = require('./env');
 const logger = require('../utils/logger');
 const { assertSafeTestDatabase } = require('./test-db-guard');
+const { assertLocalGatewayDatabaseSafety } = require('./runtime-mode');
 
 /**
  * Creates a configured PostgreSQL connection pool instance.
@@ -29,6 +30,7 @@ function createPool(overrideConfig = {}) {
   if (isTest) {
     assertSafeTestDatabase(poolConfig);
   }
+  assertLocalGatewayDatabaseSafety(poolConfig);
 
   const pool = new Pool(poolConfig);
 

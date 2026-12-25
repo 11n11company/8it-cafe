@@ -12,6 +12,8 @@ const { dispatchKotToKitchenPrinters, dispatchCancellationKot } = require('./kot
 const { normalizeRole } = require('../middleware/authorize');
 const { publishEventTx } = require('./realtime-events.service');
 const { syncOrderLineReservationTx, releaseOrderLineReservationTx } = require('./stock-lifecycle.service');
+const { assertCloudWriteAllowedTx } = require('./hybrid-gateway.service');
+const { maybeEnqueueLocalOutboxTx } = require('./hybrid-sync.service');
 
 class TableError extends Error {
   constructor(message, code = 'TABLE_ERROR', statusCode = 400) {
@@ -619,6 +621,7 @@ async function openTableSession(companyId, tableId, waiterId, options = {}, clie
 
   try {
     if (shouldCommit) await dbClient.query('BEGIN');
+    await assertCloudWriteAllowedTx(dbClient, companyId);
 
     // 1. Lock table row to eliminate race conditions
     const tableRes = await dbClient.query(
@@ -763,6 +766,14 @@ async function openTableSession(companyId, tableId, waiterId, options = {}, clie
       }
     });
 
+    await maybeEnqueueLocalOutboxTx(dbClient, {
+      companyId,
+      aggregateType: 'TABLE_SESSION',
+      aggregateId: session.id,
+      operationType: 'TABLE_SESSION_SYNC',
+      payload: { session, billingGroup: targetGroup }
+    });
+
     if (shouldCommit) await dbClient.query('COMMIT');
 
     return {
@@ -800,6 +811,7 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
 
   try {
     if (shouldCommit) await dbClient.query('BEGIN');
+    await assertCloudWriteAllowedTx(dbClient, companyId);
 
     // 1. Lock and validate session
     const sessionRes = await dbClient.query(
@@ -1188,6 +1200,7 @@ async function sendKotForTableSession(companyId, sessionId, waiterId, idempotenc
 
   try {
     if (shouldCommit) await dbClient.query('BEGIN');
+    await assertCloudWriteAllowedTx(dbClient, companyId);
 
     // 1. Concurrency lock on session (Requirement E)
     const sessionLockHash = crypto.createHash('sha256').update(`${companyId}:session:${sessionId}`).digest().readInt32BE(0);
@@ -1471,6 +1484,18 @@ async function sendKotForTableSession(companyId, sessionId, waiterId, idempotenc
       tableSessionId: sessionId,
       payload: { sessionId, status: 'KOT_SENT' }
     });
+
+    const kotRowRes = await dbClient.query(`SELECT * FROM kots WHERE id = $1 AND company_id = $2`, [kotId, companyId]);
+    if (kotRowRes.rows.length > 0) {
+      const kotItemsRes = await dbClient.query(`SELECT * FROM kot_items WHERE kot_id = $1`, [kotId]);
+      await maybeEnqueueLocalOutboxTx(dbClient, {
+        companyId,
+        aggregateType: 'KOT',
+        aggregateId: kotId,
+        operationType: 'KOT_SYNC',
+        payload: { kot: kotRowRes.rows[0], items: kotItemsRes.rows }
+      });
+    }
 
     if (shouldCommit) await dbClient.query('COMMIT');
 
@@ -2455,6 +2480,18 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
       tableSessionId: sessionId,
       payload: { sessionId, status: responsePayload.sessionStatus || 'CANCELLED' }
     });
+
+    const sessRowRes = await client.query(`SELECT * FROM table_sessions WHERE id = $1 AND company_id = $2`, [sessionId, companyId]);
+    if (sessRowRes.rows.length > 0) {
+      const sessItemsRes = await client.query(`SELECT * FROM table_session_items WHERE session_id = $1`, [sessionId]);
+      await maybeEnqueueLocalOutboxTx(client, {
+        companyId,
+        aggregateType: 'TABLE_SESSION',
+        aggregateId: sessionId,
+        operationType: 'TABLE_SESSION_SYNC',
+        payload: { session: sessRowRes.rows[0], items: sessItemsRes.rows }
+      });
+    }
 
     await client.query('COMMIT');
     return responsePayload;
