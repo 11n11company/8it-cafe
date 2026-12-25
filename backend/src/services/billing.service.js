@@ -13,6 +13,8 @@ const { calculateLineTax, resolvePlaceOfSupply } = require('./gst-calculation.se
 const { stringToPaise, paiseToString, roundDiv } = require('../utils/tax-decimal');
 const { consumeStockForInvoiceTx, recordStockMovementTx } = require('./inventory.service');
 const kotService = require('./kot.service');
+const { assertCloudWriteAllowedTx } = require('./hybrid-gateway.service');
+const { maybeEnqueueLocalOutboxTx } = require('./hybrid-sync.service');
 const {
   archiveGenuineInvoiceTx,
   resolveFinancialInvoiceParent,
@@ -315,6 +317,7 @@ async function createInvoice(companyId, userId, payload, idempotencyKey = null) 
   };
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
 
     // 1. Fetch user and company snapshots
     const userRes = await client.query(
@@ -588,6 +591,7 @@ async function updateDraftInvoiceItems(companyId, userId, invoiceId, payload) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
 
     // 1. Lock invoice
     const invRes = await client.query(
@@ -995,6 +999,27 @@ async function checkoutInvoiceTx(client, { companyId, userId, invoiceId, idempot
     payload: { reason: 'sale.completed', invoiceId }
   });
 
+  // Enqueue atomic INVOICE_BUNDLE_SYNC when running on a local gateway
+  const invBundleRes = await client.query(`SELECT * FROM invoices WHERE id = $1`, [invoiceId]);
+  const itemsBundleRes = await client.query(`SELECT * FROM invoice_items WHERE invoice_id = $1`, [invoiceId]);
+  const paymentsBundleRes = await client.query(`SELECT * FROM payments WHERE invoice_id = $1`, [invoiceId]);
+  const closedIds = Array.isArray(consumeTableSessionIds) && consumeTableSessionIds.length > 0
+    ? consumeTableSessionIds
+    : (consumeTableSessionId ? [consumeTableSessionId] : (invoice.table_session_id ? [invoice.table_session_id] : []));
+  await maybeEnqueueLocalOutboxTx(client, {
+    companyId,
+    transactionGroupId: invoiceId,
+    aggregateType: 'INVOICE',
+    aggregateId: invoiceId,
+    operationType: 'INVOICE_BUNDLE_SYNC',
+    payload: {
+      invoice: invBundleRes.rows[0],
+      items: itemsBundleRes.rows,
+      payments: paymentsBundleRes.rows,
+      closedSessionIds: closedIds
+    }
+  });
+
   return {
     statusCode: 200,
     body: responsePayload,
@@ -1016,6 +1041,7 @@ async function checkoutInvoice(companyId, userId, invoiceId, payload, idempotenc
   let result;
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
     result = await checkoutInvoiceTx(client, {
       companyId,
       userId,
@@ -1072,6 +1098,7 @@ async function voidInvoice(companyId, userId, invoiceId, payload) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
 
     const invRes = await client.query(
       `SELECT id, invoice_number, payment_status, is_active
@@ -1209,6 +1236,7 @@ async function deleteInvoice(companyId, userId, invoiceId, payload = {}) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
 
     // 1. Lock operational invoice FIRST (canonical lock order)
     const invRes = await client.query(
@@ -1589,6 +1617,7 @@ async function restoreInvoice(companyId, userId, invoiceId, payload = {}) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
 
     const invRes = await client.query(
       `SELECT id, invoice_number, payment_status, grand_total, is_active, is_deleted, created_at
@@ -1685,6 +1714,7 @@ async function adminUpdateInvoice(companyId, userId, invoiceId, payload = {}) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
 
     // 1. Fetch & lock invoice for tenant
     const invRes = await client.query(
@@ -1947,6 +1977,7 @@ async function refundInvoice(companyId, userId, invoiceId, payload, idempotencyK
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
 
     // Advisory lock & check on idempotency key if provided
     if (idempotencyKey) {
@@ -2443,6 +2474,7 @@ async function recordPartialPayment({ companyId, userId, invoiceId, payment, ide
   };
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
 
     // Advisory lock if idempotencyKey provided
     if (idempotencyKey) {
@@ -2960,6 +2992,7 @@ async function closeCashierShift({ companyId, cashierId, shiftId = null, actualC
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
 
     let shift;
     if (shiftId) {
@@ -3082,6 +3115,7 @@ async function changePaymentMode(companyId, userId, invoiceId, payload = {}) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
 
     // 1. Lock invoice
     const invRes = await client.query(

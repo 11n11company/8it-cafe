@@ -18,6 +18,8 @@ const net = require('net');
 const { pool } = require('../config/database');
 const { signAgentToken, decodeToken } = require('../utils/jwt');
 const { publishEventTx, publishEventBestEffort } = require('./realtime-events.service');
+const { getLocalGatewayPrintOwnershipTx } = require('./hybrid-sync.service');
+const { getRuntimeMode } = require('../config/runtime-mode');
 
 class PrinterError extends Error {
   constructor(message, code = 'PRINTER_ERROR', statusCode = 400) {
@@ -468,7 +470,7 @@ async function recordHeartbeat({ agentId, companyId, ipAddress }) {
  *  - Computes lease duration from batch size, connect/write/status timeouts.
  *  - Generates a cryptographically unique claim_token per lease.
  */
-async function claimNextPrintJobs({ companyId, agentId, agentDeviceType = 'CASHIER_TABLET', printerId = null, printerRole = null, limit = 5, requestedLeaseSeconds = null }) {
+async function claimNextPrintJobs({ companyId, agentId, agentDeviceType = 'CASHIER_TABLET', printerId = null, printerRole = null, limit = 5, requestedLeaseSeconds = null, ownershipMode = null }) {
   const requestedLimit = Math.min(Math.max(parseInt(limit, 10) || 5, 1), 20);
   if (printerId !== null && printerId !== undefined && !isUuid(printerId)) {
     throw new PrinterError('Printer not found.', 'PRINTER_NOT_FOUND', 404);
@@ -562,6 +564,8 @@ async function claimNextPrintJobs({ companyId, agentId, agentDeviceType = 'CASHI
       );
     }
 
+    const expectedOwnership = ownershipMode || (getRuntimeMode() === 'CLOUD_SERVER' ? 'CLOUD' : 'LOCAL_GATEWAY');
+
     // 2. Select eligible jobs (PENDING or recovered CLAIMED with expired lease)
     // Fetch maxLimit + 1 to determine hasMore without an extra COUNT query.
     const candidatesRes = await client.query(
@@ -569,7 +573,7 @@ async function claimNextPrintJobs({ companyId, agentId, agentDeviceType = 'CASHI
        FROM print_jobs pj
        JOIN printers p ON p.id = pj.printer_id
        WHERE pj.company_id = $1
-         AND COALESCE(pj.ownership_mode, 'CLOUD') = 'CLOUD'
+         AND COALESCE(pj.ownership_mode, 'CLOUD') = $6
          AND ($2::uuid IS NULL OR pj.printer_id = $2)
          AND ($5::text IS NULL OR p.printer_role = $5)
          AND (
@@ -596,7 +600,7 @@ async function claimNextPrintJobs({ companyId, agentId, agentDeviceType = 'CASHI
        ORDER BY pj.created_at ASC, pj.id ASC
        LIMIT $3
        FOR UPDATE OF pj SKIP LOCKED`,
-      [companyId, printerId, maxLimit + 1, isWaiter, normalizedRole]
+      [companyId, printerId, maxLimit + 1, isWaiter, normalizedRole, expectedOwnership]
     );
 
     if (candidatesRes.rows.length === 0) {
@@ -1224,11 +1228,23 @@ async function enqueueReceiptPrintJob(dbClientOrPool, { companyId, invoiceId, us
     footer: "Please consume food within two hours.\nThank you for visiting! Have a wonderful day."
   };
 
+  const ownership = await getLocalGatewayPrintOwnershipTx(db);
+
   await db.query(
     `INSERT INTO print_jobs (
-       id, company_id, invoice_id, printer_id, payload, job_type, status, attempts_count, created_at
-     ) VALUES ($1, $2, $3, $4, $5, 'RECEIPT', 'PENDING', 0, clock_timestamp())`,
-    [printJobId, companyId, invoiceId, printer.id, JSON.stringify(receiptPayload)]
+       id, company_id, invoice_id, printer_id, payload, job_type, status, attempts_count,
+       ownership_mode, origin_gateway_id, local_print_job_id, created_at
+     ) VALUES ($1, $2, $3, $4, $5, 'RECEIPT', 'PENDING', 0, $6, $7, $8, clock_timestamp())`,
+    [
+      printJobId,
+      companyId,
+      invoiceId,
+      printer.id,
+      JSON.stringify(receiptPayload),
+      ownership.ownershipMode,
+      ownership.originGatewayId,
+      ownership.ownershipMode === 'LOCAL_GATEWAY' ? printJobId : null
+    ]
   );
 
   await publishEventTx(db, {

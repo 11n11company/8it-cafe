@@ -8,6 +8,7 @@
 
 const crypto = require('crypto');
 const { pool } = require('../config/database');
+const { getRuntimeMode } = require('../config/runtime-mode');
 const { hashPin, verifyPin } = require('../utils/pin');
 const { recordAuditEventTx } = require('./audit.service');
 
@@ -688,13 +689,32 @@ async function activateOutletHybridMode(companyId, outletId, actorUserId = null,
     }
 
     const snapRes = await client.query(
-      `SELECT id FROM provisioning_snapshots
+      `SELECT id, completed_at FROM provisioning_snapshots
        WHERE company_id = $1 AND outlet_id = $2 AND gateway_id = $3 AND status = 'COMPLETED'
        ORDER BY completed_at DESC LIMIT 1`,
       [companyId, outletId, cfg.active_gateway_id]
     );
     if (snapRes.rows.length === 0) {
       throw new HybridError('Cannot activate HYBRID_ACTIVE before completing initial provisioning.', 'PROVISIONING_REQUIRED', 409);
+    }
+
+    const lockKey = crypto.createHash('sha256').update(`hybrid_outlet:${companyId}:${outletId}`).digest().readInt32BE(0);
+    await client.query('SELECT pg_advisory_xact_lock($1)', [lockKey]);
+
+    const snapTime = snapRes.rows[0].completed_at;
+    const staleCloudWrites = await client.query(
+      `SELECT
+         (SELECT COUNT(*)::int FROM invoices WHERE company_id = $1 AND created_at > $2) +
+         (SELECT COUNT(*)::int FROM table_sessions WHERE company_id = $1 AND created_at > $2) +
+         (SELECT COUNT(*)::int FROM kots WHERE company_id = $1 AND created_at > $2) AS cnt`,
+      [companyId, snapTime]
+    );
+    if (Number(staleCloudWrites.rows[0]?.cnt || 0) > 0) {
+      throw new HybridError(
+        'Cloud transactions were committed after the latest provisioning snapshot. Re-provision before activating.',
+        'SNAPSHOT_STALE_CLOUD_WRITES_DETECTED',
+        409
+      );
     }
 
     const cpRes = await client.query(`SELECT 1 FROM sync_checkpoints WHERE gateway_id = $1`, [cfg.active_gateway_id]);
@@ -755,11 +775,45 @@ async function activateOutletHybridMode(companyId, outletId, actorUserId = null,
   }
 }
 
+/**
+ * Transactional single-writer authority check.
+ * Must be called inside operational write transactions on CLOUD_SERVER so no race condition
+ * can occur between cloud writes and gateway activation.
+ */
+async function assertCloudWriteAllowedTx(client, companyId, outletId = null) {
+  if (getRuntimeMode() !== 'CLOUD_SERVER' || !companyId) return;
+
+  const res = outletId
+    ? await client.query(
+        `SELECT outlet_id FROM outlet_hybrid_configs
+         WHERE company_id = $1 AND outlet_id = $2 AND hybrid_mode_enabled = TRUE AND authority_mode = 'HYBRID_ACTIVE'
+         LIMIT 1 FOR SHARE`,
+        [companyId, outletId]
+      )
+    : await client.query(
+        `SELECT ohc.outlet_id
+         FROM outlet_hybrid_configs ohc
+         JOIN outlets o ON o.id = ohc.outlet_id
+         WHERE ohc.company_id = $1 AND ohc.hybrid_mode_enabled = TRUE AND ohc.authority_mode = 'HYBRID_ACTIVE' AND o.is_default = TRUE
+         LIMIT 1 FOR SHARE`,
+        [companyId]
+      );
+
+  if (res.rows.length > 0) {
+    throw new HybridError(
+      'This outlet is operating under Local Gateway authority. Operational writes must be performed on the local POS gateway.',
+      'HYBRID_LOCAL_AUTHORITY_ACTIVE',
+      409
+    );
+  }
+}
+
 module.exports = {
   HybridError,
   getOutletHybridConfig,
   configureOutletHybridMode,
   activateOutletHybridMode,
+  assertCloudWriteAllowedTx,
   createEnrollmentToken,
   enrollGateway,
   authenticateGateway,

@@ -249,43 +249,43 @@ async function applyProvisioningSnapshotToLocalDb(
 
     for (const cat of snapshot.categories || []) {
       await client.query(
-        `INSERT INTO categories (id, company_id, name, is_active)
-         VALUES ($1, $2, $3, $4)
+        `INSERT INTO categories (id, company_id, brand_id, name, is_active)
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, is_active = EXCLUDED.is_active`,
-        [cat.id, cat.company_id, cat.name, cat.is_active]
+        [cat.id, cat.company_id, cat.brand_id, cat.name, cat.is_active]
       );
     }
 
     for (const tr of snapshot.taxRates || []) {
       await client.query(
-        `INSERT INTO tax_rates (id, company_id, name, rate, cgst_rate, sgst_rate, is_active)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, rate = EXCLUDED.rate, is_active = EXCLUDED.is_active`,
-        [tr.id, tr.company_id, tr.name, tr.rate, tr.cgst_rate || 0, tr.sgst_rate || 0, tr.is_active]
+        `INSERT INTO tax_rates (id, company_id, name, rate_percentage, cgst_rate, sgst_rate, igst_rate, is_active)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, rate_percentage = EXCLUDED.rate_percentage, is_active = EXCLUDED.is_active`,
+        [tr.id, tr.company_id, tr.name, tr.rate_percentage, tr.cgst_rate || 0, tr.sgst_rate || 0, tr.igst_rate || 0, tr.is_active]
       );
     }
 
     for (const p of snapshot.products || []) {
       await client.query(
-        `INSERT INTO products (id, company_id, brand_id, category_id, tax_rate_id, name, base_price, is_active)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `INSERT INTO products (id, company_id, brand_id, category_id, tax_rate_id, sku, name, base_price, is_active)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (id) DO UPDATE SET
            name = EXCLUDED.name,
            base_price = EXCLUDED.base_price,
            is_active = EXCLUDED.is_active`,
-        [p.id, p.company_id, p.brand_id, p.category_id, p.tax_rate_id, p.name, p.base_price, p.is_active]
+        [p.id, p.company_id, p.brand_id, p.category_id, p.tax_rate_id, p.sku, p.name, p.base_price, p.is_active]
       );
     }
 
     for (const t of snapshot.restaurantTables || []) {
       await client.query(
-        `INSERT INTO restaurant_tables (id, company_id, table_number, table_name, capacity, billing_group_count, is_active)
+        `INSERT INTO restaurant_tables (id, company_id, table_number, name, capacity, billing_group_count, is_active)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (id) DO UPDATE SET
-           table_name = EXCLUDED.table_name,
+           name = EXCLUDED.name,
            billing_group_count = EXCLUDED.billing_group_count,
            is_active = EXCLUDED.is_active`,
-        [t.id, t.company_id, t.table_number, t.table_name, t.capacity || 4, t.billing_group_count || 1, t.is_active]
+        [t.id, t.company_id, t.table_number, t.name, t.capacity || 4, t.billing_group_count || 1, t.is_active]
       );
     }
 

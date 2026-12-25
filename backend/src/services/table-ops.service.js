@@ -17,6 +17,7 @@ const { TableError } = require('./table.service');
 const { createInvoice, calculateCartPreview } = require('./billing.service');
 const { recordAuditEvent } = require('./audit.service');
 const { publishEventTx } = require('./realtime-events.service');
+const { getLocalGatewayPrintOwnershipTx } = require('./hybrid-sync.service');
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -1015,13 +1016,19 @@ async function transferTableSession(companyId, sessionId, { targetTableId, targe
           }
         ]
       };
+      const ownership = await getLocalGatewayPrintOwnershipTx(client);
+      const transferJobId = require('crypto').randomUUID();
       await client.query(
-        `INSERT INTO print_jobs (company_id, printer_id, job_type, payload, status, attempts_count, created_at)
-         VALUES ($1, $2, 'KOT', $3::jsonb, 'PENDING', 0, clock_timestamp())`,
+        `INSERT INTO print_jobs (id, company_id, printer_id, job_type, payload, status, attempts_count, ownership_mode, origin_gateway_id, local_print_job_id, created_at)
+         VALUES ($1, $2, $3, 'KOT', $4::jsonb, 'PENDING', 0, $5, $6, $7, clock_timestamp())`,
         [
+          transferJobId,
           companyId,
           printerRes.rows[0].id,
-          JSON.stringify(transferNoticePayload)
+          JSON.stringify(transferNoticePayload),
+          ownership.ownershipMode,
+          ownership.originGatewayId,
+          ownership.ownershipMode === 'LOCAL_GATEWAY' ? transferJobId : null
         ]
       );
     }

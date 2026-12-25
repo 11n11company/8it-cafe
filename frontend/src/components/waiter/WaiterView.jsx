@@ -9,6 +9,7 @@ import { WaiterOrderScreen } from './WaiterOrderScreen';
 import { WaiterIncomingOrdersModal } from './WaiterIncomingOrdersModal';
 import { WaiterServiceCallsModal } from './WaiterServiceCallsModal';
 import { useFullscreen } from '../../hooks/useFullscreen';
+import { GatewayStatusBadge } from '../common/GatewayStatusBadge';
 import { Maximize, Minimize, Bell, BellRing } from 'lucide-react';
 
 function playSoftServiceChime() {
@@ -319,6 +320,7 @@ export function WaiterView() {
         </div>
 
         <div className="header-user-wrap">
+          <GatewayStatusBadge />
           <button
             type="button"
             onClick={() => { setServiceCallsModalOpen(true); fetchServiceCalls(); }}

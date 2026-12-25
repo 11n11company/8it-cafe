@@ -381,7 +381,16 @@ export const api = {
     setupPin: (pin) =>
       request('/auth/pin/setup', { method: 'POST', body: { pin } }),
     changePin: (currentPin, newPin) =>
-      request('/auth/pin/change', { method: 'POST', body: { currentPin, newPin } })
+      request('/auth/pin/change', { method: 'POST', body: { currentPin, newPin } }),
+    offlineLogin: (username, pin, companyId) => {
+      const body = { username, pin };
+      if (companyId) body.companyId = companyId;
+      return request('/auth/offline-login', { method: 'POST', body });
+    }
+  },
+
+  gateway: {
+    getDiagnostics: () => request('/gateway/diagnostics', { noRetry: true })
   },
 
   // Company Profile

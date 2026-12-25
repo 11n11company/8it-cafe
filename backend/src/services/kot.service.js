@@ -7,6 +7,7 @@
 const crypto = require('crypto');
 const { pool } = require('../config/database');
 const { publishEventTx } = require('./realtime-events.service');
+const { getLocalGatewayPrintOwnershipTx } = require('./hybrid-sync.service');
 
 class KotError extends Error {
   constructor(message, code = 'KOT_ERROR', statusCode = 400) {
@@ -179,11 +180,23 @@ async function dispatchKotToKitchenPrinters(client, {
     const printerLockHash = crypto.createHash('sha256').update(`${companyId}:printer_enqueue:${targetPrinterId}`).digest().readInt32BE(0);
     await client.query('SELECT pg_advisory_xact_lock($1)', [printerLockHash]);
 
+    const ownership = await getLocalGatewayPrintOwnershipTx(client);
+
     await client.query(
       `INSERT INTO print_jobs (
-         id, company_id, kot_id, printer_id, payload, job_type, status, attempts_count, created_at
-       ) VALUES ($1, $2, $3, $4, $5, 'KOT', 'PENDING', 0, clock_timestamp())`,
-      [printJobId, companyId, kotId, targetPrinterId, JSON.stringify(jobPayload)]
+         id, company_id, kot_id, printer_id, payload, job_type, status, attempts_count,
+         ownership_mode, origin_gateway_id, local_print_job_id, created_at
+       ) VALUES ($1, $2, $3, $4, $5, 'KOT', 'PENDING', 0, $6, $7, $8, clock_timestamp())`,
+      [
+        printJobId,
+        companyId,
+        kotId,
+        targetPrinterId,
+        JSON.stringify(jobPayload),
+        ownership.ownershipMode,
+        ownership.originGatewayId,
+        ownership.ownershipMode === 'LOCAL_GATEWAY' ? printJobId : null
+      ]
     );
 
     createdJobs.push({

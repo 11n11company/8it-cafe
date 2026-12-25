@@ -12,6 +12,8 @@ const { dispatchKotToKitchenPrinters, dispatchCancellationKot } = require('./kot
 const { normalizeRole } = require('../middleware/authorize');
 const { publishEventTx } = require('./realtime-events.service');
 const { syncOrderLineReservationTx, releaseOrderLineReservationTx } = require('./stock-lifecycle.service');
+const { assertCloudWriteAllowedTx } = require('./hybrid-gateway.service');
+const { maybeEnqueueLocalOutboxTx } = require('./hybrid-sync.service');
 
 class TableError extends Error {
   constructor(message, code = 'TABLE_ERROR', statusCode = 400) {
@@ -619,6 +621,7 @@ async function openTableSession(companyId, tableId, waiterId, options = {}, clie
 
   try {
     if (shouldCommit) await dbClient.query('BEGIN');
+    await assertCloudWriteAllowedTx(dbClient, companyId);
 
     // 1. Lock table row to eliminate race conditions
     const tableRes = await dbClient.query(
@@ -800,6 +803,7 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
 
   try {
     if (shouldCommit) await dbClient.query('BEGIN');
+    await assertCloudWriteAllowedTx(dbClient, companyId);
 
     // 1. Lock and validate session
     const sessionRes = await dbClient.query(
@@ -1188,6 +1192,7 @@ async function sendKotForTableSession(companyId, sessionId, waiterId, idempotenc
 
   try {
     if (shouldCommit) await dbClient.query('BEGIN');
+    await assertCloudWriteAllowedTx(dbClient, companyId);
 
     // 1. Concurrency lock on session (Requirement E)
     const sessionLockHash = crypto.createHash('sha256').update(`${companyId}:session:${sessionId}`).digest().readInt32BE(0);

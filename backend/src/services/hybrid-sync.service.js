@@ -4,6 +4,7 @@
 
 const crypto = require('crypto');
 const { pool } = require('../config/database');
+const { getRuntimeMode } = require('../config/runtime-mode');
 const { HybridError } = require('./hybrid-gateway.service');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -110,6 +111,66 @@ async function enqueueOutboxOperationTx(client, {
     ]
   );
   return res.rows[0];
+}
+
+/**
+ * Returns local gateway print ownership metadata when running on a provisioned LOCAL_GATEWAY or TEST_GATEWAY.
+ * On CLOUD_SERVER, returns { ownershipMode: 'CLOUD', originGatewayId: null }.
+ */
+async function getLocalGatewayPrintOwnershipTx(client) {
+  if (getRuntimeMode() === 'CLOUD_SERVER') {
+    return { ownershipMode: 'CLOUD', originGatewayId: null };
+  }
+  try {
+    const st = await client.query(`SELECT gateway_id FROM local_gateway_state WHERE id = 1`);
+    if (st.rows.length > 0) {
+      return { ownershipMode: 'LOCAL_GATEWAY', originGatewayId: st.rows[0].gateway_id };
+    }
+  } catch {
+    // local_gateway_state may not exist on pre-059 or non-gateway setups
+  }
+  return { ownershipMode: 'CLOUD', originGatewayId: null };
+}
+
+/**
+ * Conditionally enqueues an outbox operation inside the caller's PostgreSQL transaction
+ * ONLY when running on a provisioned LOCAL_GATEWAY / TEST_GATEWAY.
+ * On CLOUD_SERVER, this is a zero-cost no-op.
+ */
+async function maybeEnqueueLocalOutboxTx(client, {
+  operationId = crypto.randomUUID(),
+  companyId,
+  transactionGroupId = null,
+  aggregateType,
+  aggregateId,
+  operationType,
+  payload = {},
+  dependencyOperationIds = []
+}) {
+  if (getRuntimeMode() === 'CLOUD_SERVER' || !companyId || !aggregateId) return null;
+  let st;
+  try {
+    st = await client.query(`SELECT gateway_id, company_id, outlet_id, authority_generation FROM local_gateway_state WHERE id = 1`);
+  } catch {
+    return null;
+  }
+  if (st.rows.length === 0) return null;
+  const gw = st.rows[0];
+  if (gw.company_id !== companyId) return null;
+
+  return enqueueOutboxOperationTx(client, {
+    operationId,
+    companyId,
+    outletId: gw.outlet_id,
+    gatewayId: gw.gateway_id,
+    authorityGeneration: Number(gw.authority_generation || 1),
+    transactionGroupId,
+    aggregateType,
+    aggregateId,
+    operationType,
+    payload,
+    dependencyOperationIds
+  });
 }
 
 /**
@@ -228,6 +289,215 @@ const SYNC_OPERATION_HANDLERS = {
     },
     async apply() {
       return { applied: true };
+    }
+  },
+
+  TABLE_SESSION_SYNC: {
+    validate(op) {
+      const s = op.payload?.session;
+      if (!s || typeof s !== 'object') {
+        throw new HybridError('TABLE_SESSION_SYNC requires payload.session.', 'INVALID_PAYLOAD', 400);
+      }
+      assertUuid(s.id, 'payload.session.id');
+      assertUuid(s.table_id, 'payload.session.table_id');
+    },
+    async apply(client, op, gateway) {
+      const s = op.payload.session;
+      await client.query(
+        `INSERT INTO table_sessions (
+           id, company_id, table_id, billing_group_id, waiter_id, status,
+           customer_name, group_label_snapshot, opened_at, closed_at, updated_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, clock_timestamp()), $10::timestamptz, clock_timestamp())
+         ON CONFLICT (id) DO UPDATE SET
+           status = EXCLUDED.status,
+           customer_name = COALESCE(EXCLUDED.customer_name, table_sessions.customer_name),
+           closed_at = COALESCE(EXCLUDED.closed_at, table_sessions.closed_at),
+           updated_at = clock_timestamp()`,
+        [
+          s.id,
+          gateway.companyId,
+          s.table_id,
+          s.billing_group_id || null,
+          s.waiter_id,
+          s.status || 'OCCUPIED',
+          s.customer_name || null,
+          s.group_label_snapshot || null,
+          s.opened_at || null,
+          s.closed_at || null
+        ]
+      );
+      return { applied: true, sessionId: s.id };
+    }
+  },
+
+  TABLE_OP_SYNC: {
+    validate(op) {
+      const h = op.payload?.history;
+      if (!h || typeof h !== 'object' || !h.operation_type) {
+        throw new HybridError('TABLE_OP_SYNC requires payload.history.', 'INVALID_PAYLOAD', 400);
+      }
+      assertUuid(h.id, 'payload.history.id');
+    },
+    async apply(client, op, gateway) {
+      const h = op.payload.history;
+      await client.query(
+        `INSERT INTO table_operation_history (
+           id, company_id, operation_type, source_table_ids, destination_table_ids,
+           affected_session_ids, dining_group_id, invoice_id, performed_by, notes, metadata
+         )
+         VALUES ($1, $2, $3, $4::uuid[], $5::uuid[], $6::uuid[], $7, $8, $9, $10, $11::jsonb)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          h.id,
+          gateway.companyId,
+          h.operation_type,
+          h.source_table_ids || null,
+          h.destination_table_ids || null,
+          h.affected_session_ids || null,
+          h.dining_group_id || null,
+          h.invoice_id || null,
+          h.performed_by || null,
+          h.notes || null,
+          JSON.stringify(h.metadata || {})
+        ]
+      );
+      return { applied: true, historyId: h.id };
+    }
+  },
+
+  KOT_SYNC: {
+    validate(op) {
+      const k = op.payload?.kot;
+      if (!k || typeof k !== 'object' || !k.kot_number) {
+        throw new HybridError('KOT_SYNC requires payload.kot with kot_number.', 'INVALID_PAYLOAD', 400);
+      }
+      assertUuid(k.id, 'payload.kot.id');
+    },
+    async apply(client, op, gateway) {
+      const k = op.payload.kot;
+      await client.query(
+        `INSERT INTO kots (
+           id, company_id, kot_number, cashier_id, invoice_id,
+           is_reprint, reprint_of_kot_id, reprint_count, reprint_reason, created_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10::timestamptz, clock_timestamp()))
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          k.id,
+          gateway.companyId,
+          k.kot_number,
+          k.cashier_id,
+          k.invoice_id || null,
+          Boolean(k.is_reprint),
+          k.reprint_of_kot_id || null,
+          Number(k.reprint_count || 0),
+          k.reprint_reason || null,
+          k.created_at || null
+        ]
+      );
+      return { applied: true, kotId: k.id, kotNumber: k.kot_number };
+    }
+  },
+
+  INVOICE_BUNDLE_SYNC: {
+    validate(op) {
+      const inv = op.payload?.invoice;
+      if (!inv || typeof inv !== 'object' || !inv.invoice_number) {
+        throw new HybridError('INVOICE_BUNDLE_SYNC requires payload.invoice with invoice_number.', 'INVALID_PAYLOAD', 400);
+      }
+      assertUuid(inv.id, 'payload.invoice.id');
+      if (!Array.isArray(op.payload.items) || !Array.isArray(op.payload.payments)) {
+        throw new HybridError('INVOICE_BUNDLE_SYNC requires items and payments arrays.', 'INVALID_PAYLOAD', 400);
+      }
+    },
+    async apply(client, op, gateway) {
+      const { invoice: inv, items, payments, closedSessionIds = [] } = op.payload;
+
+      // Preserve exact authoritative invoice UUID, invoice_number, prices, taxes, and amounts (never recalculate or renumber)
+      await client.query(
+        `INSERT INTO invoices (
+           id, company_id, invoice_number, financial_year, counter_code, cashier_id,
+           company_legal_name_snapshot, company_trade_name_snapshot, company_gstin_snapshot,
+           company_address_snapshot, company_state_code_snapshot, cashier_name_snapshot,
+           subtotal_gross, total_discount_amount, total_taxable_amount,
+           total_cgst_amount, total_sgst_amount, total_igst_amount, total_cess_amount,
+           rounding_adjustment, grand_total, is_interstate, place_of_supply_state,
+           payment_status, order_type, table_session_id, table_number_snapshot,
+           customer_name, notes, is_consolidated, consolidated_label, created_at
+         )
+         VALUES (
+           $1, $2, $3, $4, $5, $6,
+           $7, $8, $9,
+           $10, $11, $12,
+           $13, $14, $15,
+           $16, $17, $18, $19,
+           $20, $21, $22, $23,
+           $24, $25, $26, $27,
+           $28, $29, $30, $31, COALESCE($32::timestamptz, clock_timestamp())
+         )
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          inv.id, gateway.companyId, inv.invoice_number, inv.financial_year, inv.counter_code || 'COUNTER-01', inv.cashier_id,
+          inv.company_legal_name_snapshot, inv.company_trade_name_snapshot || null, inv.company_gstin_snapshot || null,
+          inv.company_address_snapshot || null, inv.company_state_code_snapshot || '29', inv.cashier_name_snapshot,
+          inv.subtotal_gross, inv.total_discount_amount || 0, inv.total_taxable_amount,
+          inv.total_cgst_amount || 0, inv.total_sgst_amount || 0, inv.total_igst_amount || 0, inv.total_cess_amount || 0,
+          inv.rounding_adjustment || 0, inv.grand_total, Boolean(inv.is_interstate), inv.place_of_supply_state || '29',
+          inv.payment_status || 'PAID', inv.order_type || 'DINE_IN', inv.table_session_id || null,
+          inv.table_number_snapshot || null, inv.customer_name || null, inv.notes || null,
+          Boolean(inv.is_consolidated), inv.consolidated_label || null, inv.created_at || null
+        ]
+      );
+
+      for (const it of items) {
+        await client.query(
+          `INSERT INTO invoice_items (
+             id, company_id, invoice_id, product_id, brand_id,
+             brand_name_snapshot, brand_code_snapshot, item_name_snapshot, sku_snapshot,
+             hsn_sac_code_snapshot, is_kitchen_item_snapshot,
+             quantity, unit_price, gross_amount, discount_amount, taxable_value,
+             tax_rate_percentage, cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount, line_total, notes
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            it.id, gateway.companyId, inv.id, it.product_id, it.brand_id,
+            it.brand_name_snapshot, it.brand_code_snapshot || '8IT', it.item_name_snapshot, it.sku_snapshot || null,
+            it.hsn_sac_code_snapshot || '996331', Boolean(it.is_kitchen_item_snapshot),
+            it.quantity, it.unit_price, it.gross_amount, it.discount_amount || 0, it.taxable_value,
+            it.tax_rate_percentage || 0, it.cgst_rate || 0, it.cgst_amount || 0,
+            it.sgst_rate || 0, it.sgst_amount || 0, it.igst_rate || 0, it.igst_amount || 0,
+            it.line_total, it.notes || null
+          ]
+        );
+      }
+
+      for (const pm of payments) {
+        await client.query(
+          `INSERT INTO payments (
+             id, company_id, invoice_id, payment_method, amount,
+             tendered_amount, change_returned, transaction_reference, status, created_at
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10::timestamptz, clock_timestamp()))
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            pm.id, gateway.companyId, inv.id, pm.payment_method, pm.amount,
+            pm.tendered_amount || null, pm.change_returned || 0, pm.transaction_reference || null,
+            pm.status || 'SUCCESS', pm.created_at || null
+          ]
+        );
+      }
+
+      for (const sid of closedSessionIds) {
+        await client.query(
+          `UPDATE table_sessions SET status = 'CLOSED', closed_at = COALESCE(closed_at, clock_timestamp()), updated_at = clock_timestamp()
+           WHERE id = $1 AND company_id = $2`,
+          [sid, gateway.companyId]
+        );
+      }
+
+      return { applied: true, invoiceId: inv.id, invoiceNumber: inv.invoice_number };
     }
   }
 };
@@ -596,6 +866,8 @@ async function getSyncReconciliation(companyId, outletId, dbPool = pool) {
 
 module.exports = {
   enqueueOutboxOperationTx,
+  maybeEnqueueLocalOutboxTx,
+  getLocalGatewayPrintOwnershipTx,
   claimPendingOutboxBatch,
   acknowledgeOutboxUpToSeq,
   processSyncPush,
