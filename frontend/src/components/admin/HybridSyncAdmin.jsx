@@ -90,6 +90,15 @@ export function HybridSyncAdmin() {
         </div>
       )}
 
+      {recon && recon.hybridActivationEnabled === false && (
+        <div style={{ padding: '12px 16px', borderRadius: '8px', background: '#F3F4F6', border: '1px solid #D1D5DB', color: '#374151', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <AlertTriangle size={18} color="#4B5563" />
+          <span>
+            <strong>Hybrid Activation Disabled (Cloud-Only Mode):</strong> Local gateway enrollment, authority activation, and operational sync are disabled on the server pending physical hardware acceptance.
+          </span>
+        </div>
+      )}
+
       {isOfflineDelayed && (
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px 16px', borderRadius: '10px', background: '#FEF3C7', color: '#92400E', border: '1px solid #FCD34D', marginBottom: '16px' }}>
           <CloudOff size={18} />

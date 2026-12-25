@@ -9,6 +9,8 @@ const { createAuthMiddleware } = require('../middleware/authenticate');
 const { authorizeRoles } = require('../middleware/authorize');
 const {
   HybridError,
+  isHybridActivationGloballyEnabled,
+  assertHybridActivationEnabled,
   getOutletHybridConfig,
   configureOutletHybridMode,
   activateOutletHybridMode,
@@ -51,7 +53,11 @@ function createHybridAdminRouter(options = {}) {
         `SELECT id, code, name, is_default, is_active FROM outlets WHERE company_id = $1 AND is_active = TRUE ORDER BY is_default DESC, name ASC`,
         [req.tenant.companyId]
       );
-      res.json({ success: true, data: r.rows });
+      res.json({
+        success: true,
+        data: r.rows,
+        meta: { hybridActivationEnabled: isHybridActivationGloballyEnabled() }
+      });
     } catch (err) {
       handleHybridError(res, err, next);
     }
@@ -144,7 +150,13 @@ function createHybridAdminRouter(options = {}) {
   router.get('/outlets/:outletId/reconciliation', async (req, res, next) => {
     try {
       const summary = await getSyncReconciliation(req.tenant.companyId, req.params.outletId, dbPool);
-      res.json({ success: true, data: summary });
+      res.json({
+        success: true,
+        data: {
+          ...summary,
+          hybridActivationEnabled: isHybridActivationGloballyEnabled()
+        }
+      });
     } catch (err) {
       handleHybridError(res, err, next);
     }
@@ -177,6 +189,7 @@ function createSyncRouter(options = {}) {
   // Gateway enrollment using Admin-issued one-time enrollment token
   router.post('/enroll', async (req, res, next) => {
     try {
+      assertHybridActivationEnabled();
       const result = await enrollGateway(req.body || {}, dbPool);
       res.status(201).json({ success: true, data: result });
     } catch (err) {
@@ -203,6 +216,7 @@ function createSyncRouter(options = {}) {
 
   router.post('/push', requireGatewayAuth, async (req, res, next) => {
     try {
+      assertHybridActivationEnabled();
       const result = await processSyncPush(
         {
           gateway: req.gateway,

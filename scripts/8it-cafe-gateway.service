@@ -1,0 +1,17 @@
+[Unit]
+Description=8it Cafe Local POS Gateway
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/8it-cafe
+Environment=NODE_ENV=production
+Environment=RUNTIME_MODE=LOCAL_GATEWAY
+EnvironmentFile=/opt/8it-cafe/.env.gateway
+ExecStart=/usr/bin/node /opt/8it-cafe/backend/src/gateway/local-gateway.server.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

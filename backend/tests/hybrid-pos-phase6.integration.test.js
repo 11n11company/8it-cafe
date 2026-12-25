@@ -512,4 +512,35 @@ describe('Phase 6 — Hybrid POS Sync Integrity, Attachment Recovery, Concurrenc
     assert.equal(pushRes.acknowledgedSeq, seq - 1);
     console.log(`[PHASE 6 PERF] 50-op sync batch: ${elapsedMs}ms | Node RSS: ${memMb} MB`);
   });
+
+  it('5. Blocks gateway enrollment, activation, and sync push when ENABLE_HYBRID_ACTIVATION=false', async () => {
+    const prev = process.env.ENABLE_HYBRID_ACTIVATION;
+    process.env.ENABLE_HYBRID_ACTIVATION = 'false';
+    try {
+      const enrRes = await fetch(`${cloudBaseUrl}/api/v1/hybrid/outlets/${outletId}/enrollments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ gatewayName: 'Blocked GW' })
+      });
+      assert.equal(enrRes.status, 403);
+      const enrJson = await enrRes.json();
+      assert.equal(enrJson.error.code, 'HYBRID_ACTIVATION_DISABLED');
+
+      const actRes = await fetch(`${cloudBaseUrl}/api/v1/hybrid/outlets/${outletId}/activate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` }
+      });
+      assert.equal(actRes.status, 403);
+
+      const pushRes = await fetch(`${cloudBaseUrl}/api/v1/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-gateway-id': gatewayId, Authorization: `Bearer ${gatewayCredential}` },
+        body: JSON.stringify({ authorityGeneration: 1, operations: [] })
+      });
+      assert.equal(pushRes.status, 403);
+    } finally {
+      if (prev === undefined) delete process.env.ENABLE_HYBRID_ACTIVATION;
+      else process.env.ENABLE_HYBRID_ACTIVATION = prev;
+    }
+  });
 });

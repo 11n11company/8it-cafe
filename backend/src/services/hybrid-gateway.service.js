@@ -22,6 +22,23 @@ class HybridError extends Error {
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isHybridActivationGloballyEnabled() {
+  if (process.env.NODE_ENV === 'production') {
+    return String(process.env.ENABLE_HYBRID_ACTIVATION || '').toLowerCase() === 'true';
+  }
+  return String(process.env.ENABLE_HYBRID_ACTIVATION || '').toLowerCase() !== 'false';
+}
+
+function assertHybridActivationEnabled() {
+  if (!isHybridActivationGloballyEnabled()) {
+    throw new HybridError(
+      'Hybrid POS activation is disabled on this server (ENABLE_HYBRID_ACTIVATION=false). Complete physical hardware acceptance before enabling.',
+      'HYBRID_ACTIVATION_DISABLED',
+      403
+    );
+  }
+}
 const VALID_AUTHORITY_MODES = new Set([
   'CLOUD_ONLY',
   'PROVISIONING',
@@ -123,6 +140,9 @@ async function configureOutletHybridMode(
   if (!VALID_AUTHORITY_MODES.has(authorityMode)) {
     throw new HybridError('Invalid authority mode.', 'INVALID_AUTHORITY_MODE', 400);
   }
+  if (hybridModeEnabled || authorityMode !== 'CLOUD_ONLY') {
+    assertHybridActivationEnabled();
+  }
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
@@ -202,6 +222,7 @@ async function createEnrollmentToken(
   actorUserId = null,
   dbPool = pool
 ) {
+  assertHybridActivationEnabled();
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
@@ -264,6 +285,7 @@ async function enrollGateway(
   },
   dbPool = pool
 ) {
+  assertHybridActivationEnabled();
   if (!enrollmentToken || typeof enrollmentToken !== 'string') {
     throw new HybridError('Enrollment token is required.', 'ENROLLMENT_TOKEN_REQUIRED', 401);
   }
@@ -663,6 +685,7 @@ async function verifyOfflineStaffPin(gatewayId, userId, pin, now = new Date(), d
  * sync checkpoint, zero open sessions, zero pending payments, zero pending print jobs.
  */
 async function activateOutletHybridMode(companyId, outletId, actorUserId = null, dbPool = pool) {
+  assertHybridActivationEnabled();
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
@@ -810,6 +833,8 @@ async function assertCloudWriteAllowedTx(client, companyId, outletId = null) {
 
 module.exports = {
   HybridError,
+  isHybridActivationGloballyEnabled,
+  assertHybridActivationEnabled,
   getOutletHybridConfig,
   configureOutletHybridMode,
   activateOutletHybridMode,
