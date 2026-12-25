@@ -254,25 +254,79 @@ function createSyncRouter(options = {}) {
     });
   });
 
-  // Idempotent private expense attachment registration
+  // Idempotent private expense attachment registration & verified upload
   router.post('/attachments', requireGatewayAuth, async (req, res, next) => {
     try {
-      const { expenseId, fileSha256, mimeType, fileSizeBytes, objectKey } = req.body || {};
+      const fs = require('fs');
+      const path = require('path');
+      const crypto = require('crypto');
+      const { expenseId, fileSha256, mimeType, fileSizeBytes, objectKey, originalName, contentBase64 } = req.body || {};
       if (!expenseId || !fileSha256 || !objectKey) {
         return res.status(400).json({
           success: false,
           error: { code: 'INVALID_PAYLOAD', message: 'expenseId, fileSha256, and objectKey are required.' }
         });
       }
+
+      const expRes = await dbPool.query(
+        `SELECT id, attachment_key, attachment_sync_status FROM expenses WHERE id = $1 AND company_id = $2`,
+        [expenseId, req.gateway.companyId]
+      );
+      if (expRes.rows.length === 0) {
+        return res.status(404).json({
+          success: false,
+          error: { code: 'EXPENSE_NOT_FOUND', message: 'Synced expense record not found for attachment registration.' }
+        });
+      }
+
+      if (expRes.rows[0].attachment_sync_status === 'UPLOADED' && expRes.rows[0].attachment_key) {
+        return res.json({
+          success: true,
+          data: {
+            expenseId,
+            attachmentSyncStatus: 'UPLOADED',
+            objectKey: expRes.rows[0].attachment_key,
+            fileSha256,
+            idempotent: true
+          }
+        });
+      }
+
+      const safeKey = path.basename(String(objectKey));
+      if (contentBase64) {
+        const buf = Buffer.from(String(contentBase64), 'base64');
+        const actualSha = crypto.createHash('sha256').update(buf).digest('hex');
+        if (actualSha !== String(fileSha256).toLowerCase()) {
+          return res.status(400).json({
+            success: false,
+            error: { code: 'CHECKSUM_MISMATCH', message: 'Uploaded attachment SHA-256 checksum mismatch.' }
+          });
+        }
+        const dir = path.resolve(__dirname, '../../uploads/expense-attachments', req.gateway.companyId);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, safeKey), buf);
+      }
+
       await dbPool.query(
         `UPDATE expenses
          SET attachment_key = $1,
+             attachment_name = COALESCE($2, attachment_name),
              attachment_sync_status = 'UPLOADED',
              updated_at = clock_timestamp()
-         WHERE id = $2 AND company_id = $3`,
-        [String(objectKey), expenseId, req.gateway.companyId]
+         WHERE id = $3 AND company_id = $4`,
+        [safeKey, originalName ? path.basename(String(originalName)) : null, expenseId, req.gateway.companyId]
       );
-      res.json({ success: true, data: { expenseId, attachmentSyncStatus: 'UPLOADED', fileSha256, mimeType, fileSizeBytes } });
+      res.json({
+        success: true,
+        data: {
+          expenseId,
+          attachmentSyncStatus: 'UPLOADED',
+          objectKey: safeKey,
+          fileSha256,
+          mimeType,
+          fileSizeBytes
+        }
+      });
     } catch (err) {
       handleHybridError(res, err, next);
     }

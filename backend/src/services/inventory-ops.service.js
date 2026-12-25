@@ -14,6 +14,40 @@ const {
   resolveConversionToBaseFactor,
   recordStockMovementTx
 } = require('./inventory.service');
+const { maybeEnqueueLocalOutboxTx } = require('./hybrid-sync.service');
+
+async function enqueueSupplierPurchaseOutboxTx(client, companyId, { purchaseId = null, paymentId = null } = {}) {
+  let purchase = null;
+  let items = [];
+  if (purchaseId) {
+    const pRes = await client.query(`SELECT * FROM stock_purchases WHERE id = $1 AND company_id = $2`, [purchaseId, companyId]);
+    if (pRes.rows.length > 0) {
+      purchase = pRes.rows[0];
+      const iRes = await client.query(`SELECT * FROM stock_purchase_items WHERE purchase_id = $1 AND company_id = $2`, [purchaseId, companyId]);
+      items = iRes.rows;
+    }
+  }
+  const payments = [];
+  const drawerMovements = [];
+  if (paymentId) {
+    const payRes = await client.query(`SELECT * FROM supplier_payments WHERE id = $1 AND company_id = $2`, [paymentId, companyId]);
+    if (payRes.rows.length > 0) payments.push(payRes.rows[0]);
+    const dmRes = await client.query(
+      `SELECT * FROM cash_drawer_movements WHERE company_id = $1 AND source_type = 'SUPPLIER_PAYMENT' AND source_id = $2`,
+      [companyId, paymentId]
+    );
+    drawerMovements.push(...dmRes.rows);
+  }
+  const aggId = purchaseId || paymentId;
+  if (!aggId) return;
+  await maybeEnqueueLocalOutboxTx(client, {
+    companyId,
+    aggregateType: 'SUPPLIER_PURCHASE',
+    aggregateId: aggId,
+    operationType: 'SUPPLIER_PURCHASE_SYNC',
+    payload: { purchase, items, payments, drawerMovements }
+  });
+}
 
 // ============================================================================
 // 1. ENHANCED OPENING STOCK (CONVERSION-AWARE & DUPLICATE-SAFE)
@@ -612,6 +646,8 @@ async function createStockPurchase(companyId, userId, roleCode, payload) {
       newValues: { purchaseNumber, status, costingIncomplete: anyCostMissing, totalAmount: purchase.total_amount }
     });
 
+    await enqueueSupplierPurchaseOutboxTx(client, companyId, { purchaseId: purchase.id });
+
     await client.query('COMMIT');
     return { ...purchase, items: insertedLines };
   } catch (err) {
@@ -670,6 +706,8 @@ async function receivePurchaseOrder(companyId, userId, purchaseId) {
       purchase: upRes.rows[0],
       lineRows: linesRes.rows
     });
+
+    await enqueueSupplierPurchaseOutboxTx(client, companyId, { purchaseId });
 
     await client.query('COMMIT');
     return upRes.rows[0];
@@ -753,6 +791,8 @@ async function completePurchaseCosting(companyId, userId, purchaseId, items) {
       [toDecimalString(subtotal, 4), toDecimalString(totalAmount, 4), stillMissing, purchaseId]
     );
 
+    await enqueueSupplierPurchaseOutboxTx(client, companyId, { purchaseId });
+
     await client.query('COMMIT');
     return upRes.rows[0];
   } catch (err) {
@@ -832,6 +872,8 @@ async function recordSupplierPayment(companyId, userId, supplierId, payload) {
       entityId: payRes.rows[0].id,
       newValues: { supplierId, purchaseId: purchaseId || null, amount: toDecimalString(amount, 4), paymentMethod }
     });
+
+    await enqueueSupplierPurchaseOutboxTx(client, companyId, { purchaseId: purchaseId || null, paymentId: payRes.rows[0].id });
 
     await client.query('COMMIT');
     return payRes.rows[0];

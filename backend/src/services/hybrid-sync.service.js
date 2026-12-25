@@ -254,15 +254,17 @@ const SYNC_OPERATION_HANDLERS = {
     async apply(client, op, gateway) {
       const p = op.payload;
       const cloudStatus = p.localStatus === 'COMPLETED' ? 'COMPLETED' : (p.localStatus === 'FAILED' ? 'FAILED' : 'PENDING');
-      let resolvedKotId = null;
       if (p.kotId) {
         const kotExists = await client.query(`SELECT 1 FROM kots WHERE id = $1 AND company_id = $2`, [p.kotId, gateway.companyId]);
-        if (kotExists.rowCount > 0) resolvedKotId = p.kotId;
+        if (kotExists.rowCount === 0) {
+          throw new HybridError(`Print job KOT dependency ${p.kotId} not yet synced.`, 'MISSING_DEPENDENCY', 409);
+        }
       }
-      let resolvedInvoiceId = null;
       if (p.invoiceId) {
         const invExists = await client.query(`SELECT 1 FROM invoices WHERE id = $1 AND company_id = $2`, [p.invoiceId, gateway.companyId]);
-        if (invExists.rowCount > 0) resolvedInvoiceId = p.invoiceId;
+        if (invExists.rowCount === 0) {
+          throw new HybridError(`Print job invoice dependency ${p.invoiceId} not yet synced.`, 'MISSING_DEPENDENCY', 409);
+        }
       }
       await client.query(
         `INSERT INTO print_jobs (
@@ -280,8 +282,8 @@ const SYNC_OPERATION_HANDLERS = {
         [
           p.localPrintJobId,
           gateway.companyId,
-          resolvedKotId,
-          resolvedInvoiceId,
+          p.kotId || null,
+          p.invoiceId || null,
           p.printerId,
           JSON.stringify(p.printPayload || {}),
           cloudStatus,
@@ -317,30 +319,85 @@ const SYNC_OPERATION_HANDLERS = {
     },
     async apply(client, op, gateway) {
       const s = op.payload.session;
+      const bg = op.payload.billingGroup || null;
+      const items = Array.isArray(op.payload.items) ? op.payload.items : [];
+      let resolvedBillingGroupId = null;
+      if (bg && bg.id) {
+        const bgLookup = await client.query(
+          `SELECT id FROM table_billing_groups WHERE (id = $1 OR (table_id = $2 AND group_index = $3)) AND company_id = $4 LIMIT 1`,
+          [bg.id, bg.table_id || s.table_id, Number(bg.group_index || 1), gateway.companyId]
+        );
+        if (bgLookup.rowCount > 0) {
+          resolvedBillingGroupId = bgLookup.rows[0].id;
+        } else {
+          await client.query(
+            `INSERT INTO table_billing_groups (
+               id, company_id, table_id, group_index, group_suffix, display_label, is_active
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+             ON CONFLICT DO NOTHING`,
+            [bg.id, gateway.companyId, bg.table_id || s.table_id, Number(bg.group_index || 1), bg.group_suffix ?? '', bg.display_label || 'Table']
+          );
+          resolvedBillingGroupId = bg.id;
+        }
+      } else if (s.billing_group_id) {
+        const bgExists = await client.query(`SELECT 1 FROM table_billing_groups WHERE id = $1 AND company_id = $2`, [s.billing_group_id, gateway.companyId]);
+        if (bgExists.rowCount > 0) resolvedBillingGroupId = s.billing_group_id;
+      }
+      let resolvedDiningGroupId = null;
+      if (s.dining_group_id) {
+        const dgExists = await client.query(`SELECT 1 FROM table_dining_groups WHERE id = $1 AND company_id = $2`, [s.dining_group_id, gateway.companyId]);
+        if (dgExists.rowCount > 0) resolvedDiningGroupId = s.dining_group_id;
+      }
       await client.query(
         `INSERT INTO table_sessions (
            id, company_id, table_id, billing_group_id, waiter_id, status,
-           customer_name, group_label_snapshot, opened_at, closed_at, updated_at
+           customer_name, group_label_snapshot, dining_group_id, started_at, closed_at, updated_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, clock_timestamp()), $10::timestamptz, clock_timestamp())
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10::timestamptz, clock_timestamp()), $11::timestamptz, clock_timestamp())
          ON CONFLICT (id) DO UPDATE SET
+           table_id = EXCLUDED.table_id,
+           billing_group_id = COALESCE(EXCLUDED.billing_group_id, table_sessions.billing_group_id),
            status = EXCLUDED.status,
            customer_name = COALESCE(EXCLUDED.customer_name, table_sessions.customer_name),
+           group_label_snapshot = COALESCE(EXCLUDED.group_label_snapshot, table_sessions.group_label_snapshot),
+           dining_group_id = COALESCE(EXCLUDED.dining_group_id, table_sessions.dining_group_id),
            closed_at = COALESCE(EXCLUDED.closed_at, table_sessions.closed_at),
            updated_at = clock_timestamp()`,
         [
           s.id,
           gateway.companyId,
           s.table_id,
-          s.billing_group_id || null,
+          resolvedBillingGroupId,
           s.waiter_id,
           s.status || 'OCCUPIED',
           s.customer_name || null,
           s.group_label_snapshot || null,
-          s.opened_at || null,
+          resolvedDiningGroupId,
+          s.started_at || s.opened_at || null,
           s.closed_at || null
         ]
       );
+      for (const it of items) {
+        await client.query(
+          `INSERT INTO table_session_items (
+             id, session_id, product_id, product_name, quantity, sent_quantity,
+             cancelled_quantity, unit_price, notes, updated_at
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp())
+           ON CONFLICT (id) DO UPDATE SET
+             quantity = EXCLUDED.quantity,
+             sent_quantity = EXCLUDED.sent_quantity,
+             cancelled_quantity = EXCLUDED.cancelled_quantity,
+             notes = EXCLUDED.notes,
+             updated_at = clock_timestamp()`,
+          [
+            it.id, s.id, it.product_id, it.product_name || 'Item',
+            it.quantity, it.sent_quantity || 0, it.cancelled_quantity || 0,
+            it.unit_price, it.notes || null
+          ]
+        );
+      }
       return { applied: true, sessionId: s.id };
     }
   },
@@ -355,25 +412,94 @@ const SYNC_OPERATION_HANDLERS = {
     },
     async apply(client, op, gateway) {
       const h = op.payload.history;
+      const dg = op.payload.diningGroup || null;
+      const members = Array.isArray(op.payload.members) ? op.payload.members : [];
+      const cbr = op.payload.combinedBillRequest || null;
+      if (dg) {
+        let resolvedSessionId = null;
+        if (dg.table_session_id) {
+          const tsExists = await client.query(`SELECT 1 FROM table_sessions WHERE id = $1 AND company_id = $2`, [dg.table_session_id, gateway.companyId]);
+          if (tsExists.rowCount > 0) resolvedSessionId = dg.table_session_id;
+        }
+        let resolvedPrimaryBgId = null;
+        if (dg.primary_billing_group_id) {
+          const bgLookup = await client.query(
+            `SELECT id FROM table_billing_groups WHERE (id = $1 OR (table_id = $2 AND group_index = 1)) AND company_id = $3 LIMIT 1`,
+            [dg.primary_billing_group_id, dg.primary_table_id, gateway.companyId]
+          );
+          if (bgLookup.rowCount > 0) resolvedPrimaryBgId = bgLookup.rows[0].id;
+        }
+        await client.query(
+          `INSERT INTO table_dining_groups (
+             id, company_id, primary_table_id, primary_billing_group_id, table_session_id,
+             display_label, status, created_by, closed_at, created_at, updated_at
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz, COALESCE($10::timestamptz, clock_timestamp()), clock_timestamp())
+           ON CONFLICT (id) DO UPDATE SET
+             display_label = EXCLUDED.display_label,
+             status = EXCLUDED.status,
+             closed_at = COALESCE(EXCLUDED.closed_at, table_dining_groups.closed_at),
+             updated_at = clock_timestamp()`,
+          [
+            dg.id, gateway.companyId, dg.primary_table_id, resolvedPrimaryBgId, resolvedSessionId,
+            dg.display_label, dg.status || 'ACTIVE', dg.created_by || null, dg.closed_at || null, dg.created_at || null
+          ]
+        );
+      }
+      for (const m of members) {
+        let resolvedMemberBgId = m.billing_group_id;
+        const bgLookup = await client.query(
+          `SELECT id FROM table_billing_groups WHERE (id = $1 OR (table_id = $2 AND group_index = 1)) AND company_id = $3 LIMIT 1`,
+          [m.billing_group_id, m.table_id, gateway.companyId]
+        );
+        if (bgLookup.rowCount > 0) resolvedMemberBgId = bgLookup.rows[0].id;
+        await client.query(
+          `INSERT INTO table_dining_group_members (
+             id, company_id, dining_group_id, table_id, billing_group_id, is_primary, added_at, released_at
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, clock_timestamp()), $8::timestamptz)
+           ON CONFLICT (id) DO UPDATE SET
+             released_at = EXCLUDED.released_at`,
+          [m.id, gateway.companyId, m.dining_group_id, m.table_id, resolvedMemberBgId, Boolean(m.is_primary), m.added_at || null, m.released_at || null]
+        );
+      }
+      if (cbr) {
+        await client.query(
+          `INSERT INTO combined_bill_requests (
+             id, company_id, requested_by, status, session_ids, summary_snapshot,
+             requested_total, invoice_id, created_at, updated_at
+           )
+           VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, COALESCE($9::timestamptz, clock_timestamp()), clock_timestamp())
+           ON CONFLICT (id) DO UPDATE SET
+             status = EXCLUDED.status,
+             invoice_id = COALESCE(EXCLUDED.invoice_id, combined_bill_requests.invoice_id),
+             updated_at = clock_timestamp()`,
+          [
+            cbr.id, gateway.companyId, cbr.requested_by || null, cbr.status || 'PENDING',
+            JSON.stringify(cbr.session_ids || []), JSON.stringify(cbr.summary_snapshot || {}),
+            cbr.requested_total || 0, cbr.invoice_id || null, cbr.created_at || null
+          ]
+        );
+      }
       await client.query(
         `INSERT INTO table_operation_history (
            id, company_id, operation_type, source_table_ids, destination_table_ids,
-           affected_session_ids, dining_group_id, invoice_id, performed_by, notes, metadata
+           affected_session_ids, dining_group_id, invoice_id, performed_by, reason, details
          )
-         VALUES ($1, $2, $3, $4::uuid[], $5::uuid[], $6::uuid[], $7, $8, $9, $10, $11::jsonb)
+         VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7, $8, $9, $10, $11::jsonb)
          ON CONFLICT (id) DO NOTHING`,
         [
           h.id,
           gateway.companyId,
           h.operation_type,
-          h.source_table_ids || null,
-          h.destination_table_ids || null,
-          h.affected_session_ids || null,
+          h.source_table_ids ? JSON.stringify(h.source_table_ids) : null,
+          h.destination_table_ids ? JSON.stringify(h.destination_table_ids) : null,
+          h.affected_session_ids ? JSON.stringify(h.affected_session_ids) : null,
           h.dining_group_id || null,
           h.invoice_id || null,
           h.performed_by || null,
-          h.notes || null,
-          JSON.stringify(h.metadata || {})
+          h.reason || h.notes || null,
+          h.details || h.metadata ? JSON.stringify(h.details || h.metadata) : null
         ]
       );
       return { applied: true, historyId: h.id };
@@ -390,12 +516,13 @@ const SYNC_OPERATION_HANDLERS = {
     },
     async apply(client, op, gateway) {
       const k = op.payload.kot;
+      const items = Array.isArray(op.payload.items) ? op.payload.items : [];
       await client.query(
         `INSERT INTO kots (
-           id, company_id, kot_number, cashier_id, invoice_id,
+           id, company_id, kot_number, cashier_id, invoice_id, table_session_id,
            is_reprint, reprint_of_kot_id, reprint_count, reprint_reason, created_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10::timestamptz, clock_timestamp()))
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11::timestamptz, clock_timestamp()))
          ON CONFLICT (id) DO NOTHING`,
         [
           k.id,
@@ -403,6 +530,7 @@ const SYNC_OPERATION_HANDLERS = {
           k.kot_number,
           k.cashier_id,
           k.invoice_id || null,
+          k.table_session_id || null,
           Boolean(k.is_reprint),
           k.reprint_of_kot_id || null,
           Number(k.reprint_count || 0),
@@ -410,6 +538,26 @@ const SYNC_OPERATION_HANDLERS = {
           k.created_at || null
         ]
       );
+      for (const it of items) {
+        await client.query(
+          `INSERT INTO kot_items (
+             id, kot_id, invoice_item_id, brand_id, brand_name_snapshot,
+             item_name_snapshot, quantity, preparation_notes
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            it.id,
+            k.id,
+            it.invoice_item_id || null,
+            it.brand_id,
+            it.brand_name_snapshot || 'Cafe',
+            it.item_name_snapshot || it.product_name || 'Item',
+            it.quantity,
+            it.preparation_notes || it.notes || null
+          ]
+        );
+      }
       return { applied: true, kotId: k.id, kotNumber: k.kot_number };
     }
   },
@@ -511,20 +659,17 @@ const SYNC_OPERATION_HANDLERS = {
       }
 
       for (const cogs of cogsSnapshots) {
-        let resolvedLocationId = null;
         if (cogs.location_id) {
           const locRes = await client.query(`SELECT id FROM stock_locations WHERE id = $1 AND company_id = $2`, [cogs.location_id, gateway.companyId]);
-          if (locRes.rowCount > 0) {
-            resolvedLocationId = locRes.rows[0].id;
-          } else {
-            const defLoc = await client.query(`SELECT id FROM stock_locations WHERE company_id = $1 ORDER BY is_default DESC, created_at ASC LIMIT 1`, [gateway.companyId]);
-            if (defLoc.rowCount > 0) resolvedLocationId = defLoc.rows[0].id;
+          if (locRes.rowCount === 0) {
+            throw new HybridError(`COGS snapshot location_id dependency ${cogs.location_id} not found in cloud.`, 'MISSING_DEPENDENCY', 409);
           }
         }
-        let resolvedRecipeId = null;
         if (cogs.recipe_id) {
           const recRes = await client.query(`SELECT id FROM product_recipes WHERE id = $1 AND company_id = $2`, [cogs.recipe_id, gateway.companyId]);
-          if (recRes.rowCount > 0) resolvedRecipeId = recRes.rows[0].id;
+          if (recRes.rowCount === 0) {
+            throw new HybridError(`COGS snapshot recipe_id dependency ${cogs.recipe_id} not found in cloud.`, 'MISSING_DEPENDENCY', 409);
+          }
         }
         await client.query(
           `INSERT INTO invoice_item_cogs_snapshots (
@@ -535,8 +680,8 @@ const SYNC_OPERATION_HANDLERS = {
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, COALESCE($17::timestamptz, clock_timestamp()))
            ON CONFLICT (id) DO NOTHING`,
           [
-            cogs.id, gateway.companyId, inv.id, cogs.invoice_item_id, cogs.product_id || null, resolvedLocationId,
-            resolvedRecipeId, cogs.recipe_version || null, cogs.quantity_sold, cogs.gross_amount || 0,
+            cogs.id, gateway.companyId, inv.id, cogs.invoice_item_id, cogs.product_id || null, cogs.location_id || null,
+            cogs.recipe_id || null, cogs.recipe_version || null, cogs.quantity_sold, cogs.gross_amount || 0,
             cogs.discount_allocated || 0, cogs.net_sales_excl_gst || 0, cogs.ingredient_cost || 0,
             cogs.packaging_cost || 0, cogs.total_cogs || 0, Boolean(cogs.cost_incomplete), cogs.created_at || null
           ]
@@ -549,7 +694,7 @@ const SYNC_OPERATION_HANDLERS = {
 
       for (const sid of closedSessionIds) {
         await client.query(
-          `UPDATE table_sessions SET status = 'CLOSED', closed_at = COALESCE(closed_at, clock_timestamp()), updated_at = clock_timestamp()
+          `UPDATE table_sessions SET status = 'COMPLETED', closed_at = COALESCE(closed_at, clock_timestamp()), updated_at = clock_timestamp()
            WHERE id = $1 AND company_id = $2`,
           [sid, gateway.companyId]
         );
@@ -752,7 +897,7 @@ const SYNC_OPERATION_HANDLERS = {
       assertUuid(rv.id, 'payload.refundVoucher.id');
     },
     async apply(client, op, gateway) {
-      const { refundVoucher: rv } = op.payload;
+      const { refundVoucher: rv, allocations = [], creditNote = null } = op.payload;
       await client.query(
         `INSERT INTO refund_vouchers (
            id, company_id, invoice_id, retained_record_id, voucher_number, refund_amount,
@@ -766,6 +911,34 @@ const SYNC_OPERATION_HANDLERS = {
           rv.reason || 'Synced refund', rv.refunded_by || null, rv.created_at || null
         ]
       );
+      for (const al of allocations) {
+        await client.query(
+          `INSERT INTO refund_allocations (
+             id, refund_voucher_id, payment_id, allocated_amount, created_at
+           )
+           VALUES ($1, $2, $3, $4, COALESCE($5::timestamptz, clock_timestamp()))
+           ON CONFLICT (id) DO NOTHING`,
+          [al.id, rv.id, al.payment_id, al.allocated_amount, al.created_at || null]
+        );
+      }
+      if (creditNote) {
+        await client.query(
+          `INSERT INTO gst_credit_notes (
+             id, company_id, invoice_id, retained_record_id, refund_voucher_id,
+             credit_note_number, subtotal_reversed, cgst_reversed, sgst_reversed,
+             igst_reversed, total_reversed, reason, issued_by, created_at
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14::timestamptz, clock_timestamp()))
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            creditNote.id, gateway.companyId, creditNote.invoice_id || null, creditNote.retained_record_id || null,
+            rv.id, creditNote.credit_note_number, creditNote.subtotal_reversed || 0,
+            creditNote.cgst_reversed || 0, creditNote.sgst_reversed || 0,
+            creditNote.igst_reversed || 0, creditNote.total_reversed || 0,
+            creditNote.reason || rv.reason || 'Synced credit note', creditNote.issued_by || null, creditNote.created_at || null
+          ]
+        );
+      }
       return { applied: true, refundVoucherId: rv.id };
     }
   }

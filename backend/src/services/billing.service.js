@@ -2225,6 +2225,18 @@ async function refundInvoice(companyId, userId, invoiceId, payload, idempotencyK
       payload: { reason: 'invoice.refunded', invoiceId }
     });
 
+    await maybeEnqueueLocalOutboxTx(client, {
+      companyId,
+      aggregateType: 'REFUND',
+      aggregateId: voucher.id,
+      operationType: 'REFUND_SYNC',
+      payload: {
+        refundVoucher: voucher,
+        allocations,
+        creditNote: typeof creditNote !== 'undefined' ? creditNote : null
+      }
+    });
+
     await client.query('COMMIT');
     return responseData;
   } catch (err) {
@@ -2959,27 +2971,49 @@ async function openCashierShift({ companyId, cashierId, openingFloat = '0.00', n
     };
   }
 
-  const res = await pool.query(
-    `INSERT INTO cashier_shifts (
-       company_id, cashier_id, opening_float, status, notes
-     ) VALUES ($1, $2, $3, 'OPEN', $4)
-     RETURNING *`,
-    [companyId, cashierId, floatNum.toFixed(2), notes]
-  );
+  const client = await pool.connect();
+  let shift;
+  try {
+    await client.query('BEGIN');
+    await assertCloudWriteAllowedTx(client, companyId);
 
-  const shift = res.rows[0];
+    const res = await client.query(
+      `INSERT INTO cashier_shifts (
+         company_id, cashier_id, opening_float, status, notes
+       ) VALUES ($1, $2, $3, 'OPEN', $4)
+       RETURNING *`,
+      [companyId, cashierId, floatNum.toFixed(2), notes]
+    );
 
-  await recordAuditEventTx(pool, {
-    companyId,
-    userId: cashierId,
-    action: 'CASHIER_SHIFT_OPENED',
-    entityType: 'CASHIER_SHIFT',
-    entityId: shift.id,
-    newValues: {
-      opening_float: shift.opening_float,
-      opened_at: shift.opened_at
-    }
-  });
+    shift = res.rows[0];
+
+    await recordAuditEventTx(client, {
+      companyId,
+      userId: cashierId,
+      action: 'CASHIER_SHIFT_OPENED',
+      entityType: 'CASHIER_SHIFT',
+      entityId: shift.id,
+      newValues: {
+        opening_float: shift.opening_float,
+        opened_at: shift.opened_at
+      }
+    });
+
+    await maybeEnqueueLocalOutboxTx(client, {
+      companyId,
+      aggregateType: 'CASHIER_SHIFT',
+      aggregateId: shift.id,
+      operationType: 'CASHIER_SHIFT_SYNC',
+      payload: { shift }
+    });
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 
   return {
     message: 'Shift opened successfully',
@@ -3067,6 +3101,19 @@ async function closeCashierShift({ companyId, cashierId, shiftId = null, actualC
         variance: closedShift.variance,
         closed_at: closedShift.closed_at
       }
+    });
+
+    const dmRes = await client.query(
+      `SELECT * FROM cash_drawer_movements WHERE shift_id = $1 AND company_id = $2`,
+      [closedShift.id, companyId]
+    );
+
+    await maybeEnqueueLocalOutboxTx(client, {
+      companyId,
+      aggregateType: 'CASHIER_SHIFT',
+      aggregateId: closedShift.id,
+      operationType: 'CASHIER_SHIFT_SYNC',
+      payload: { shift: closedShift, drawerMovements: dmRes.rows }
     });
 
     await client.query('COMMIT');

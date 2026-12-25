@@ -17,7 +17,7 @@ const { TableError } = require('./table.service');
 const { createInvoice, calculateCartPreview } = require('./billing.service');
 const { recordAuditEvent } = require('./audit.service');
 const { publishEventTx } = require('./realtime-events.service');
-const { getLocalGatewayPrintOwnershipTx } = require('./hybrid-sync.service');
+const { getLocalGatewayPrintOwnershipTx, maybeEnqueueLocalOutboxTx } = require('./hybrid-sync.service');
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -43,11 +43,12 @@ async function recordTableOpHistoryTx(client, {
   reason = null,
   details = null
 }) {
-  await client.query(
+  const histRes = await client.query(
     `INSERT INTO table_operation_history (
        company_id, operation_type, source_table_ids, destination_table_ids,
        affected_session_ids, dining_group_id, invoice_id, performed_by, reason, details
-     ) VALUES ($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6, $7, $8, $9, $10::jsonb)`,
+     ) VALUES ($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6, $7, $8, $9, $10::jsonb)
+     RETURNING *`,
     [
       companyId,
       operationType,
@@ -61,6 +62,29 @@ async function recordTableOpHistoryTx(client, {
       details ? JSON.stringify(details) : null
     ]
   );
+
+  let diningGroup = null;
+  let members = [];
+  if (diningGroupId) {
+    const dgRes = await client.query(`SELECT * FROM table_dining_groups WHERE id = $1 AND company_id = $2`, [diningGroupId, companyId]);
+    if (dgRes.rows.length > 0) {
+      diningGroup = dgRes.rows[0];
+      const memRes = await client.query(`SELECT * FROM table_dining_group_members WHERE dining_group_id = $1`, [diningGroupId]);
+      members = memRes.rows;
+    }
+  }
+
+  await maybeEnqueueLocalOutboxTx(client, {
+    companyId,
+    aggregateType: 'TABLE_OP',
+    aggregateId: histRes.rows[0].id,
+    operationType: 'TABLE_OP_SYNC',
+    payload: {
+      history: histRes.rows[0],
+      diningGroup,
+      members
+    }
+  });
 
   await recordAuditEvent({
     companyId,

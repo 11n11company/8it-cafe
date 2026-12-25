@@ -182,6 +182,11 @@ describe('Phase 4 — Offline Waiter, Cashier, Combined Billing, Local Printing 
        VALUES ($1, $2, 'MAIN', 'Main Outlet', TRUE, TRUE)`,
       [outletId, companyId]
     );
+    await cloudPool.query(
+      `INSERT INTO stock_locations (id, company_id, outlet_id, code, name, is_default, is_active)
+       VALUES ($1, $2, $3, 'MAIN', 'Main Store', TRUE, TRUE)`,
+      [crypto.randomUUID(), companyId, outletId]
+    );
 
     const adminRole = (await cloudPool.query(`SELECT id FROM roles WHERE code = 'ADMIN' LIMIT 1`)).rows[0].id;
     const waiterRole = (await cloudPool.query(`SELECT id FROM roles WHERE code = 'WAITER' LIMIT 1`)).rows[0].id;

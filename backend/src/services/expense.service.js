@@ -560,6 +560,8 @@ async function reviewExpense(companyId, userId, expenseId, { decision, reason = 
       payload: { action: `expense_${decision.toLowerCase()}`, expenseId }
     });
 
+    await enqueueExpenseBundleOutboxTx(client, companyId, expenseId);
+
     await client.query('COMMIT');
     return upRes.rows[0];
   } catch (err) {
@@ -631,6 +633,8 @@ async function correctExpense(companyId, userId, roleCode, expenseId, payload) {
       oldValues: { amount: exp.amount, description: exp.description },
       newValues: { amount: toMoney(newAmount), description: upRes.rows[0].description, reason: payload.correctionReason }
     });
+
+    await enqueueExpenseBundleOutboxTx(client, companyId, expenseId);
 
     await client.query('COMMIT');
     return upRes.rows[0];
@@ -733,6 +737,8 @@ async function reverseExpensePayment(companyId, userId, paymentId, { reason }) {
       entityId: paymentId,
       newValues: { expenseId: exp.id, amount: pay.amount, reason }
     });
+
+    await enqueueExpenseBundleOutboxTx(client, companyId, exp.id);
 
     await client.query('COMMIT');
     return { reversed: true, paymentId, newPaidAmount: toMoney(newPaid), paymentStatus: nextPayStatus };
@@ -838,6 +844,7 @@ async function generateDueRecurringDrafts(companyId, userId) {
 
       if (ins.rows.length > 0) {
         created.push(ins.rows[0]);
+        await enqueueExpenseBundleOutboxTx(client, companyId, ins.rows[0].id);
       }
 
       const nextDue = advanceDateByFrequency(periodKey, rs.frequency);
@@ -865,7 +872,7 @@ async function generateDueRecurringDrafts(companyId, userId) {
 
 const ATTACHMENTS_ROOT = path.resolve(__dirname, '../../uploads/expense-attachments');
 
-async function saveExpenseAttachment(companyId, userId, expenseId, fileBuffer, originalName) {
+async function saveExpenseAttachment(companyId, userId, expenseId, fileBuffer, originalName, mimeType = 'application/octet-stream') {
   const eRes = await pool.query('SELECT id FROM expenses WHERE id = $1 AND company_id = $2', [expenseId, companyId]);
   if (eRes.rows.length === 0) {
     throw new ExpenseError('Expense not found.', 'NOT_FOUND', 404);
@@ -877,13 +884,50 @@ async function saveExpenseAttachment(companyId, userId, expenseId, fileBuffer, o
   const fullPath = path.join(dir, safeKey);
   fs.writeFileSync(fullPath, fileBuffer);
 
+  const fileSha256 = crypto.createHash('sha256').update(fileBuffer).digest('hex');
+  const fileSizeBytes = fileBuffer.length;
+
+  const gwRes = await pool.query(
+    `SELECT gateway_id, outlet_id FROM local_gateway_state WHERE id = 1 AND company_id = $1`,
+    [companyId]
+  ).catch(() => ({ rows: [] }));
+
+  const isLocalGateway = gwRes.rows.length > 0;
+  const syncStatus = isLocalGateway ? 'PENDING_UPLOAD' : 'NONE';
+
   const res = await pool.query(
     `UPDATE expenses
-     SET attachment_key = $1, attachment_name = $2, updated_at = clock_timestamp()
-     WHERE id = $3 AND company_id = $4
-     RETURNING id, attachment_key, attachment_name`,
-    [safeKey, path.basename(originalName || 'receipt'), expenseId, companyId]
+     SET attachment_key = $1,
+         attachment_name = $2,
+         attachment_sync_status = $3,
+         updated_at = clock_timestamp()
+     WHERE id = $4 AND company_id = $5
+     RETURNING id, attachment_key, attachment_name, attachment_sync_status`,
+    [safeKey, path.basename(originalName || 'receipt'), syncStatus, expenseId, companyId]
   );
+
+  if (isLocalGateway) {
+    const gw = gwRes.rows[0];
+    await pool.query(
+      `INSERT INTO expense_attachment_sync_queue (
+         company_id, outlet_id, gateway_id, expense_id, local_file_path,
+         mime_type, file_size_bytes, file_sha256, cloud_object_key, upload_status
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'PENDING')`,
+      [
+        companyId,
+        gw.outlet_id,
+        gw.gateway_id,
+        expenseId,
+        fullPath,
+        mimeType || 'application/octet-stream',
+        fileSizeBytes,
+        fileSha256,
+        safeKey
+      ]
+    );
+  }
+
   return res.rows[0];
 }
 
