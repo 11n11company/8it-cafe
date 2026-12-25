@@ -569,6 +569,7 @@ async function claimNextPrintJobs({ companyId, agentId, agentDeviceType = 'CASHI
        FROM print_jobs pj
        JOIN printers p ON p.id = pj.printer_id
        WHERE pj.company_id = $1
+         AND COALESCE(pj.ownership_mode, 'CLOUD') = 'CLOUD'
          AND ($2::uuid IS NULL OR pj.printer_id = $2)
          AND ($5::text IS NULL OR p.printer_role = $5)
          AND (

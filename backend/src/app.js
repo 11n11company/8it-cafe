@@ -33,6 +33,7 @@ const { createAuditRouter } = require('./routes/audit.routes');
 const { createBackupRouter } = require('./routes/backup.routes');
 const { createRealtimeRouter } = require('./routes/realtime.routes');
 const { createDigitalMenuStaffRouter, createPublicDigitalMenuRouter } = require('./routes/digital-menu.routes');
+const { createHybridAdminRouter, createSyncRouter } = require('./routes/hybrid-sync.routes');
 const { apiRateLimiter } = require('./middleware/rate-limiter');
 const path = require('path');
 const fs = require('fs');
@@ -235,6 +236,9 @@ function createApp(options = {}) {
 
   const publicDigitalMenuRouter = createPublicDigitalMenuRouter({ dbPool: options.dbPool });
   app.use(`${config.API_PREFIX}/public/menu`, publicDigitalMenuRouter);
+
+  app.use(`${config.API_PREFIX}/hybrid`, createHybridAdminRouter({ dbPool: options.dbPool }));
+  app.use(`${config.API_PREFIX}/sync`, createSyncRouter({ dbPool: options.dbPool }));
 
   // 1. Static dashboard UI (standalone operational dashboard)
   const dashboardPublicDir = path.join(__dirname, '../../frontend/public/dashboard');
