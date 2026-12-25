@@ -1589,9 +1589,9 @@ async function createStockTransfer(companyId, userId, payload) {
  *   2. Prepared products (product_recipes & recipe_components)
  * Strict stock checking: rolls back transaction if any ingredient/item has insufficient stock.
  */
-async function consumeStockForInvoiceTx(client, { companyId, invoiceId, userId, tableSessionId = null }) {
+async function consumeStockForInvoiceTx(client, { companyId, invoiceId, userId, tableSessionId = null, tableSessionIds = null }) {
   const { consumeOrderForInvoiceTx } = require('./stock-lifecycle.service');
-  return await consumeOrderForInvoiceTx(client, { companyId, invoiceId, userId, tableSessionId });
+  return await consumeOrderForInvoiceTx(client, { companyId, invoiceId, userId, tableSessionId, tableSessionIds });
 }
 
 // ============================================================================

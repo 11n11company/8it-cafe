@@ -2179,4 +2179,24 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(apiCode.includes('getProfitability'), 'api.reports exposes getProfitability endpoint');
     });
   });
+
+  describe('Suite 39: Advanced Table Management & Consolidated Billing UI', () => {
+    it('39.1 TableOpsModal, WaiterView, CashierTableView, CheckoutModal, TableGrid, AdminDashboard, and api.js wire advanced table ops', () => {
+      const opsCode = fs.readFileSync(path.join(__dirname, '../src/components/tables/TableOpsModal.jsx'), 'utf8');
+      const waiterCode = fs.readFileSync(path.join(__dirname, '../src/components/waiter/WaiterView.jsx'), 'utf8');
+      const cashierCode = fs.readFileSync(path.join(__dirname, '../src/components/cashier/CashierTableView.jsx'), 'utf8');
+      const chkCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/CheckoutModal.jsx'), 'utf8');
+      const gridCode = fs.readFileSync(path.join(__dirname, '../src/components/tables/TableGrid.jsx'), 'utf8');
+      const dashCode = fs.readFileSync(path.join(__dirname, '../src/components/admin/AdminDashboard.jsx'), 'utf8');
+      const apiCode = fs.readFileSync(path.join(__dirname, '../src/services/api.js'), 'utf8');
+
+      assert.ok(opsCode.includes('Merge Tables') && opsCode.includes('Transfer Table') && opsCode.includes('Request Combined Bill') && opsCode.includes('Proceed to Consolidated Payment'), 'TableOpsModal includes merge, transfer, group, and combine-bill workflows');
+      assert.ok(waiterCode.includes('TableOpsModal') && waiterCode.includes('table.merged') && waiterCode.includes('table.transferred'), 'WaiterView wires TableOpsModal and table-ops WebSocket events');
+      assert.ok(cashierCode.includes('TableOpsModal') && cashierCode.includes('Combine Bills') && cashierCode.includes('consolidatedSessionIds'), 'CashierTableView wires TableOpsModal, Combine Bills, and consolidated checkout');
+      assert.ok(chkCode.includes('consolidatedSessionIds') && chkCode.includes('checkoutCombinedBill'), 'CheckoutModal supports consolidated multi-session checkout');
+      assert.ok(gridCode.includes('Merged: {table.diningGroup.displayLabel}'), 'TableGrid displays merged dining group labels');
+      assert.ok(dashCode.includes('Table Operations Audit History') && dashCode.includes('Pending Combined-Bill Requests'), 'AdminDashboard displays combined-bill requests and operation audit history');
+      assert.ok(apiCode.includes('checkoutCombinedBill') && apiCode.includes('transferSession') && apiCode.includes('releaseGroupTable'), 'api.tables.ops exposes all advanced table management endpoints');
+    });
+  });
 });

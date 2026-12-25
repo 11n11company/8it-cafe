@@ -332,7 +332,7 @@ async function releaseOrderLineReservationTx(client, {
 /**
  * Unified atomic stock consumption & COGS snapshot engine called at invoice checkout.
  */
-async function consumeOrderForInvoiceTx(client, { companyId, invoiceId, userId, locationId = null, tableSessionId = null }) {
+async function consumeOrderForInvoiceTx(client, { companyId, invoiceId, userId, locationId = null, tableSessionId = null, tableSessionIds = null }) {
   // 1. Idempotency check on immutable invoiceId
   const existingMov = await client.query(
     `SELECT id FROM stock_movement_ledger
@@ -350,7 +350,7 @@ async function consumeOrderForInvoiceTx(client, { companyId, invoiceId, userId, 
   }
 
   const invRes = await client.query(
-    `SELECT id, invoice_number, order_type, table_session_id,
+    `SELECT id, invoice_number, order_type, table_session_id, payment_status,
             subtotal_gross, total_discount_amount, total_taxable_amount, grand_total
      FROM invoices
      WHERE id = $1 AND company_id = $2`,
@@ -370,25 +370,27 @@ async function consumeOrderForInvoiceTx(client, { companyId, invoiceId, userId, 
     [invoiceId, companyId]
   );
 
-  // If DINE_IN session exists, load active reservations & order-item recipe bindings for that session
-  const effectiveSessionId = tableSessionId || invoice.table_session_id || null;
+  // If DINE_IN session(s) exist, load active reservations & order-item recipe bindings
+  const sessionIdList = Array.isArray(tableSessionIds) && tableSessionIds.length > 0
+    ? [...new Set(tableSessionIds.filter(Boolean))]
+    : (tableSessionId || invoice.table_session_id ? [tableSessionId || invoice.table_session_id] : []);
   let sessionReservations = [];
   let sessionOrderItems = [];
-  if (effectiveSessionId) {
+  if (sessionIdList.length > 0) {
     const srRes = await client.query(
       `SELECT * FROM stock_reservations
-       WHERE company_id = $1 AND table_session_id = $2 AND status = 'ACTIVE'
+       WHERE company_id = $1 AND table_session_id = ANY($2::uuid[]) AND status = 'ACTIVE'
        ORDER BY inventory_item_id ASC
        FOR UPDATE`,
-      [companyId, effectiveSessionId]
+      [companyId, sessionIdList]
     );
     sessionReservations = srRes.rows;
 
     const toiRes = await client.query(
       `SELECT id, product_id, quantity, recipe_id, recipe_version, variant_name, modifier_ids
        FROM table_order_items
-       WHERE company_id = $1 AND session_id = $2 AND kot_status != 'CANCELLED' AND quantity > 0`,
-      [companyId, effectiveSessionId]
+       WHERE company_id = $1 AND session_id = ANY($2::uuid[]) AND kot_status != 'CANCELLED' AND quantity > 0`,
+      [companyId, sessionIdList]
     );
     sessionOrderItems = toiRes.rows;
   }
@@ -471,8 +473,8 @@ async function consumeOrderForInvoiceTx(client, { companyId, invoiceId, userId, 
       modifierIds: bound?.modifierIds || []
     });
 
-    // Save recipe binding on invoice_items
-    if (resolved.recipeId && !invItem.recipe_id) {
+    // Save recipe binding on invoice_items only while invoice is not yet finalized
+    if (resolved.recipeId && !invItem.recipe_id && !['PAID', 'PARTIALLY_PAID', 'REFUNDED'].includes(invoice.payment_status)) {
       await client.query(
         'UPDATE invoice_items SET recipe_id = $1, recipe_version = $2 WHERE id = $3',
         [resolved.recipeId, resolved.recipeVersion, invItem.id]

@@ -93,6 +93,9 @@ export function CheckoutModal({
   activeDraftInvoiceNumber = null,
   activeTableSessionId = null,
   expectedBillingGroupId = null,
+  consolidatedSessionIds = null,
+  consolidatedRequestId = null,
+  consolidatedLabel = null,
   initialCustomerName = '',
   orderType = 'PARCEL',
   parcelOrderNumber = null
@@ -283,8 +286,19 @@ export function CheckoutModal({
       let settledInvoice = null;
       const cleanCustomerName = customerName.trim() || null;
 
-      // If checking out an active table dining session
-      if (activeTableSessionId) {
+      // If checking out consolidated multi-session bills
+      if (Array.isArray(consolidatedSessionIds) && consolidatedSessionIds.length >= 2) {
+        const combRes = await api.tables.ops.checkoutCombinedBill(
+          {
+            sessionIds: consolidatedSessionIds,
+            combinedBillRequestId: consolidatedRequestId || null,
+            tenders,
+            customerName: cleanCustomerName
+          },
+          idempotencyKey
+        );
+        settledInvoice = combRes.data?.invoice || combRes.invoice || combRes.data || combRes;
+      } else if (activeTableSessionId) {
         const checkoutRes = await api.tables.checkout(
           activeTableSessionId,
           {
