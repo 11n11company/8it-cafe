@@ -60,7 +60,7 @@ async function assertOutletBelongsToCompany(client, companyId, outletId) {
   assertUuid(outletId, 'outletId');
   const res = await client.query(
     `SELECT id, company_id, name, code, is_active
-     FROM stock_locations
+     FROM outlets
      WHERE id = $1 AND company_id = $2`,
     [outletId, companyId]
   );
@@ -656,10 +656,110 @@ async function verifyOfflineStaffPin(gatewayId, userId, pin, now = new Date(), d
   };
 }
 
+/**
+ * Controlled authority activation: PROVISIONING -> HYBRID_ACTIVE.
+ * Enforces readiness checks: active gateway, heartbeat, completed provisioning snapshot,
+ * sync checkpoint, zero open sessions, zero pending payments, zero pending print jobs.
+ */
+async function activateOutletHybridMode(companyId, outletId, actorUserId = null, dbPool = pool) {
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
+    await assertOutletBelongsToCompany(client, companyId, outletId);
+
+    const cfgRes = await client.query(
+      `SELECT * FROM outlet_hybrid_configs WHERE company_id = $1 AND outlet_id = $2 FOR UPDATE`,
+      [companyId, outletId]
+    );
+    const cfg = cfgRes.rows[0];
+    if (!cfg || !cfg.active_gateway_id) {
+      throw new HybridError('No active enrolled gateway found for this outlet.', 'ACTIVE_GATEWAY_REQUIRED', 409);
+    }
+
+    const gwRes = await client.query(
+      `SELECT * FROM hybrid_gateways WHERE id = $1 AND is_active = TRUE AND credential_status = 'ACTIVE'`,
+      [cfg.active_gateway_id]
+    );
+    if (gwRes.rows.length === 0) {
+      throw new HybridError('Enrolled gateway is not active.', 'GATEWAY_NOT_ACTIVE', 409);
+    }
+    if (!gwRes.rows[0].last_heartbeat_at) {
+      throw new HybridError('Gateway readiness check failed: no heartbeat recorded yet.', 'GATEWAY_NOT_READY', 409);
+    }
+
+    const snapRes = await client.query(
+      `SELECT id FROM provisioning_snapshots
+       WHERE company_id = $1 AND outlet_id = $2 AND gateway_id = $3 AND status = 'COMPLETED'
+       ORDER BY completed_at DESC LIMIT 1`,
+      [companyId, outletId, cfg.active_gateway_id]
+    );
+    if (snapRes.rows.length === 0) {
+      throw new HybridError('Cannot activate HYBRID_ACTIVE before completing initial provisioning.', 'PROVISIONING_REQUIRED', 409);
+    }
+
+    const cpRes = await client.query(`SELECT 1 FROM sync_checkpoints WHERE gateway_id = $1`, [cfg.active_gateway_id]);
+    if (cpRes.rows.length === 0) {
+      throw new HybridError('Missing synchronization checkpoint.', 'CHECKPOINT_REQUIRED', 409);
+    }
+
+    const openSessions = await client.query(
+      `SELECT COUNT(*)::int AS c FROM table_sessions WHERE company_id = $1 AND status != 'CLOSED'`,
+      [companyId]
+    );
+    if (openSessions.rows[0].c > 0) {
+      throw new HybridError('Close or settle all open table sessions before activating hybrid mode.', 'OPEN_SESSIONS_EXIST', 409);
+    }
+
+    const pendingPayments = await client.query(
+      `SELECT COUNT(*)::int AS c FROM payments WHERE company_id = $1 AND status = 'PENDING'`,
+      [companyId]
+    );
+    if (pendingPayments.rows[0].c > 0) {
+      throw new HybridError('Resolve all pending payments before activating hybrid mode.', 'PENDING_PAYMENTS_EXIST', 409);
+    }
+
+    const pendingPrintJobs = await client.query(
+      `SELECT COUNT(*)::int AS c FROM print_jobs WHERE company_id = $1 AND status IN ('PENDING', 'CLAIMED')`,
+      [companyId]
+    );
+    if (pendingPrintJobs.rows[0].c > 0) {
+      throw new HybridError('Resolve all outstanding print jobs before activating hybrid mode.', 'PENDING_PRINT_JOBS_EXIST', 409);
+    }
+
+    await client.query(
+      `UPDATE outlet_hybrid_configs
+       SET hybrid_mode_enabled = TRUE,
+           authority_mode = 'HYBRID_ACTIVE',
+           config_version = config_version + 1,
+           updated_at = clock_timestamp()
+       WHERE company_id = $1 AND outlet_id = $2`,
+      [companyId, outletId]
+    );
+
+    await recordAuditEventTx(client, {
+      companyId,
+      userId: actorUserId,
+      action: 'HYBRID_AUTHORITY_ACTIVATED',
+      entityType: 'OUTLET_HYBRID_CONFIG',
+      entityId: cfg.id,
+      metadata: { outletId, gatewayId: cfg.active_gateway_id, authorityGeneration: cfg.active_authority_generation }
+    });
+
+    await client.query('COMMIT');
+    return getOutletHybridConfig(companyId, outletId, dbPool);
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 module.exports = {
   HybridError,
   getOutletHybridConfig,
   configureOutletHybridMode,
+  activateOutletHybridMode,
   createEnrollmentToken,
   enrollGateway,
   authenticateGateway,

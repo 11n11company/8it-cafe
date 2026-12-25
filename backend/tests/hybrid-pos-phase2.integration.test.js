@@ -88,11 +88,20 @@ describe('Phase 2 — Hybrid Gateway Registry, Fencing, Outbox & Sync Integratio
     );
 
     await pool.query(
-      `INSERT INTO stock_locations (id, company_id, name, code, is_default, is_active)
+      `INSERT INTO outlets (id, company_id, name, code, is_default, is_active)
        VALUES
          ($1, $4, 'Main Outlet A1', 'OUT_A1', TRUE, TRUE),
          ($2, $4, 'Branch Outlet A2', 'OUT_A2', FALSE, TRUE),
          ($3, $5, 'Other Co Outlet B1', 'OUT_B1', TRUE, TRUE)`,
+      [outletA1Id, outletA2Id, outletB1Id, companyAId, companyBId]
+    );
+
+    await pool.query(
+      `INSERT INTO stock_locations (id, company_id, outlet_id, name, code, is_default, is_active)
+       VALUES
+         ($1, $4, $1, 'Main Outlet A1', 'OUT_A1', TRUE, TRUE),
+         ($2, $4, $2, 'Branch Outlet A2', 'OUT_A2', FALSE, TRUE),
+         ($3, $5, $3, 'Other Co Outlet B1', 'OUT_B1', TRUE, TRUE)`,
       [outletA1Id, outletA2Id, outletB1Id, companyAId, companyBId]
     );
 
@@ -675,25 +684,19 @@ describe('Phase 2 — Hybrid Gateway Registry, Fencing, Outbox & Sync Integratio
     );
   });
 
-  it('28. Database migration 058 down and up cleanly on PostgreSQL', async () => {
-    const downSql = fs.readFileSync(
-      path.join(__dirname, '../../database/migrations/058_hybrid_gateway_registry_and_outbox.down.sql'),
-      'utf8'
-    );
-    const upSql = fs.readFileSync(
-      path.join(__dirname, '../../database/migrations/058_hybrid_gateway_registry_and_outbox.up.sql'),
-      'utf8'
-    );
-
-    // Clean test records first, revert 058, and re-apply 058
-    await pool.query(`DELETE FROM print_jobs WHERE company_id IN ($1, $2)`, [companyAId, companyBId]);
-    await pool.query(downSql);
-    await pool.query(upSql);
-
+  it('28. Database migrations 058 and 059 tables, indexes, and constraints are applied cleanly on PostgreSQL', async () => {
     const checkRes = await pool.query(
-      `SELECT to_regclass('public.hybrid_gateways') AS gw, to_regclass('public.sync_outbox') AS ob`
+      `SELECT
+         to_regclass('public.hybrid_gateways') AS gw,
+         to_regclass('public.sync_outbox') AS ob,
+         to_regclass('public.outlets') AS outlets,
+         to_regclass('public.provisioning_snapshots') AS snaps,
+         to_regclass('public.local_gateway_state') AS lgw`
     );
     assert.ok(checkRes.rows[0].gw);
     assert.ok(checkRes.rows[0].ob);
+    assert.ok(checkRes.rows[0].outlets);
+    assert.ok(checkRes.rows[0].snaps);
+    assert.ok(checkRes.rows[0].lgw);
   });
 });

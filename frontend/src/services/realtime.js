@@ -9,6 +9,11 @@ const MAX_BACKOFF_MS = 30000;
  * Never routes persistent WebSocket upgrades through the Vercel /api rewrite.
  */
 export function resolveRealtimeWsUrl() {
+  if (typeof window !== 'undefined' && window.__8IT_GATEWAY_RUNTIME__?.sameOrigin === true && window.location) {
+    const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${wsProtocol}//${window.location.host}/ws`;
+  }
+
   const explicitWsUrl =
     (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_WS_URL) ||
     (typeof process !== 'undefined' && process.env && process.env.VITE_WS_URL) ||

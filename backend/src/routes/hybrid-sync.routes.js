@@ -11,12 +11,14 @@ const {
   HybridError,
   getOutletHybridConfig,
   configureOutletHybridMode,
+  activateOutletHybridMode,
   createEnrollmentToken,
   enrollGateway,
   authenticateGateway,
   rotateGatewayCredential,
   revokeGateway
 } = require('../services/hybrid-gateway.service');
+const { buildCloudProvisioningSnapshot } = require('../services/hybrid-provisioning.service');
 const {
   processSyncPush,
   pullSyncConfiguration,
@@ -58,6 +60,20 @@ function createHybridAdminRouter(options = {}) {
         req.tenant.companyId,
         req.params.outletId,
         req.body || {},
+        req.user.id,
+        dbPool
+      );
+      res.json({ success: true, data: cfg });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
+  router.post('/outlets/:outletId/activate', async (req, res, next) => {
+    try {
+      const cfg = await activateOutletHybridMode(
+        req.tenant.companyId,
+        req.params.outletId,
         req.user.id,
         dbPool
       );
@@ -201,6 +217,15 @@ function createSyncRouter(options = {}) {
         dbPool
       );
       res.json({ success: true, data: snapshot });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
+  router.get('/provision', requireGatewayAuth, async (req, res, next) => {
+    try {
+      const envelope = await buildCloudProvisioningSnapshot({ gateway: req.gateway }, dbPool);
+      res.json({ success: true, data: envelope });
     } catch (err) {
       handleHybridError(res, err, next);
     }

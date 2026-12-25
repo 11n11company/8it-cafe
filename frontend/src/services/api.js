@@ -4,6 +4,9 @@
  */
 
 function resolveApiBase() {
+  if (typeof window !== 'undefined' && window.__8IT_GATEWAY_RUNTIME__?.sameOrigin === true) {
+    return '/api/v1';
+  }
   const env = (typeof import.meta !== 'undefined' && import.meta.env) ? import.meta.env : {};
   const explicitBase = (env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
   if (explicitBase) {
@@ -84,6 +87,9 @@ export function validateBackendUrl(url) {
  * 4. Never hardcode local IPs or production domains.
  */
 export function getDetectedBackendBaseUrl() {
+  if (typeof window !== 'undefined' && window.__8IT_GATEWAY_RUNTIME__?.sameOrigin === true && window.location) {
+    return window.location.origin;
+  }
   // 1. If an absolute API_BASE URL was configured, extract its origin
   if (typeof API_BASE === 'string' && (API_BASE.startsWith('http://') || API_BASE.startsWith('https://'))) {
     try {

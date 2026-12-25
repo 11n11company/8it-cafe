@@ -53,7 +53,7 @@ function getFinancialYear(date = new Date()) {
  * resetting at 12:00 AM (midnight) in the store timezone (default Asia/Kolkata).
  * Format: INV-YYYYMMDD-XXXXX (e.g. INV-20261220-00001).
  */
-async function generateInvoiceNumber(client, companyId, date = new Date()) {
+async function generateInvoiceNumber(client, companyId, date = new Date(), options = {}) {
   const timeZone = process.env.STORE_TIMEZONE || 'Asia/Kolkata';
   const yyyymmdd = new Intl.DateTimeFormat('en-CA', {
     timeZone,
@@ -62,7 +62,9 @@ async function generateInvoiceNumber(client, companyId, date = new Date()) {
     day: '2-digit'
   }).format(date).replace(/-/g, '');
 
-  const periodPrefix = `INV-${yyyymmdd}-`;
+  const rawPrefix = options.invoiceSeriesPrefix || process.env.HYBRID_INVOICE_PREFIX || '';
+  const cleanPrefix = String(rawPrefix).trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+  const periodPrefix = cleanPrefix ? `INV-${yyyymmdd}-${cleanPrefix}-` : `INV-${yyyymmdd}-`;
 
   // Lock company-level daily sequence via transaction advisory lock
   const lockKey = crypto.createHash('sha256').update(`invoice_seq:${companyId}:${yyyymmdd}`).digest().readInt32BE(0);

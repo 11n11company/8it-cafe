@@ -127,7 +127,24 @@ async function claimPendingOutboxBatch(gatewayId, { limit = 50 } = {}, dbPool = 
      LIMIT $2`,
     [gatewayId, Math.min(100, Math.max(1, Number(limit || 50)))]
   );
-  return res.rows;
+  const rows = res.rows;
+  if (rows.length > 0) {
+    const lastGroupId = rows[rows.length - 1].transaction_group_id;
+    if (lastGroupId) {
+      const tailRes = await dbPool.query(
+        `SELECT *
+         FROM sync_outbox
+         WHERE gateway_id = $1
+           AND transaction_group_id = $2
+           AND operation_seq > $3
+           AND status IN ('PENDING', 'RETRY_REQUIRED', 'PROCESSING')
+         ORDER BY operation_seq ASC`,
+        [gatewayId, lastGroupId, rows[rows.length - 1].operation_seq]
+      );
+      rows.push(...tailRes.rows);
+    }
+  }
+  return rows;
 }
 
 async function acknowledgeOutboxUpToSeq(gatewayId, upToSeq, dbPool = pool) {

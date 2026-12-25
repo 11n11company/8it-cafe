@@ -34,6 +34,7 @@ const { createBackupRouter } = require('./routes/backup.routes');
 const { createRealtimeRouter } = require('./routes/realtime.routes');
 const { createDigitalMenuStaffRouter, createPublicDigitalMenuRouter } = require('./routes/digital-menu.routes');
 const { createHybridAdminRouter, createSyncRouter } = require('./routes/hybrid-sync.routes');
+const { createHybridAuthorityGuard } = require('./middleware/hybrid-authority.guard');
 const { apiRateLimiter } = require('./middleware/rate-limiter');
 const path = require('path');
 const fs = require('fs');
@@ -192,26 +193,28 @@ function createApp(options = {}) {
   const taxRateRouter = createTaxRateRouter({ dbPool: options.dbPool });
   app.use(`${config.API_PREFIX}/tax-rates`, taxRateRouter);
 
+  const hybridGuard = createHybridAuthorityGuard({ dbPool: options.dbPool });
+
   const billingRouter = createBillingRouter({ dbPool: options.dbPool });
-  app.use(`${config.API_PREFIX}/billing`, billingRouter);
+  app.use(`${config.API_PREFIX}/billing`, hybridGuard, billingRouter);
 
   const inventoryRouter = createInventoryRouter({ dbPool: options.dbPool });
-  app.use(`${config.API_PREFIX}/inventory`, inventoryRouter);
+  app.use(`${config.API_PREFIX}/inventory`, hybridGuard, inventoryRouter);
 
   const expenseRouter = createExpenseRouter({ dbPool: options.dbPool });
-  app.use(`${config.API_PREFIX}/expenses`, expenseRouter);
+  app.use(`${config.API_PREFIX}/expenses`, hybridGuard, expenseRouter);
 
   const reportsRouter = createReportsRouter({ dbPool: options.dbPool });
   app.use(`${config.API_PREFIX}/reports`, reportsRouter);
 
   const kotRouter = createKotRouter({ dbPool: options.dbPool });
-  app.use(`${config.API_PREFIX}/kot`, kotRouter);
+  app.use(`${config.API_PREFIX}/kot`, hybridGuard, kotRouter);
 
   const tableRouter = createTableRouter({ dbPool: options.dbPool });
-  app.use(`${config.API_PREFIX}/tables`, tableRouter);
+  app.use(`${config.API_PREFIX}/tables`, hybridGuard, tableRouter);
 
   const parcelRouter = createParcelRouter({ dbPool: options.dbPool });
-  app.use(`${config.API_PREFIX}/parcel-orders`, parcelRouter);
+  app.use(`${config.API_PREFIX}/parcel-orders`, hybridGuard, parcelRouter);
 
   const printerRouter = createPrinterRouter({
     dbPool: options.dbPool,
