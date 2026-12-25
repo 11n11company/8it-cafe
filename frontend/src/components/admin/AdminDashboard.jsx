@@ -5,6 +5,7 @@ import { api } from '../../services/api';
 import { CompanyBrandAdmin } from './CompanyBrandAdmin';
 import { ProductCategoryAdmin } from './ProductCategoryAdmin';
 import { DigitalMenuAdmin } from './DigitalMenuAdmin';
+import { HybridSyncAdmin } from './HybridSyncAdmin';
 import { TaxAdmin } from './TaxAdmin';
 import { UserAdmin } from './UserAdmin';
 import { InventoryAdmin } from './InventoryAdmin';
@@ -42,6 +43,7 @@ import {
   Pencil,
   Printer,
   ReceiptText,
+  RefreshCw,
   Settings,
   ShoppingBag,
   Smartphone,
@@ -331,8 +333,8 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
   useEffect(() => {
     if (activeTab === 'tables') {
       fetchAdminTables();
-      api.tables.ops.listHistory(30).then((r) => setTableOpsHistory(r?.data || [])).catch(() => {});
-      api.tables.ops.listCombinedBillRequests('PENDING').then((r) => setPendingCombinedReqs(r?.data || [])).catch(() => {});
+      api.tables.ops.listHistory(30).then((r) => setTableOpsHistory(r?.data || [])).catch(() => { });
+      api.tables.ops.listCombinedBillRequests('PENDING').then((r) => setPendingCombinedReqs(r?.data || [])).catch(() => { });
     }
   }, [activeTab, fetchAdminTables]);
 
@@ -560,17 +562,17 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
     // Adaptive fallback polling: disabled when WebSocket is healthy
     const opsInterval = !isRealtimeConnected
       ? setInterval(() => {
-          if (typeof document !== 'undefined' && document.hidden) return;
-          loadOrdersAndInvoices({ noRetry: true });
-          loadKots({ noRetry: true });
-        }, 15000)
+        if (typeof document !== 'undefined' && document.hidden) return;
+        loadOrdersAndInvoices({ noRetry: true });
+        loadKots({ noRetry: true });
+      }, 15000)
       : null;
 
     const statsInterval = !isRealtimeConnected
       ? setInterval(() => {
-          if (typeof document !== 'undefined' && document.hidden) return;
-          loadStats({ noRetry: true });
-        }, 60000)
+        if (typeof document !== 'undefined' && document.hidden) return;
+        loadStats({ noRetry: true });
+      }, 60000)
       : null;
 
     const unsubOrders = subscribeRealtime(
@@ -820,6 +822,15 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             >
               <span className="saas-nav-icon"><UtensilsCrossed className="ui-icon" aria-hidden="true" /></span>
               <span className="saas-nav-text">Tables &amp; Floor</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'hybrid' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('hybrid')}
+            >
+              <span className="saas-nav-icon"><RefreshCw className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Hybrid Sync</span>
             </button>
 
             <button
@@ -1802,6 +1813,8 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
           {/* ===============================================================
               VIEW: RESTAURANT FLOOR & TABLES MONITORING
               =============================================================== */}
+          {activeTab === 'hybrid' && <HybridSyncAdmin />}
+
           {activeTab === 'tables' && (
             <div className="saas-orders-view">
               <div className="saas-page-header">
@@ -1892,156 +1905,156 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                 const activeGroupsList = (selectedAdminTable.billingGroups || []).filter((g) => Boolean(g.activeSession));
                 const previewLabels = buildGroupPreviewLabels(editTableNumber || selectedAdminTable.tableNumber, editTableBillingGroups);
                 return (
-                <div className="cafe-modal-backdrop" onClick={closeTableDetails}>
-                  <div className="cafe-modal-dialog" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '480px' }}>
-                    <div className="modal-header">
-                      <div className="modal-title-wrap">
-                        <h3>Edit Table {selectedAdminTable.tableNumber}</h3>
+                  <div className="cafe-modal-backdrop" onClick={closeTableDetails}>
+                    <div className="cafe-modal-dialog" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '480px' }}>
+                      <div className="modal-header">
+                        <div className="modal-title-wrap">
+                          <h3>Edit Table {selectedAdminTable.tableNumber}</h3>
+                        </div>
+                        <button type="button" className="modal-close-btn" onClick={closeTableDetails} aria-label="Close">
+                          <X className="ui-icon" aria-hidden="true" />
+                        </button>
                       </div>
-                      <button type="button" className="modal-close-btn" onClick={closeTableDetails} aria-label="Close">
-                        <X className="ui-icon" aria-hidden="true" />
-                      </button>
-                    </div>
-                    <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                      {isAdmin && (
-                        <form id="edit-table-form" onSubmit={handleUpdateTable} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                          <div className="form-group" style={{ marginBottom: 0 }}>
-                            <label className="form-label" htmlFor="edit-table-number">Table number</label>
-                            <input
-                              id="edit-table-number"
-                              type="number"
-                              min="1"
-                              step="1"
-                              inputMode="numeric"
-                              className="form-control"
-                              value={editTableNumber}
-                              onChange={(e) => setEditTableNumber(e.target.value)}
-                            />
-                          </div>
-                          <div className="form-group" style={{ marginBottom: 0 }}>
-                            <label className="form-label" htmlFor="edit-table-name">Name (optional)</label>
-                            <input
-                              id="edit-table-name"
-                              type="text"
-                              maxLength={50}
-                              className="form-control"
-                              placeholder={`Table ${editTableNumber || selectedAdminTable.tableNumber}`}
-                              value={editTableName}
-                              onChange={(e) => setEditTableName(e.target.value)}
-                            />
-                          </div>
-                          <div className="form-group" style={{ marginBottom: 0 }}>
-                            <label className="form-label">Billing groups</label>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                              <div style={{ display: 'inline-flex', alignItems: 'center', border: '1px solid var(--color-border-strong)', borderRadius: '8px', overflow: 'hidden', background: 'var(--color-surface)' }}>
-                                <button
-                                  type="button"
-                                  aria-label="Decrease billing groups"
-                                  onClick={() => setEditTableBillingGroups((c) => Math.max(1, c - 1))}
-                                  disabled={editTableBillingGroups <= 1 || tableActionLoading}
-                                  style={{ width: '34px', height: '34px', border: 'none', background: 'transparent', fontWeight: 700, fontSize: '1.05rem', cursor: editTableBillingGroups <= 1 ? 'not-allowed' : 'pointer', color: 'var(--color-heading)' }}
-                                >
-                                  −
-                                </button>
-                                <span style={{ minWidth: '34px', textAlign: 'center', fontWeight: 700, fontSize: '0.95rem' }}>{editTableBillingGroups}</span>
-                                <button
-                                  type="button"
-                                  aria-label="Increase billing groups"
-                                  onClick={() => setEditTableBillingGroups((c) => Math.min(26, c + 1))}
-                                  disabled={editTableBillingGroups >= 26 || tableActionLoading}
-                                  style={{ width: '34px', height: '34px', border: 'none', background: 'transparent', fontWeight: 700, fontSize: '1.05rem', cursor: editTableBillingGroups >= 26 ? 'not-allowed' : 'pointer', color: 'var(--color-heading)' }}
-                                >
-                                  +
-                                </button>
+                      <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                        {isAdmin && (
+                          <form id="edit-table-form" onSubmit={handleUpdateTable} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                            <div className="form-group" style={{ marginBottom: 0 }}>
+                              <label className="form-label" htmlFor="edit-table-number">Table number</label>
+                              <input
+                                id="edit-table-number"
+                                type="number"
+                                min="1"
+                                step="1"
+                                inputMode="numeric"
+                                className="form-control"
+                                value={editTableNumber}
+                                onChange={(e) => setEditTableNumber(e.target.value)}
+                              />
+                            </div>
+                            <div className="form-group" style={{ marginBottom: 0 }}>
+                              <label className="form-label" htmlFor="edit-table-name">Name (optional)</label>
+                              <input
+                                id="edit-table-name"
+                                type="text"
+                                maxLength={50}
+                                className="form-control"
+                                placeholder={`Table ${editTableNumber || selectedAdminTable.tableNumber}`}
+                                value={editTableName}
+                                onChange={(e) => setEditTableName(e.target.value)}
+                              />
+                            </div>
+                            <div className="form-group" style={{ marginBottom: 0 }}>
+                              <label className="form-label">Billing groups</label>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                                <div style={{ display: 'inline-flex', alignItems: 'center', border: '1px solid var(--color-border-strong)', borderRadius: '8px', overflow: 'hidden', background: 'var(--color-surface)' }}>
+                                  <button
+                                    type="button"
+                                    aria-label="Decrease billing groups"
+                                    onClick={() => setEditTableBillingGroups((c) => Math.max(1, c - 1))}
+                                    disabled={editTableBillingGroups <= 1 || tableActionLoading}
+                                    style={{ width: '34px', height: '34px', border: 'none', background: 'transparent', fontWeight: 700, fontSize: '1.05rem', cursor: editTableBillingGroups <= 1 ? 'not-allowed' : 'pointer', color: 'var(--color-heading)' }}
+                                  >
+                                    −
+                                  </button>
+                                  <span style={{ minWidth: '34px', textAlign: 'center', fontWeight: 700, fontSize: '0.95rem' }}>{editTableBillingGroups}</span>
+                                  <button
+                                    type="button"
+                                    aria-label="Increase billing groups"
+                                    onClick={() => setEditTableBillingGroups((c) => Math.min(26, c + 1))}
+                                    disabled={editTableBillingGroups >= 26 || tableActionLoading}
+                                    style={{ width: '34px', height: '34px', border: 'none', background: 'transparent', fontWeight: 700, fontSize: '1.05rem', cursor: editTableBillingGroups >= 26 ? 'not-allowed' : 'pointer', color: 'var(--color-heading)' }}
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                                <span className="text-sm text-muted">1 group = normal table billing</span>
                               </div>
-                              <span className="text-sm text-muted">1 group = normal table billing</span>
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+                                {previewLabels.map((lbl) => (
+                                  <span key={lbl} style={{ fontSize: '0.78rem', fontWeight: 600, padding: '2px 8px', borderRadius: '6px', background: 'var(--color-primary-tint)', color: 'var(--color-heading)', border: '1px solid var(--color-border-strong)' }}>
+                                    {lbl}
+                                  </span>
+                                ))}
+                              </div>
                             </div>
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
-                              {previewLabels.map((lbl) => (
-                                <span key={lbl} style={{ fontSize: '0.78rem', fontWeight: 600, padding: '2px 8px', borderRadius: '6px', background: 'var(--color-primary-tint)', color: 'var(--color-heading)', border: '1px solid var(--color-border-strong)' }}>
-                                  {lbl}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                        </form>
-                      )}
+                          </form>
+                        )}
 
-                      {activeGroupsList.length > 0 ? (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', borderTop: '1px solid var(--color-border)', paddingTop: '12px' }}>
-                          <span className="text-sm" style={{ fontWeight: 600, color: 'var(--color-heading)' }}>Active Sessions ({activeGroupsList.length})</span>
-                          {activeGroupsList.map((g) => (
-                            <div key={g.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', background: 'var(--color-bg)', borderRadius: '8px', fontSize: '0.88rem' }}>
-                              <div>
-                                <strong>{g.displayLabel}</strong>
-                                <span className="text-muted" style={{ marginLeft: '8px' }}>
-                                  {g.activeSession.waiterName} · {g.activeSession.orderedItemsCount || 0} items
-                                </span>
+                        {activeGroupsList.length > 0 ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', borderTop: '1px solid var(--color-border)', paddingTop: '12px' }}>
+                            <span className="text-sm" style={{ fontWeight: 600, color: 'var(--color-heading)' }}>Active Sessions ({activeGroupsList.length})</span>
+                            {activeGroupsList.map((g) => (
+                              <div key={g.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', background: 'var(--color-bg)', borderRadius: '8px', fontSize: '0.88rem' }}>
+                                <div>
+                                  <strong>{g.displayLabel}</strong>
+                                  <span className="text-muted" style={{ marginLeft: '8px' }}>
+                                    {g.activeSession.waiterName} · {g.activeSession.orderedItemsCount || 0} items
+                                  </span>
+                                </div>
+                                <strong>₹{g.activeSession.currentOrderAmount}</strong>
                               </div>
-                              <strong>₹{g.activeSession.currentOrderAmount}</strong>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <div style={{ textAlign: 'center', padding: '10px', background: 'var(--color-bg)', borderRadius: '8px' }}>
-                          <p style={{ color: 'var(--color-primary)', fontWeight: 600, margin: 0 }}>Table {selectedAdminTable.tableNumber} is AVAILABLE</p>
-                          <p style={{ fontSize: '0.82rem', color: 'var(--color-text-muted)', margin: '4px 0 0 0' }}>No active dining session is currently in progress.</p>
-                        </div>
-                      )}
-                    </div>
-                    {tableActionError && (
-                      <div style={{ padding: '0 24px 10px' }}>
-                        <Alert type="error" message={tableActionError} />
+                            ))}
+                          </div>
+                        ) : (
+                          <div style={{ textAlign: 'center', padding: '10px', background: 'var(--color-bg)', borderRadius: '8px' }}>
+                            <p style={{ color: 'var(--color-primary)', fontWeight: 600, margin: 0 }}>Table {selectedAdminTable.tableNumber} is AVAILABLE</p>
+                            <p style={{ fontSize: '0.82rem', color: 'var(--color-text-muted)', margin: '4px 0 0 0' }}>No active dining session is currently in progress.</p>
+                          </div>
+                        )}
                       </div>
-                    )}
-                    <div className="modal-footer" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                      {isAdmin && !hasAnyActiveSession && !confirmDeleteTable && (
-                        <Button variant="ghost" onClick={() => setConfirmDeleteTable(true)} style={{ color: 'var(--color-danger)', marginRight: 'auto' }}>
-                          <Trash2 className="ui-icon" aria-hidden="true" />
-                          Delete Table
-                        </Button>
+                      {tableActionError && (
+                        <div style={{ padding: '0 24px 10px' }}>
+                          <Alert type="error" message={tableActionError} />
+                        </div>
                       )}
-                      {selectedAdminTable.activeSession && Number(selectedAdminTable.activeSession.orderedItemsCount || 0) === 0 && (
-                        <Button
-                          variant="outline"
-                          onClick={handleReleaseAdminTable}
-                          loading={tableActionLoading}
-                          style={{ marginRight: 'auto' }}
-                          title="No items ordered — free this table"
-                        >
-                          Release Table
-                        </Button>
-                      )}
-                      {isAdmin && hasAnyActiveSession && activeGroupsList.some((g) => Number(g.activeSession?.orderedItemsCount || 0) > 0) && (
-                        <span className="text-sm text-muted" style={{ marginRight: 'auto' }}>
-                          Settle active orders before deleting.
-                        </span>
-                      )}
-                      {confirmDeleteTable ? (
-                        <>
-                          <span className="text-sm" style={{ marginRight: 'auto', color: 'var(--color-danger)', fontWeight: 600 }}>
-                            Delete Table {selectedAdminTable.tableNumber}? Past bills are kept.
+                      <div className="modal-footer" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                        {isAdmin && !hasAnyActiveSession && !confirmDeleteTable && (
+                          <Button variant="ghost" onClick={() => setConfirmDeleteTable(true)} style={{ color: 'var(--color-danger)', marginRight: 'auto' }}>
+                            <Trash2 className="ui-icon" aria-hidden="true" />
+                            Delete Table
+                          </Button>
+                        )}
+                        {selectedAdminTable.activeSession && Number(selectedAdminTable.activeSession.orderedItemsCount || 0) === 0 && (
+                          <Button
+                            variant="outline"
+                            onClick={handleReleaseAdminTable}
+                            loading={tableActionLoading}
+                            style={{ marginRight: 'auto' }}
+                            title="No items ordered — free this table"
+                          >
+                            Release Table
+                          </Button>
+                        )}
+                        {isAdmin && hasAnyActiveSession && activeGroupsList.some((g) => Number(g.activeSession?.orderedItemsCount || 0) > 0) && (
+                          <span className="text-sm text-muted" style={{ marginRight: 'auto' }}>
+                            Settle active orders before deleting.
                           </span>
-                          <Button variant="outline" onClick={() => setConfirmDeleteTable(false)} disabled={tableActionLoading}>
-                            Keep
-                          </Button>
-                          <Button variant="danger" onClick={handleDeleteTable} loading={tableActionLoading}>
-                            Delete
-                          </Button>
-                        </>
-                      ) : (
-                        <>
-                          <Button variant="outline" onClick={closeTableDetails} disabled={tableActionLoading}>Close</Button>
-                          {isAdmin && (
-                            <Button variant="primary" onClick={handleUpdateTable} loading={tableActionLoading}>
-                              Save Table
+                        )}
+                        {confirmDeleteTable ? (
+                          <>
+                            <span className="text-sm" style={{ marginRight: 'auto', color: 'var(--color-danger)', fontWeight: 600 }}>
+                              Delete Table {selectedAdminTable.tableNumber}? Past bills are kept.
+                            </span>
+                            <Button variant="outline" onClick={() => setConfirmDeleteTable(false)} disabled={tableActionLoading}>
+                              Keep
                             </Button>
-                          )}
-                        </>
-                      )}
+                            <Button variant="danger" onClick={handleDeleteTable} loading={tableActionLoading}>
+                              Delete
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            <Button variant="outline" onClick={closeTableDetails} disabled={tableActionLoading}>Close</Button>
+                            {isAdmin && (
+                              <Button variant="primary" onClick={handleUpdateTable} loading={tableActionLoading}>
+                                Save Table
+                              </Button>
+                            )}
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
                 );
               })()}
 

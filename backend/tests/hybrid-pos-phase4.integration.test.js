@@ -486,8 +486,11 @@ describe('Phase 4 — Offline Waiter, Cashier, Combined Billing, Local Printing 
     assert.equal(Number(cloudInv.rows[0].grand_total), settledGrandTotal);
     assert.equal(cloudInv.rows[0].payment_status, 'PAID');
 
-    // Verify no cloud print_jobs were created by syncing the invoice
-    const cloudPj = await cloudPool.query(`SELECT COUNT(*)::int AS c FROM print_jobs WHERE invoice_id = $1`, [settledInvoiceId]);
+    // Verify no pending or cloud-owned print_jobs were created (no reprinting; only LOCAL_GATEWAY COMPLETED audit history)
+    const cloudPj = await cloudPool.query(
+      `SELECT COUNT(*)::int AS c FROM print_jobs WHERE invoice_id = $1 AND (status = 'PENDING' OR COALESCE(ownership_mode, 'CLOUD') <> 'LOCAL_GATEWAY')`,
+      [settledInvoiceId]
+    );
     assert.equal(cloudPj.rows[0].c, 0);
   });
 });

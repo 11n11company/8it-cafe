@@ -1003,6 +1003,11 @@ async function checkoutInvoiceTx(client, { companyId, userId, invoiceId, idempot
   const invBundleRes = await client.query(`SELECT * FROM invoices WHERE id = $1`, [invoiceId]);
   const itemsBundleRes = await client.query(`SELECT * FROM invoice_items WHERE invoice_id = $1`, [invoiceId]);
   const paymentsBundleRes = await client.query(`SELECT * FROM payments WHERE invoice_id = $1`, [invoiceId]);
+  const cogsBundleRes = await client.query(`SELECT * FROM invoice_item_cogs_snapshots WHERE invoice_id = $1`, [invoiceId]);
+  const stockMovBundleRes = await client.query(
+    `SELECT * FROM stock_movement_ledger WHERE source_id = $1 AND company_id = $2`,
+    [invoiceId, companyId]
+  );
   const closedIds = Array.isArray(consumeTableSessionIds) && consumeTableSessionIds.length > 0
     ? consumeTableSessionIds
     : (consumeTableSessionId ? [consumeTableSessionId] : (invoice.table_session_id ? [invoice.table_session_id] : []));
@@ -1016,6 +1021,8 @@ async function checkoutInvoiceTx(client, { companyId, userId, invoiceId, idempot
       invoice: invBundleRes.rows[0],
       items: itemsBundleRes.rows,
       payments: paymentsBundleRes.rows,
+      cogsSnapshots: cogsBundleRes.rows,
+      stockMovements: stockMovBundleRes.rows,
       closedSessionIds: closedIds
     }
   });
@@ -2000,6 +2007,10 @@ async function refundInvoice(companyId, userId, invoiceId, payload, idempotencyK
         return typeof row.response_body === 'string' ? JSON.parse(row.response_body) : row.response_body;
       }
     }
+
+    // Serialize lifecycle operations (retention vs refund) on the same invoiceId
+    const lifecycleLockHash = crypto.createHash('sha256').update(`invoice_lifecycle:${companyId}:${invoiceId}`).digest().readInt32BE(0);
+    await client.query('SELECT pg_advisory_xact_lock($1)', [lifecycleLockHash]);
 
     // Row lock invoice (operational or retained financial record)
     const parent = await resolveFinancialInvoiceParent(client, invoiceId, companyId, { lock: true });

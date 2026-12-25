@@ -393,6 +393,11 @@ export const api = {
     getDiagnostics: () => request('/gateway/diagnostics', { noRetry: true })
   },
 
+  hybrid: {
+    listOutlets: () => request('/hybrid/outlets'),
+    getReconciliation: (outletId) => request(`/hybrid/outlets/${outletId}/reconciliation`)
+  },
+
   // Company Profile
   company: {
     get: () => request('/company'),

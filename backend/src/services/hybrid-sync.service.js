@@ -244,7 +244,8 @@ const SYNC_OPERATION_HANDLERS = {
         throw new HybridError('PRINT_JOB_SYNC requires object payload.', 'INVALID_PAYLOAD', 400);
       }
       assertUuid(p.localPrintJobId, 'payload.localPrintJobId');
-      assertUuid(p.kotId, 'payload.kotId');
+      if (p.kotId) assertUuid(p.kotId, 'payload.kotId');
+      if (p.invoiceId) assertUuid(p.invoiceId, 'payload.invoiceId');
       assertUuid(p.printerId, 'payload.printerId');
       if (!VALID_LOCAL_PRINT_STATUSES.has(p.localStatus)) {
         throw new HybridError('Invalid payload.localStatus.', 'INVALID_PAYLOAD', 400);
@@ -253,21 +254,34 @@ const SYNC_OPERATION_HANDLERS = {
     async apply(client, op, gateway) {
       const p = op.payload;
       const cloudStatus = p.localStatus === 'COMPLETED' ? 'COMPLETED' : (p.localStatus === 'FAILED' ? 'FAILED' : 'PENDING');
+      let resolvedKotId = null;
+      if (p.kotId) {
+        const kotExists = await client.query(`SELECT 1 FROM kots WHERE id = $1 AND company_id = $2`, [p.kotId, gateway.companyId]);
+        if (kotExists.rowCount > 0) resolvedKotId = p.kotId;
+      }
+      let resolvedInvoiceId = null;
+      if (p.invoiceId) {
+        const invExists = await client.query(`SELECT 1 FROM invoices WHERE id = $1 AND company_id = $2`, [p.invoiceId, gateway.companyId]);
+        if (invExists.rowCount > 0) resolvedInvoiceId = p.invoiceId;
+      }
       await client.query(
         `INSERT INTO print_jobs (
-           id, company_id, kot_id, printer_id, payload, status,
+           id, company_id, kot_id, invoice_id, printer_id, payload, status,
            origin_gateway_id, local_print_job_id, ownership_mode, local_status,
            manual_reprint_of_job_id
          )
-         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, 'LOCAL_GATEWAY', $9, $10)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, 'LOCAL_GATEWAY', $10, $11)
          ON CONFLICT (id) DO UPDATE SET
+           kot_id = COALESCE(print_jobs.kot_id, EXCLUDED.kot_id),
+           invoice_id = COALESCE(print_jobs.invoice_id, EXCLUDED.invoice_id),
            local_status = EXCLUDED.local_status,
            status = EXCLUDED.status,
            updated_at = clock_timestamp()`,
         [
           p.localPrintJobId,
           gateway.companyId,
-          p.kotId,
+          resolvedKotId,
+          resolvedInvoiceId,
           p.printerId,
           JSON.stringify(p.printPayload || {}),
           cloudStatus,
@@ -412,7 +426,14 @@ const SYNC_OPERATION_HANDLERS = {
       }
     },
     async apply(client, op, gateway) {
-      const { invoice: inv, items, payments, closedSessionIds = [] } = op.payload;
+      const {
+        invoice: inv,
+        items,
+        payments,
+        closedSessionIds = [],
+        cogsSnapshots = [],
+        stockMovements = []
+      } = op.payload;
 
       // Preserve exact authoritative invoice UUID, invoice_number, prices, taxes, and amounts (never recalculate or renumber)
       await client.query(
@@ -489,18 +510,325 @@ const SYNC_OPERATION_HANDLERS = {
         );
       }
 
+      for (const cogs of cogsSnapshots) {
+        let resolvedLocationId = null;
+        if (cogs.location_id) {
+          const locRes = await client.query(`SELECT id FROM stock_locations WHERE id = $1 AND company_id = $2`, [cogs.location_id, gateway.companyId]);
+          if (locRes.rowCount > 0) {
+            resolvedLocationId = locRes.rows[0].id;
+          } else {
+            const defLoc = await client.query(`SELECT id FROM stock_locations WHERE company_id = $1 ORDER BY is_default DESC, created_at ASC LIMIT 1`, [gateway.companyId]);
+            if (defLoc.rowCount > 0) resolvedLocationId = defLoc.rows[0].id;
+          }
+        }
+        let resolvedRecipeId = null;
+        if (cogs.recipe_id) {
+          const recRes = await client.query(`SELECT id FROM product_recipes WHERE id = $1 AND company_id = $2`, [cogs.recipe_id, gateway.companyId]);
+          if (recRes.rowCount > 0) resolvedRecipeId = recRes.rows[0].id;
+        }
+        await client.query(
+          `INSERT INTO invoice_item_cogs_snapshots (
+             id, company_id, invoice_id, invoice_item_id, product_id, location_id,
+             recipe_id, recipe_version, quantity_sold, gross_amount, discount_allocated,
+             net_sales_excl_gst, ingredient_cost, packaging_cost, total_cogs, cost_incomplete, created_at
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, COALESCE($17::timestamptz, clock_timestamp()))
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            cogs.id, gateway.companyId, inv.id, cogs.invoice_item_id, cogs.product_id || null, resolvedLocationId,
+            resolvedRecipeId, cogs.recipe_version || null, cogs.quantity_sold, cogs.gross_amount || 0,
+            cogs.discount_allocated || 0, cogs.net_sales_excl_gst || 0, cogs.ingredient_cost || 0,
+            cogs.packaging_cost || 0, cogs.total_cogs || 0, Boolean(cogs.cost_incomplete), cogs.created_at || null
+          ]
+        );
+      }
+
+      for (const mv of stockMovements) {
+        await applyStockMovementRowTx(client, gateway.companyId, mv);
+      }
+
       for (const sid of closedSessionIds) {
         await client.query(
           `UPDATE table_sessions SET status = 'CLOSED', closed_at = COALESCE(closed_at, clock_timestamp()), updated_at = clock_timestamp()
            WHERE id = $1 AND company_id = $2`,
           [sid, gateway.companyId]
         );
+        if (inv.is_consolidated) {
+          await client.query(
+            `INSERT INTO consolidated_invoice_sessions (company_id, invoice_id, table_session_id)
+             VALUES ($1, $2, $3)
+             ON CONFLICT DO NOTHING`,
+            [gateway.companyId, inv.id, sid]
+          );
+        }
       }
 
       return { applied: true, invoiceId: inv.id, invoiceNumber: inv.invoice_number };
     }
+  },
+
+  STOCK_MOVEMENT_SYNC: {
+    validate(op) {
+      const mv = op.payload?.movement;
+      if (!mv || typeof mv !== 'object' || !mv.movement_type) {
+        throw new HybridError('STOCK_MOVEMENT_SYNC requires payload.movement.', 'INVALID_PAYLOAD', 400);
+      }
+      assertUuid(mv.id, 'payload.movement.id');
+      assertUuid(mv.inventory_item_id, 'payload.movement.inventory_item_id');
+      assertUuid(mv.location_id, 'payload.movement.location_id');
+    },
+    async apply(client, op, gateway) {
+      const mv = op.payload.movement;
+      await applyStockMovementRowTx(client, gateway.companyId, mv);
+      return { applied: true, movementId: mv.id };
+    }
+  },
+
+  SUPPLIER_PURCHASE_SYNC: {
+    validate(op) {
+      const p = op.payload;
+      if (!p || typeof p !== 'object') {
+        throw new HybridError('SUPPLIER_PURCHASE_SYNC requires object payload.', 'INVALID_PAYLOAD', 400);
+      }
+    },
+    async apply(client, op, gateway) {
+      const { purchase, items = [], payments = [], drawerMovements = [], stockMovements = [] } = op.payload;
+      if (purchase) {
+        await client.query(
+          `INSERT INTO stock_purchases (
+             id, company_id, supplier_id, location_id, purchase_number, invoice_number,
+             purchase_date, total_amount, paid_amount, payment_status, status, notes, created_by, created_at
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14::timestamptz, clock_timestamp()))
+           ON CONFLICT (id) DO UPDATE SET
+             paid_amount = EXCLUDED.paid_amount,
+             payment_status = EXCLUDED.payment_status,
+             status = EXCLUDED.status,
+             updated_at = clock_timestamp()`,
+          [
+            purchase.id, gateway.companyId, purchase.supplier_id, purchase.location_id,
+            purchase.purchase_number, purchase.invoice_number || null, purchase.purchase_date,
+            purchase.total_amount || 0, purchase.paid_amount || 0, purchase.payment_status || 'UNPAID',
+            purchase.status || 'RECEIVED', purchase.notes || null, purchase.created_by || null, purchase.created_at || null
+          ]
+        );
+      }
+      for (const it of items) {
+        await client.query(
+          `INSERT INTO stock_purchase_items (
+             id, purchase_id, inventory_item_id, quantity_ordered, quantity_received, unit_cost, total_cost
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           ON CONFLICT (id) DO NOTHING`,
+          [it.id, it.purchase_id, it.inventory_item_id, it.quantity_ordered || it.quantity_received, it.quantity_received, it.unit_cost, it.total_cost]
+        );
+      }
+      for (const sp of payments) {
+        await client.query(
+          `INSERT INTO supplier_payments (
+             id, company_id, supplier_id, purchase_id, payment_date, amount, payment_method,
+             payment_source, shift_id, reference_number, notes, recorded_by, created_at
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13::timestamptz, clock_timestamp()))
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            sp.id, gateway.companyId, sp.supplier_id, sp.purchase_id || null, sp.payment_date, sp.amount,
+            sp.payment_method, sp.payment_source || 'POS_CASH_DRAWER', sp.shift_id || null,
+            sp.reference_number || null, sp.notes || null, sp.recorded_by, sp.created_at || null
+          ]
+        );
+      }
+      for (const dm of drawerMovements) {
+        await applyCashDrawerMovementTx(client, gateway.companyId, dm);
+      }
+      for (const mv of stockMovements) {
+        await applyStockMovementRowTx(client, gateway.companyId, mv);
+      }
+      return { applied: true };
+    }
+  },
+
+  EXPENSE_BUNDLE_SYNC: {
+    validate(op) {
+      const e = op.payload?.expense;
+      if (!e || typeof e !== 'object' || !e.expense_number) {
+        throw new HybridError('EXPENSE_BUNDLE_SYNC requires payload.expense with expense_number.', 'INVALID_PAYLOAD', 400);
+      }
+      assertUuid(e.id, 'payload.expense.id');
+    },
+    async apply(client, op, gateway) {
+      const { expense: e, payments = [], drawerMovements = [] } = op.payload;
+      await client.query(
+        `INSERT INTO expenses (
+           id, company_id, location_id, expense_number, category_id, category_name_snapshot,
+           subcategory_id, subcategory_name_snapshot, expense_class_snapshot, description,
+           amount, paid_amount, incurred_date, vendor_payee, reference_number, notes,
+           approval_status, payment_status, attachment_sync_status, recorded_by, approved_by, approved_at, created_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, COALESCE($23::timestamptz, clock_timestamp()))
+         ON CONFLICT (id) DO UPDATE SET
+           paid_amount = EXCLUDED.paid_amount,
+           approval_status = EXCLUDED.approval_status,
+           payment_status = EXCLUDED.payment_status,
+           attachment_sync_status = EXCLUDED.attachment_sync_status,
+           updated_at = clock_timestamp()`,
+        [
+          e.id, gateway.companyId, e.location_id || null, e.expense_number, e.category_id, e.category_name_snapshot,
+          e.subcategory_id || null, e.subcategory_name_snapshot || null, e.expense_class_snapshot || 'OPERATING',
+          e.description, e.amount, e.paid_amount || 0, e.incurred_date, e.vendor_payee || null,
+          e.reference_number || null, e.notes || null, e.approval_status || 'APPROVED',
+          e.payment_status || 'UNPAID', e.attachment_sync_status || 'NONE', e.recorded_by,
+          e.approved_by || null, e.approved_at || null, e.created_at || null
+        ]
+      );
+      for (const ep of payments) {
+        await client.query(
+          `INSERT INTO expense_payments (
+             id, company_id, expense_id, payment_date, amount, payment_method, payment_source,
+             shift_id, reference_number, notes, idempotency_key, status, recorded_by, created_at
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14::timestamptz, clock_timestamp()))
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            ep.id, gateway.companyId, e.id, ep.payment_date, ep.amount, ep.payment_method, ep.payment_source,
+            ep.shift_id || null, ep.reference_number || null, ep.notes || null, ep.idempotency_key || null,
+            ep.status || 'POSTED', ep.recorded_by, ep.created_at || null
+          ]
+        );
+      }
+      for (const dm of drawerMovements) {
+        await applyCashDrawerMovementTx(client, gateway.companyId, dm);
+      }
+      return { applied: true, expenseId: e.id };
+    }
+  },
+
+  CASHIER_SHIFT_SYNC: {
+    validate(op) {
+      const sh = op.payload?.shift;
+      if (!sh || typeof sh !== 'object') {
+        throw new HybridError('CASHIER_SHIFT_SYNC requires payload.shift.', 'INVALID_PAYLOAD', 400);
+      }
+      assertUuid(sh.id, 'payload.shift.id');
+    },
+    async apply(client, op, gateway) {
+      const { shift: sh, drawerMovements = [] } = op.payload;
+      await client.query(
+        `INSERT INTO cashier_shifts (
+           id, company_id, cashier_id, opening_float, expected_cash, actual_cash,
+           variance, status, opened_at, closed_at, notes
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, clock_timestamp()), $10::timestamptz, $11)
+         ON CONFLICT (id) DO UPDATE SET
+           expected_cash = EXCLUDED.expected_cash,
+           actual_cash = EXCLUDED.actual_cash,
+           variance = EXCLUDED.variance,
+           status = EXCLUDED.status,
+           closed_at = COALESCE(EXCLUDED.closed_at, cashier_shifts.closed_at)
+         WHERE cashier_shifts.status != 'CLOSED'`,
+        [
+          sh.id, gateway.companyId, sh.cashier_id,
+          sh.opening_float ?? sh.opening_cash ?? 0,
+          sh.expected_cash ?? 0,
+          sh.actual_cash ?? sh.closing_cash ?? null,
+          sh.variance ?? sh.cash_variance ?? null,
+          sh.status || 'OPEN',
+          sh.opened_at || null, sh.closed_at || null, sh.notes || null
+        ]
+      );
+      for (const dm of drawerMovements) {
+        await applyCashDrawerMovementTx(client, gateway.companyId, dm);
+      }
+      return { applied: true, shiftId: sh.id };
+    }
+  },
+
+  REFUND_SYNC: {
+    validate(op) {
+      const rv = op.payload?.refundVoucher;
+      if (!rv || typeof rv !== 'object') {
+        throw new HybridError('REFUND_SYNC requires payload.refundVoucher.', 'INVALID_PAYLOAD', 400);
+      }
+      assertUuid(rv.id, 'payload.refundVoucher.id');
+    },
+    async apply(client, op, gateway) {
+      const { refundVoucher: rv } = op.payload;
+      await client.query(
+        `INSERT INTO refund_vouchers (
+           id, company_id, invoice_id, retained_record_id, voucher_number, refund_amount,
+           refund_method, reason, refunded_by, created_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10::timestamptz, clock_timestamp()))
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          rv.id, gateway.companyId, rv.invoice_id || null, rv.retained_record_id || null,
+          rv.voucher_number, rv.refund_amount, rv.refund_method || 'CASH',
+          rv.reason || 'Synced refund', rv.refunded_by || null, rv.created_at || null
+        ]
+      );
+      return { applied: true, refundVoucherId: rv.id };
+    }
   }
 };
+
+async function applyStockMovementRowTx(client, companyId, mv) {
+  const ins = await client.query(
+    `INSERT INTO stock_movement_ledger (
+       id, company_id, inventory_item_id, location_id, movement_type,
+       quantity, balance_after, unit_cost, total_cost,
+       source_type, source_id, source_reference, recipe_id, recipe_version,
+       created_by, reason, notes, created_at
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, COALESCE($18::timestamptz, clock_timestamp()))
+     ON CONFLICT (id) DO NOTHING
+     RETURNING id`,
+    [
+      mv.id, companyId, mv.inventory_item_id, mv.location_id, mv.movement_type,
+      mv.quantity, mv.balance_after, mv.unit_cost || 0, mv.total_cost || 0,
+      mv.source_type || null, mv.source_id || null, mv.source_reference || null,
+      mv.recipe_id || null, mv.recipe_version || null, mv.created_by || null,
+      mv.reason || null, mv.notes || null, mv.created_at || null
+    ]
+  );
+
+  // Only adjust stock_balances if this movement row was newly inserted (idempotent projection)
+  if (ins.rows.length > 0) {
+    const updBal = await client.query(
+      `UPDATE stock_balances
+       SET quantity_on_hand = quantity_on_hand + $4::numeric,
+           average_cost = CASE
+             WHEN $6 IN ('OPENING_STOCK', 'PURCHASE_RECEIPT') AND $5::numeric > 0 THEN $5::numeric
+             ELSE average_cost
+           END,
+           updated_at = clock_timestamp()
+       WHERE company_id = $1 AND inventory_item_id = $2 AND location_id = $3
+       RETURNING id`,
+      [companyId, mv.inventory_item_id, mv.location_id, Number(mv.quantity), Number(mv.unit_cost || 0), mv.movement_type]
+    );
+    if (updBal.rows.length === 0) {
+      await client.query(
+        `INSERT INTO stock_balances (company_id, inventory_item_id, location_id, quantity_on_hand, reserved_quantity, average_cost)
+         VALUES ($1, $2, $3, $4, 0, $5)`,
+        [companyId, mv.inventory_item_id, mv.location_id, Number(mv.quantity), Number(mv.unit_cost || 0)]
+      );
+    }
+  }
+}
+
+async function applyCashDrawerMovementTx(client, companyId, dm) {
+  await client.query(
+    `INSERT INTO cash_drawer_movements (
+       id, company_id, shift_id, movement_type, amount, source_type, source_id,
+       reference_number, notes, recorded_by, created_at
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11::timestamptz, clock_timestamp()))
+     ON CONFLICT (id) DO NOTHING`,
+    [
+      dm.id, companyId, dm.shift_id, dm.movement_type, dm.amount, dm.source_type, dm.source_id,
+      dm.reference_number || null, dm.notes || null, dm.recorded_by, dm.created_at || null
+    ]
+  );
+}
 
 function validateOperationEnvelope(op) {
   if (!op || typeof op !== 'object') {
@@ -828,10 +1156,27 @@ async function getSyncReconciliation(companyId, outletId, dbPool = pool) {
   const outboxStats = await dbPool.query(
     `SELECT
        COUNT(*) FILTER (WHERE status IN ('PENDING', 'PROCESSING', 'RETRY_REQUIRED'))::int AS pending_count,
+       COUNT(*) FILTER (WHERE status IN ('PENDING', 'PROCESSING', 'RETRY_REQUIRED') AND operation_type = 'INVOICE_BUNDLE_SYNC')::int AS pending_invoices,
+       COUNT(*) FILTER (WHERE status IN ('PENDING', 'PROCESSING', 'RETRY_REQUIRED') AND operation_type = 'STOCK_MOVEMENT_SYNC')::int AS pending_stock_movements,
+       COUNT(*) FILTER (WHERE status IN ('PENDING', 'PROCESSING', 'RETRY_REQUIRED') AND operation_type = 'EXPENSE_BUNDLE_SYNC')::int AS pending_expenses,
+       COUNT(*) FILTER (WHERE status IN ('PENDING', 'PROCESSING', 'RETRY_REQUIRED') AND operation_type = 'PRINT_JOB_SYNC')::int AS pending_print_jobs,
        COUNT(*) FILTER (WHERE status IN ('CONFLICT', 'MANUAL_REVIEW'))::int AS failed_count,
        MIN(occurred_at) FILTER (WHERE status IN ('PENDING', 'PROCESSING', 'RETRY_REQUIRED')) AS oldest_pending_at
      FROM sync_outbox
      WHERE company_id = $1 AND outlet_id = $2`,
+    [companyId, outletId]
+  );
+
+  const attStats = await dbPool.query(
+    `SELECT COUNT(*)::int AS pending_attachments
+     FROM expense_attachment_sync_queue
+     WHERE company_id = $1 AND outlet_id = $2 AND upload_status IN ('PENDING', 'FAILED', 'UPLOADING')`,
+    [companyId, outletId]
+  );
+
+  const recRun = await dbPool.query(
+    `SELECT status, created_at FROM sync_reconciliation_runs
+     WHERE company_id = $1 AND outlet_id = $2 ORDER BY created_at DESC LIMIT 1`,
     [companyId, outletId]
   );
 
@@ -849,11 +1194,18 @@ async function getSyncReconciliation(companyId, outletId, dbPool = pool) {
     authorityMode: cfg?.authority_mode || 'CLOUD_ONLY',
     configVersion: Number(cfg?.config_version || 1),
     pendingOperationCount: outboxStats.rows[0].pending_count,
+    pendingInvoices: outboxStats.rows[0].pending_invoices,
+    pendingPayments: outboxStats.rows[0].pending_invoices,
+    pendingStockMovements: outboxStats.rows[0].pending_stock_movements,
+    pendingExpenses: outboxStats.rows[0].pending_expenses,
+    pendingAttachments: attStats.rows[0]?.pending_attachments || 0,
+    pendingPrintJobs: outboxStats.rows[0].pending_print_jobs,
     lastAcknowledgedSeq: Number(cp?.last_contiguous_seq || 0),
     failedOperationCount: outboxStats.rows[0].failed_count,
     openConflictCount: conflictStats.rows[0].open_conflicts,
     oldestPendingAt: outboxStats.rows[0].oldest_pending_at,
     lastSuccessfulSyncAt: cp?.last_sync_at || gw?.last_sync_at || null,
+    lastReconciliation: recRun.rows[0] || null,
     gatewayHealth: gw ? {
       gatewayId: gw.id,
       gatewayName: gw.gateway_name,

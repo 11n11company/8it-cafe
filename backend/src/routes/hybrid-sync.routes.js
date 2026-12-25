@@ -45,6 +45,18 @@ function createHybridAdminRouter(options = {}) {
   router.use(createAuthMiddleware({ dbPool }));
   router.use(authorizeRoles('ADMIN', 'STORE_MANAGER'));
 
+  router.get('/outlets', async (req, res, next) => {
+    try {
+      const r = await dbPool.query(
+        `SELECT id, code, name, is_default, is_active FROM outlets WHERE company_id = $1 AND is_active = TRUE ORDER BY is_default DESC, name ASC`,
+        [req.tenant.companyId]
+      );
+      res.json({ success: true, data: r.rows });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
   router.get('/outlets/:outletId/config', async (req, res, next) => {
     try {
       const cfg = await getOutletHybridConfig(req.tenant.companyId, req.params.outletId, dbPool);
@@ -240,6 +252,30 @@ function createSyncRouter(options = {}) {
         serverTime: new Date().toISOString()
       }
     });
+  });
+
+  // Idempotent private expense attachment registration
+  router.post('/attachments', requireGatewayAuth, async (req, res, next) => {
+    try {
+      const { expenseId, fileSha256, mimeType, fileSizeBytes, objectKey } = req.body || {};
+      if (!expenseId || !fileSha256 || !objectKey) {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'INVALID_PAYLOAD', message: 'expenseId, fileSha256, and objectKey are required.' }
+        });
+      }
+      await dbPool.query(
+        `UPDATE expenses
+         SET attachment_key = $1,
+             attachment_sync_status = 'UPLOADED',
+             updated_at = clock_timestamp()
+         WHERE id = $2 AND company_id = $3`,
+        [String(objectKey), expenseId, req.gateway.companyId]
+      );
+      res.json({ success: true, data: { expenseId, attachmentSyncStatus: 'UPLOADED', fileSha256, mimeType, fileSizeBytes } });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
   });
 
   return router;

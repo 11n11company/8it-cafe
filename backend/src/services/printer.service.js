@@ -18,7 +18,7 @@ const net = require('net');
 const { pool } = require('../config/database');
 const { signAgentToken, decodeToken } = require('../utils/jwt');
 const { publishEventTx, publishEventBestEffort } = require('./realtime-events.service');
-const { getLocalGatewayPrintOwnershipTx } = require('./hybrid-sync.service');
+const { getLocalGatewayPrintOwnershipTx, maybeEnqueueLocalOutboxTx } = require('./hybrid-sync.service');
 const { getRuntimeMode } = require('../config/runtime-mode');
 
 class PrinterError extends Error {
@@ -828,6 +828,25 @@ async function completePrintJob({ companyId, agentId, jobId, claimToken = null, 
       aggregateId: jobId,
       payload: { jobId, printerId: job.printer_id, status: 'COMPLETED' }
     });
+
+    const pjSyncRes = await client.query(`SELECT * FROM print_jobs WHERE id = $1`, [jobId]);
+    if (pjSyncRes.rows[0]?.ownership_mode === 'LOCAL_GATEWAY') {
+      const pjRow = pjSyncRes.rows[0];
+      await maybeEnqueueLocalOutboxTx(client, {
+        companyId,
+        aggregateType: 'PRINT_JOB',
+        aggregateId: jobId,
+        operationType: 'PRINT_JOB_SYNC',
+        payload: {
+          localPrintJobId: jobId,
+          kotId: pjRow.kot_id || null,
+          invoiceId: pjRow.invoice_id || null,
+          printerId: pjRow.printer_id,
+          localStatus: 'COMPLETED',
+          printPayload: pjRow.payload
+        }
+      });
+    }
 
     await client.query('COMMIT');
     return {

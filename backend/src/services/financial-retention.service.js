@@ -5,6 +5,8 @@
  * dual-parent XOR architecture without deleting operational invoice rows.
  */
 
+const nodeCrypto = require('crypto');
+
 class FinancialRetentionError extends Error {
   constructor(message, code = 'FINANCIAL_RETENTION_ERROR', statusCode = 400) {
     super(message);
@@ -39,6 +41,9 @@ async function archiveGenuineInvoiceTx(
       400
     );
   }
+
+  const lifecycleLockHash = nodeCrypto.createHash('sha256').update(`invoice_lifecycle:${companyId}:${invoiceId}`).digest().readInt32BE(0);
+  await client.query('SELECT pg_advisory_xact_lock($1)', [lifecycleLockHash]);
   if (!reason || String(reason).trim().length === 0) {
     throw new FinancialRetentionError(
       'A non-empty archival reason is required.',
@@ -359,6 +364,25 @@ async function getRetainedInvoiceByOriginalId(dbClient, invoiceId, companyId) {
  */
 async function resolveFinancialInvoiceParent(dbClient, invoiceId, companyId, { lock = false } = {}) {
   const lockClause = lock ? 'FOR UPDATE' : '';
+  const retRes = await dbClient.query(
+    `SELECT id, original_invoice_id, company_id, invoice_number, financial_year,
+            place_of_supply_state, is_interstate, customer_name, payment_status,
+            original_created_at AS created_at, grand_total
+     FROM retained_financial_records
+     WHERE original_invoice_id = $1 AND company_id = $2
+     ${lockClause}`,
+    [invoiceId, companyId]
+  );
+
+  if (retRes.rows.length > 0) {
+    return {
+      source: 'RETAINED',
+      operationalInvoiceId: null,
+      retainedRecordId: retRes.rows[0].id,
+      record: retRes.rows[0]
+    };
+  }
+
   const invRes = await dbClient.query(
     `SELECT id, company_id, invoice_number, financial_year, place_of_supply_state,
             is_interstate, customer_name, payment_status, is_active, created_at, grand_total
@@ -374,24 +398,6 @@ async function resolveFinancialInvoiceParent(dbClient, invoiceId, companyId, { l
       operationalInvoiceId: invRes.rows[0].id,
       retainedRecordId: null,
       record: invRes.rows[0]
-    };
-  }
-
-  const retRes = await dbClient.query(
-    `SELECT id, original_invoice_id, company_id, invoice_number, financial_year,
-            place_of_supply_state, is_interstate, customer_name, payment_status,
-            original_created_at AS created_at, grand_total
-     FROM retained_financial_records
-     WHERE original_invoice_id = $1 AND company_id = $2`,
-    [invoiceId, companyId]
-  );
-
-  if (retRes.rows.length > 0) {
-    return {
-      source: 'RETAINED',
-      operationalInvoiceId: null,
-      retainedRecordId: retRes.rows[0].id,
-      record: retRes.rows[0]
     };
   }
 

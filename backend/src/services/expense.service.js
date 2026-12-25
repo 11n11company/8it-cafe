@@ -11,6 +11,25 @@ const crypto = require('node:crypto');
 const { pool } = require('../config/database');
 const { recordAuditEventTx } = require('./inventory.service');
 const { publishEventTx } = require('./realtime-events.service');
+const { maybeEnqueueLocalOutboxTx } = require('./hybrid-sync.service');
+
+async function enqueueExpenseBundleOutboxTx(client, companyId, expenseId) {
+  const eRow = (await client.query(`SELECT * FROM expenses WHERE id = $1`, [expenseId])).rows[0];
+  if (!eRow) return;
+  const payRows = (await client.query(`SELECT * FROM expense_payments WHERE expense_id = $1`, [expenseId])).rows;
+  const payIds = payRows.map((p) => p.id);
+  const dmRows = payIds.length > 0
+    ? (await client.query(`SELECT * FROM cash_drawer_movements WHERE company_id = $1 AND source_id = ANY($2::uuid[])`, [companyId, payIds])).rows
+    : [];
+  await maybeEnqueueLocalOutboxTx(client, {
+    companyId,
+    transactionGroupId: expenseId,
+    aggregateType: 'EXPENSE',
+    aggregateId: expenseId,
+    operationType: 'EXPENSE_BUNDLE_SYNC',
+    payload: { expense: eRow, payments: payRows, drawerMovements: dmRows }
+  });
+}
 
 class ExpenseError extends Error {
   constructor(message, code = 'EXPENSE_ERROR', statusCode = 400) {
@@ -478,6 +497,8 @@ async function createExpense(companyId, userId, roleCode, payload, idempotencyKe
       payload: { action: 'expense_created', expenseId: expense.id, approvalStatus }
     });
 
+    await enqueueExpenseBundleOutboxTx(client, companyId, expense.id);
+
     await client.query('COMMIT');
     const finalRes = await pool.query('SELECT * FROM expenses WHERE id = $1', [expense.id]);
     return { ...finalRes.rows[0], initialPayment };
@@ -645,6 +666,7 @@ async function recordExpensePayment(companyId, userId, expenseId, payload, idemp
       notes: payload.notes || null,
       idempotencyKey: idempotencyKey || payload.idempotencyKey || null
     });
+    await enqueueExpenseBundleOutboxTx(client, companyId, expenseId);
     await client.query('COMMIT');
     return res;
   } catch (err) {
