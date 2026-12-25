@@ -1000,26 +1000,28 @@ async function transferTableSession(companyId, sessionId, { targetTableId, targe
     if (printerRes.rows.length > 0) {
       const transferNoticePayload = {
         isTransferNotice: true,
-        title: 'TABLE TRANSFER',
+        title: 'TABLE TRANSFER - NO PREP',
+        kotNumber: 'TRANSFER-NOTICE',
+        orderType: 'DINE_IN',
         previousTable: sourceSession.source_label,
         currentTable: destGroup.display_label,
-        tableNumber: destGroup.display_label,
+        tableNumber: `${sourceSession.source_label} -> ${destGroup.display_label}`,
         note: 'Existing order transferred. No additional food preparation required.',
         items: [
           {
-            name: `TABLE TRANSFER: ${sourceSession.source_label} -> ${destGroup.display_label} (No additional prep)`,
-            quantity: 1
+            name: `TRANSFER: ${sourceSession.source_label} -> ${destGroup.display_label}`,
+            quantity: 1,
+            notes: 'Existing order transferred. No additional food preparation required.'
           }
         ]
       };
       await client.query(
-        `INSERT INTO print_jobs (company_id, printer_id, job_type, order_type, payload, status, idempotency_key)
-         VALUES ($1, $2, 'KOT', 'DINE_IN', $3::jsonb, 'PENDING', $4)`,
+        `INSERT INTO print_jobs (company_id, printer_id, job_type, payload, status, attempts_count, created_at)
+         VALUES ($1, $2, 'KOT', $3::jsonb, 'PENDING', 0, clock_timestamp())`,
         [
           companyId,
           printerRes.rows[0].id,
-          JSON.stringify(transferNoticePayload),
-          `transfer-${sessionId}-${Date.now()}`
+          JSON.stringify(transferNoticePayload)
         ]
       );
     }

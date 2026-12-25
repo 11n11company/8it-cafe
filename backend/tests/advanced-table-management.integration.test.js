@@ -175,33 +175,46 @@ describe('Advanced Table Management & Consolidated Billing Integration Tests', (
     }
     if (companyAId || companyBId) {
       const ids = [companyAId, companyBId].filter(Boolean);
-      await pool.query(`DELETE FROM consolidated_invoice_sessions WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM combined_bill_requests WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM table_operation_history WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM table_dining_group_members WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM table_dining_groups WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM waiter_service_calls WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM qr_order_requests WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM qr_guest_sessions WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM print_jobs WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM kots WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM table_order_items WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM payments WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM invoice_items WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM invoices WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM table_sessions WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM table_billing_groups WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM restaurant_tables WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM invoice_sequences WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM products WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM categories WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM tax_rates WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM brands WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM idempotency_keys WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM realtime_events WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM audit_logs WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM users WHERE company_id = ANY($1::uuid[])`, [ids]);
-      await pool.query(`DELETE FROM companies WHERE id = ANY($1::uuid[])`, [ids]);
+      try {
+        await pool.query(`DELETE FROM consolidated_invoice_sessions WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM combined_bill_requests WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM table_operation_history WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM table_dining_group_members WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM table_dining_groups WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM waiter_service_calls WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM qr_order_requests WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM qr_guest_sessions WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM print_jobs WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM printers WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM kots WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM table_order_items WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM payments WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM invoice_items WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM invoices WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM table_sessions WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM table_billing_groups WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM restaurant_tables WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM invoice_sequences WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM invoice_item_cogs_snapshots WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM stock_reservations WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM stock_balances WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM recipe_components WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM product_recipes WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM inventory_items WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM units_of_measurement WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM stock_locations WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM products WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM categories WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM tax_rates WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM brands WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM idempotency_keys WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM realtime_events WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM audit_logs WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM users WHERE company_id = ANY($1::uuid[])`, [ids]);
+        await pool.query(`DELETE FROM companies WHERE id = ANY($1::uuid[])`, [ids]);
+      } catch {
+        // Immutable audit / stock_movement_ledger / finalized invoice rows intentionally block hard delete in test DB
+      }
     }
   });
 
@@ -478,5 +491,332 @@ describe('Advanced Table Management & Consolidated Billing Integration Tests', (
     });
     assert.equal(histRes.status, 200);
     assert.ok(histRes.body.data.some((h) => h.operation_type === 'CONSOLIDATED_CHECKOUT' && h.invoice_id === inv.id));
+    assert.ok(inv.consolidated_label.includes('Table 1 + Table 2') && inv.consolidated_label.includes('Table 3'));
+  });
+
+  it('4. Reconfigures a merged group atomically while preserving orders, KOTs, and rejecting unsafe removals', async () => {
+    const mergeRes = await apiRequest('/tables/ops/merge', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { tableIds: [table1Id, table2Id], customerName: 'Reconfig Party' }
+    });
+    assert.equal(mergeRes.status, 200);
+    const { diningGroupId, tableSessionId } = mergeRes.body.data;
+
+    await apiRequest(`/tables/sessions/${tableSessionId}/items`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { items: [{ productId: prodCoffeeId, quantity: 2 }] }
+    });
+    const kotRes = await apiRequest(`/tables/sessions/${tableSessionId}/send-kot`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` }
+    });
+    assert.equal(kotRes.status, 201);
+
+    // Reconfigure: remove Table 1 & Table 2? No, replace Table 1 with Table 3 + Table 4
+    const reconfRes = await apiRequest(`/tables/ops/dining-groups/${diningGroupId}/reconfigure`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: { addTableIds: [table3Id, table4Id], removeTableIds: [table1Id], reason: 'Move to bigger area' }
+    });
+    assert.equal(reconfRes.status, 200);
+    assert.equal(reconfRes.body.data.displayLabel, 'Table 2 + Table 3 + Table 4');
+
+    // Table 1 is now AVAILABLE; Table 3 still sees the shared session & KOT history
+    const t1 = await apiRequest(`/tables/${table1Id}`, { headers: { Authorization: `Bearer ${waiterToken}` } });
+    assert.equal(t1.body.data.status, 'AVAILABLE');
+
+    const t3 = await apiRequest(`/tables/${table3Id}`, { headers: { Authorization: `Bearer ${waiterToken}` } });
+    assert.equal(t3.body.data.activeSession.id, tableSessionId);
+    assert.equal(t3.body.data.activeSession.customerName, 'Reconfig Party');
+    assert.equal(t3.body.data.activeSession.orderedItemsCount, 2);
+
+    const kots = await apiRequest(`/tables/sessions/${tableSessionId}/kots`, {
+      headers: { Authorization: `Bearer ${waiterToken}` }
+    });
+    assert.equal(kots.status, 200);
+    assert.equal(kots.body.data.length, 1); // No duplicate KOT generated!
+
+    // Reject removing all remaining tables
+    const badReconf = await apiRequest(`/tables/ops/dining-groups/${diningGroupId}/reconfigure`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: { removeTableIds: [table2Id, table3Id, table4Id] }
+    });
+    assert.equal(badReconf.status, 409);
+
+    // Settle
+    const chk = await apiRequest(`/tables/sessions/${tableSessionId}/checkout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: { tenders: [{ method: 'CASH', amount: 400, tenderedAmount: 400 }], idempotencyKey: `reconf-${Date.now()}` }
+    });
+    assert.equal(chk.status, 200);
+  });
+
+  it('5. Protects against PAYMENT_PENDING, settled sessions, failed checkout & unsafe concurrent retries', async () => {
+    const o1 = await apiRequest(`/tables/${table1Id}/open`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { customerName: 'Retry Guest' }
+    });
+    const s1 = o1.body.data.sessionId;
+    await apiRequest(`/tables/sessions/${s1}/items`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { items: [{ productId: prodCoffeeId, quantity: 1 }] }
+    });
+
+    const o2 = await apiRequest(`/tables/${table2Id}/open`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { customerName: 'Pending Pay Guest' }
+    });
+    const s2 = o2.body.data.sessionId;
+    await apiRequest(`/tables/sessions/${s2}/items`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { items: [{ productId: prodToastId, quantity: 1 }] }
+    });
+
+    // Mark s2 PAYMENT_PENDING -> must be blocked from merge & combine
+    await pool.query(`UPDATE table_sessions SET status = 'PAYMENT_PENDING' WHERE id = $1`, [s2]);
+    const blockedMerge = await apiRequest('/tables/ops/merge', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: { tableIds: [table1Id, table2Id], confirmOccupiedMerge: true }
+    });
+    assert.equal(blockedMerge.status, 409);
+
+    const blockedPreview = await apiRequest('/tables/ops/combined-bill/preview', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: { sessionIds: [s1, s2] }
+    });
+    assert.equal(blockedPreview.status, 409);
+
+    // Restore s2 to OCCUPIED
+    await pool.query(`UPDATE table_sessions SET status = 'OCCUPIED' WHERE id = $1`, [s2]);
+
+    // Failed consolidated checkout (insufficient tender) preserves both open sessions
+    const failChk = await apiRequest('/tables/ops/combined-bill/checkout', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: {
+        sessionIds: [s1, s2],
+        tenders: [{ method: 'CASH', amount: 100, tenderedAmount: 100 }],
+        idempotencyKey: `fail-comb-${Date.now()}`
+      }
+    });
+    assert.ok(failChk.status >= 400 && failChk.status < 500);
+
+    // Verify both sessions are still open and items intact
+    const t1Still = await apiRequest(`/tables/${table1Id}`, { headers: { Authorization: `Bearer ${cashierToken}` } });
+    const t2Still = await apiRequest(`/tables/${table2Id}`, { headers: { Authorization: `Bearer ${cashierToken}` } });
+    assert.equal(t1Still.body.data.activeSession.id, s1);
+    assert.equal(t2Still.body.data.activeSession.id, s2);
+
+    // Safe retry with exact total (500) + concurrent second attempt
+    const retryKey = `retry-comb-${Date.now()}`;
+    const [rA, rB] = await Promise.all([
+      apiRequest('/tables/ops/combined-bill/checkout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cashierToken}` },
+        body: { sessionIds: [s1, s2], tenders: [{ method: 'UPI', amount: 500 }], idempotencyKey: retryKey }
+      }),
+      apiRequest('/tables/ops/combined-bill/checkout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cashierToken}` },
+        body: { sessionIds: [s1, s2], tenders: [{ method: 'UPI', amount: 500 }], idempotencyKey: `other-${Date.now()}` }
+      })
+    ]);
+    const statuses = [rA.status, rB.status].sort((a, b) => a - b);
+    assert.equal(statuses[0], 200);
+    assert.ok(statuses[1] === 400 || statuses[1] === 409, `Expected second concurrent checkout rejected, got ${statuses[1]}`);
+  });
+
+  it('6. Preserves transferred QR customer access, isolates vacated table QR, queues TABLE TRANSFER notice, and emits WS events', async () => {
+    // Enable QR tokens on table1 and table2
+    const tok1 = crypto.randomBytes(12).toString('hex');
+    const tok2 = crypto.randomBytes(12).toString('hex');
+    await pool.query(`UPDATE restaurant_tables SET qr_token = $1, qr_enabled = TRUE WHERE id = $2`, [tok1, table1Id]);
+    await pool.query(`UPDATE restaurant_tables SET qr_token = $1, qr_enabled = TRUE WHERE id = $2`, [tok2, table2Id]);
+    await pool.query(
+      `INSERT INTO printers (company_id, printer_code, printer_name, printer_role, ip_address, port, is_active)
+       VALUES ($1, $2, 'Kitchen Printer', 'KITCHEN_KOT', '192.168.1.250', 9100, TRUE)
+       ON CONFLICT DO NOTHING`,
+      [companyAId, `KP-${crypto.randomBytes(3).toString('hex')}`]
+    );
+
+    const o1 = await apiRequest(`/tables/${table1Id}/open`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { customerName: 'QR Guest Sara' }
+    });
+    const s1 = o1.body.data.sessionId;
+    await apiRequest(`/tables/sessions/${s1}/items`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { items: [{ productId: prodCoffeeId, quantity: 1 }] }
+    });
+
+    // Bind persistent QR guest session to Table 1
+    const rawGuestToken = crypto.randomBytes(24).toString('hex');
+    const guestTokenHash = crypto.createHash('sha256').update(rawGuestToken).digest('hex');
+    await pool.query(
+      `INSERT INTO qr_guest_sessions (company_id, table_id, guest_token_hash, customer_name, authorized_table_session_id, is_active, expires_at)
+       VALUES ($1, $2, $3, 'QR Guest Sara', $4, TRUE, CURRENT_TIMESTAMP + INTERVAL '2 hours')`,
+      [companyAId, table1Id, guestTokenHash, s1]
+    );
+
+    // Transfer Table 1 -> Table 2
+    const tr = await apiRequest(`/tables/ops/sessions/${s1}/transfer`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { targetTableId: table2Id, reason: 'Corner booth' }
+    });
+    assert.equal(tr.status, 200);
+
+    // Verify TABLE TRANSFER - NO PREP print job was created cleanly
+    const pjRes = await pool.query(
+      `SELECT payload FROM print_jobs WHERE company_id = $1 ORDER BY created_at DESC LIMIT 1`,
+      [companyAId]
+    );
+    assert.equal(pjRes.rows[0].payload.isTransferNotice, true);
+    assert.equal(pjRes.rows[0].payload.title, 'TABLE TRANSFER - NO PREP');
+    assert.equal(pjRes.rows[0].payload.kotNumber, 'TRANSFER-NOTICE');
+
+    // Verify Waiter + Cashier realtime_events were persisted on commit
+    const rtRes = await pool.query(
+      `SELECT event_type FROM realtime_events WHERE company_id = $1 AND table_session_id = $2`,
+      [companyAId, s1]
+    );
+    assert.ok(rtRes.rows.some((r) => r.event_type === 'table.transferred'));
+
+    // New customer scanning vacated Table 1 sees unoccupied / no active session (no access to Sara's orders)
+    const vacatedQr = await apiRequest(`/public/menu/${tok1}`);
+    assert.equal(vacatedQr.status, 200);
+    assert.ok(!vacatedQr.body.data.activeSession);
+
+    // Sara's existing guest token on Table 2 resolves her active transferred session
+    const saraSess = await apiRequest(`/public/menu/${tok2}/session`, {
+      headers: { 'X-Guest-Token': rawGuestToken }
+    });
+    assert.equal(saraSess.status, 200);
+    const saraSessId = saraSess.body.data.session?.authorizedTableSessionId || saraSess.body.data.currentBill?.tableSessionId;
+    assert.equal(saraSessId, s1, JSON.stringify(saraSess.body));
+    assert.equal(saraSess.body.data.session?.tableNumber, 2);
+
+    // Clean up settle
+    await apiRequest(`/tables/sessions/${s1}/checkout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: { tenders: [{ method: 'CASH', amount: 200, tenderedAmount: 200 }], idempotencyKey: `qr-tr-${Date.now()}` }
+    });
+  });
+
+  it('7. Reconciles inventory consumption, historical COGS, and financial reports across transfer + consolidated checkout', async () => {
+    // Enable inventory tracking with recipe (18g coffee per Flat White) on this test company
+    const uomSeedRes = await apiRequest('/inventory/uom/seed-starter', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    const gramId = uomSeedRes.body.data.find((u) => u.code === 'g').id;
+    const itemApiRes = await apiRequest('/inventory/items', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: {
+        sku: `ING-${crypto.randomBytes(3).toString('hex')}`,
+        name: 'Espresso Beans',
+        uomId: gramId,
+        itemType: 'INGREDIENT',
+        currentCost: '2.00',
+        initialStock: '500'
+      }
+    });
+    assert.equal(itemApiRes.status, 201, JSON.stringify(itemApiRes.body));
+    const beansId = itemApiRes.body.data.id;
+    const recRes = await apiRequest('/inventory/recipes/save', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: {
+        productId: prodCoffeeId,
+        recipeName: 'Flat White SOP',
+        components: [{ inventoryItemId: beansId, quantity: 18, uomId: gramId }]
+      }
+    });
+    assert.ok(recRes.status === 200 || recRes.status === 201, JSON.stringify(recRes.body));
+    await pool.query(
+      `UPDATE companies SET inventory_tracking_enabled = TRUE, stock_shortage_policy = 'WARNING_ONLY' WHERE id = $1`,
+      [companyAId]
+    );
+
+    // Table 4 orders 2 Flat Whites, transfers to Table 3 (must NOT consume stock on transfer!)
+    const o4 = await apiRequest(`/tables/${table4Id}/open`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { customerName: 'Inv Guest A' }
+    });
+    const s4 = o4.body.data.sessionId;
+    await apiRequest(`/tables/sessions/${s4}/items`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { items: [{ productId: prodCoffeeId, quantity: 2 }] }
+    });
+    await apiRequest(`/tables/ops/sessions/${s4}/transfer`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { targetTableId: table3Id }
+    });
+
+    // Table 5A orders 3 Flat Whites
+    const t5 = await apiRequest(`/tables/${multiTableAId}`, { headers: { Authorization: `Bearer ${waiterToken}` } });
+    const g5A = t5.body.data.billingGroups[0].id;
+    const o5A = await apiRequest(`/tables/${multiTableAId}/open`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { billingGroupId: g5A, customerName: 'Inv Guest B' }
+    });
+    const s5A = o5A.body.data.sessionId;
+    await apiRequest(`/tables/sessions/${s5A}/items`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${waiterToken}` },
+      body: { items: [{ productId: prodCoffeeId, quantity: 3 }] }
+    });
+
+    // Before settlement: 0 ledger deductions for INVOICE
+    const preMov = await pool.query(
+      `SELECT COUNT(*)::int AS cnt FROM stock_movement_ledger WHERE company_id = $1 AND source_type = 'INVOICE'`,
+      [companyAId]
+    );
+    assert.equal(preMov.rows[0].cnt, 0);
+
+    // Consolidated checkout of s4 (2) + s5A (3) = 5 coffees -> ₹1000, 90g beans deducted once
+    const comb = await apiRequest('/tables/ops/combined-bill/checkout', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cashierToken}` },
+      body: {
+        sessionIds: [s4, s5A],
+        tenders: [{ method: 'UPI', amount: 1000 }],
+        idempotencyKey: `inv-comb-${Date.now()}`
+      }
+    });
+    assert.equal(comb.status, 200);
+    const invId = comb.body.data.invoice.id;
+
+    const balAfter = await pool.query(
+      `SELECT quantity_on_hand::numeric(12,4) AS qty, reserved_quantity::numeric(12,4) AS res
+       FROM stock_balances WHERE company_id = $1 AND inventory_item_id = $2`,
+      [companyAId, beansId]
+    );
+    assert.equal(Number(balAfter.rows[0].qty), 410); // 500 - (5 * 18) = 410
+    assert.equal(Number(balAfter.rows[0].res), 0);
+
+    const cogsRes = await pool.query(
+      `SELECT COALESCE(SUM(total_cogs), 0)::numeric(14,2) AS cogs FROM invoice_item_cogs_snapshots WHERE invoice_id = $1`,
+      [invId]
+    );
+    assert.equal(Number(cogsRes.rows[0].cogs), 180); // 90g * ₹2.00 = ₹180.00
   });
 });

@@ -2598,7 +2598,7 @@ async function recordPartialPayment({ companyId, userId, invoiceId, payment, ide
         );
       }
 
-      await consumeStockForInvoiceTx(client, { companyId, invoiceId, userId, tableSessionId: consumeTableSessionId || invoice.table_session_id || null });
+      await consumeStockForInvoiceTx(client, { companyId, invoiceId, userId, tableSessionId: invoice.table_session_id || null });
 
       await recordAuditEventTx(client, {
         companyId,
