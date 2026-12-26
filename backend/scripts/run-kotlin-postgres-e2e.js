@@ -141,7 +141,7 @@ async function main() {
     [expCatId, companyId, `EXP-${suffix}`]
   );
 
-  await configureOutletHybridMode(companyId, outletId, { hybridModeEnabled: true, authorityMode: 'HYBRID_STANDBY', invoiceSeriesPrefix: 'G1' }, adminId, pool);
+  await configureOutletHybridMode(companyId, outletId, { hybridModeEnabled: true, authorityMode: 'PROVISIONING', invoiceSeriesPrefix: 'G1' }, adminId, pool);
   const enrollment = await createEnrollmentToken(companyId, outletId, { gatewayName: 'Android CI Tablet', gatewayType: 'ANDROID_GATEWAY' }, adminId, pool);
   const adminToken = signAccessToken({ sub: adminId, username: `e2e_admin_${suffix}`, role: 'ADMIN', companyId, tokenVersion: 1 });
 
