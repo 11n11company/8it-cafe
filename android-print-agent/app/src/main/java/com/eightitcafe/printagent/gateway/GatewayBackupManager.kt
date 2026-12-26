@@ -105,4 +105,12 @@ class GatewayBackupManager(
 
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    companion object {
+        fun deriveRecoveryKey(passphrase: String, salt: ByteArray): ByteArray {
+            val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            val spec = javax.crypto.spec.PBEKeySpec(passphrase.toCharArray(), salt, 65536, 256)
+            return factory.generateSecret(spec).encoded
+        }
+    }
 }

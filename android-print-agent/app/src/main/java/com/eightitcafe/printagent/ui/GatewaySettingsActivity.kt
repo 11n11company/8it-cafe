@@ -81,10 +81,30 @@ class GatewaySettingsActivity : AppCompatActivity() {
                 val res = mgr.createEncryptedBackup(outDir)
                 driver.close()
                 Toast.makeText(this, "Backup saved (${res.invoiceCount} invoices)", Toast.LENGTH_LONG).show()
-                refreshStatus()
+                findViewById<Button>(R.id.btnOpenProvisioningWizard).setOnClickListener {
+            startActivity(Intent(this, ProvisioningWizardActivity::class.java))
+        }
+
+        findViewById<Button>(R.id.btnSyncNow).setOnClickListener {
+            GatewayForegroundService.triggerSyncNow()
+            Toast.makeText(this, "Sync triggered.", Toast.LENGTH_SHORT).show()
+            tvDiagnostics.postDelayed({ refreshStatus() }, 1200)
+        }
+
+        refreshStatus()
             } catch (e: Exception) {
                 Toast.makeText(this, "Backup failed: ${e.message}", Toast.LENGTH_LONG).show()
             }
+        }
+
+        findViewById<Button>(R.id.btnOpenProvisioningWizard).setOnClickListener {
+            startActivity(Intent(this, ProvisioningWizardActivity::class.java))
+        }
+
+        findViewById<Button>(R.id.btnSyncNow).setOnClickListener {
+            GatewayForegroundService.triggerSyncNow()
+            Toast.makeText(this, "Sync triggered.", Toast.LENGTH_SHORT).show()
+            tvDiagnostics.postDelayed({ refreshStatus() }, 1200)
         }
 
         refreshStatus()
@@ -107,6 +127,16 @@ class GatewaySettingsActivity : AppCompatActivity() {
             return
         }
         prefs.gatewayMode = targetMode
+        findViewById<Button>(R.id.btnOpenProvisioningWizard).setOnClickListener {
+            startActivity(Intent(this, ProvisioningWizardActivity::class.java))
+        }
+
+        findViewById<Button>(R.id.btnSyncNow).setOnClickListener {
+            GatewayForegroundService.triggerSyncNow()
+            Toast.makeText(this, "Sync triggered.", Toast.LENGTH_SHORT).show()
+            tvDiagnostics.postDelayed({ refreshStatus() }, 1200)
+        }
+
         refreshStatus()
     }
 
@@ -128,13 +158,19 @@ class GatewaySettingsActivity : AppCompatActivity() {
         var pendingPrints = 0L
         var failedPrints = 0L
         var isProvisioned = false
+        var localSummary: com.eightitcafe.printagent.gateway.LocalReconciliationSummary? = null
         val driver = AndroidGatewaySqlDriver(this)
         try {
             GatewayMigrations.migrateUp(driver)
-            isProvisioned = driver.query("SELECT gateway_id FROM gateway_state WHERE id = 1").isNotEmpty()
+            val gw = driver.query("SELECT gateway_id, company_id FROM gateway_state WHERE id = 1").firstOrNull()
+            isProvisioned = gw != null
             pendingOutbox = ((driver.query("SELECT COUNT(*) AS c FROM sync_outbox WHERE status IN ('PENDING','RETRY_REQUIRED')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
             pendingPrints = ((driver.query("SELECT COUNT(*) AS c FROM print_jobs WHERE status IN ('PENDING','RETRY_WAIT','CLAIMED')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
             failedPrints = ((driver.query("SELECT COUNT(*) AS c FROM print_jobs WHERE status IN ('FAILED','UNCERTAIN')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+            val compId = gw?.get("company_id") as? String
+            if (compId != null) {
+                localSummary = com.eightitcafe.printagent.gateway.LocalReconciliationService(driver).computeLocalSummary(compId)
+            }
         } finally {
             driver.close()
         }
@@ -144,19 +180,23 @@ class GatewaySettingsActivity : AppCompatActivity() {
                 isProvisioned = isProvisioned,
                 isGatewayRunning = GatewayForegroundService.isRunning,
                 isWifiConnected = GatewayKtorServer.detectLocalLanIp() != "127.0.0.1",
-                isInternetAndRailwayReachable = false, // Local offline assessment unless cloud ping succeeds
+                isInternetAndRailwayReachable = GatewayForegroundService.isCloudReachable,
                 isPrinterAvailable = prefs.kitchenPrinterIp.isNotBlank() || prefs.cashierPrinterIp.isNotBlank(),
-                isSyncing = false
+                isSyncing = GatewayForegroundService.isSyncingNow
             )
         )
 
         tvDiagnostics.text = buildString {
             appendLine("Operational Status: ${statusEnum.label}")
             appendLine("Gateway Service: ${if (GatewayForegroundService.isRunning) "RUNNING" else "STOPPED"}")
+            appendLine("Cloud / Railway: ${if (GatewayForegroundService.isCloudReachable) "REACHABLE" else "UNREACHABLE"}")
+            appendLine("Sync Worker: ${GatewayForegroundService.lastSyncSummary}")
             appendLine("Connected Waiter WS Devices: ${GatewayForegroundService.currentWsClients}")
             GatewayForegroundService.lastError?.let { appendLine("Last Error: $it") }
             appendLine("Pending Print Jobs: $pendingPrints | Failed/Uncertain: $failedPrints")
-            appendLine("Pending Sync Outbox: $pendingOutbox")
+            appendLine("Pending Sync Outbox: $pendingOutbox | Conflicts: ${localSummary?.conflictOutboxCount ?: 0} | Atts: ${localSummary?.pendingAttachmentCount ?: 0}")
+            localSummary?.oldestUnsyncedAt?.let { appendLine("Oldest Unsynced Tx: $it") }
+            localSummary?.lastSyncAt?.let { appendLine("Last Successful Sync: $it") }
             appendLine("Available Tablet Storage: $freeMb MB")
             appendLine("Kitchen Printer: ${prefs.kitchenPrinterIp}:${prefs.kitchenPrinterPort}")
             appendLine("Cashier Printer: ${prefs.cashierPrinterIp}:${prefs.cashierPrinterPort}")

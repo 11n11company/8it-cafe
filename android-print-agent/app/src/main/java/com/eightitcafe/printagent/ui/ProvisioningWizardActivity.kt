@@ -1,0 +1,135 @@
+package com.eightitcafe.printagent.ui
+
+import android.content.Context
+import android.os.Bundle
+import android.widget.Button
+import android.widget.EditText
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import com.eightitcafe.printagent.R
+import com.eightitcafe.printagent.data.AppPreferences
+import com.eightitcafe.printagent.gateway.AndroidCloudSyncClient
+import com.eightitcafe.printagent.gateway.AndroidGatewaySqlDriver
+import com.eightitcafe.printagent.gateway.CloudBootstrapImporter
+import com.eightitcafe.printagent.gateway.GatewayCloudCredentials
+import com.eightitcafe.printagent.gateway.GatewayMigrations
+import com.eightitcafe.printagent.security.CredentialVault
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+/**
+ * Guided customer setup wizard for enrolling the Android cashier tablet,
+ * verifying the SHA-256 cloud snapshot, and initializing local SQLite.
+ */
+class ProvisioningWizardActivity : AppCompatActivity() {
+
+    private lateinit var prefs: AppPreferences
+    private lateinit var tvStatus: TextView
+    private lateinit var tvLog: TextView
+    private val log = StringBuilder()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_provisioning_wizard)
+
+        prefs = AppPreferences(this)
+        tvStatus = findViewById(R.id.tvWizardStatus)
+        tvLog = findViewById(R.id.tvWizardLog)
+
+        val etCloudUrl = findViewById<EditText>(R.id.etCloudUrl)
+        val etAdminUser = findViewById<EditText>(R.id.etAdminUser)
+        val etAdminPass = findViewById<EditText>(R.id.etAdminPass)
+        val etGatewayName = findViewById<EditText>(R.id.etGatewayName)
+        val btnRun = findViewById<Button>(R.id.btnRunProvisioning)
+
+        etCloudUrl.setText(prefs.serverUrl)
+
+        btnRun.setOnClickListener {
+            val baseUrl = etCloudUrl.text.toString().trim().trimEnd('/')
+            val user = etAdminUser.text.toString().trim()
+            val pass = etAdminPass.text.toString()
+            val gwName = etGatewayName.text.toString().trim().ifBlank { "8it Cashier Tablet" }
+            if (baseUrl.isBlank() || user.isBlank() || pass.isBlank()) {
+                tvStatus.text = "Cloud URL, admin username, and password are required."
+                return@setOnClickListener
+            }
+            btnRun.isEnabled = false
+            lifecycleScope.launch {
+                runProvisioning(baseUrl, user, pass, gwName)
+                btnRun.isEnabled = true
+            }
+        }
+    }
+
+    private fun appendStep(msg: String) {
+        log.appendLine("• $msg")
+        runOnUiThread { tvLog.text = log.toString() }
+    }
+
+    private suspend fun runProvisioning(baseUrl: String, user: String, pass: String, gwName: String) {
+        withContext(Dispatchers.IO) {
+            try {
+                log.clear()
+                val client = AndroidCloudSyncClient()
+                appendStep("1/6 Checking cloud health at $baseUrl...")
+                if (!client.checkHealth(baseUrl)) {
+                    throw RuntimeException("Cloud backend unreachable at $baseUrl")
+                }
+
+                appendStep("2/6 Authenticating administrator...")
+                val loginData = client.adminLogin(baseUrl, user, pass)
+                val jwt = loginData.getString("token")
+
+                appendStep("3/6 Fetching authorized outlets...")
+                val outletsResp = client.listAdminOutlets(baseUrl, jwt)
+                val outlets = outletsResp.optJSONArray("data") ?: outletsResp.optJSONArray("outlets")
+                    ?: throw RuntimeException("No outlets returned by server.")
+                val outletId = outlets.getJSONObject(0).getString("id")
+
+                appendStep("4/6 Creating one-time enrollment token for outlet $outletId...")
+                val enrollTokenResp = client.createEnrollmentToken(baseUrl, jwt, outletId, gwName)
+                val token = enrollTokenResp.getString("enrollmentToken")
+
+                appendStep("5/6 Enrolling Android gateway & storing encrypted credential...")
+                val enrolled = client.enrollGateway(baseUrl, token, gwName, "android-${UUID.randomUUID()}")
+                val gatewayId = enrolled.getString("gatewayId")
+                val credential = enrolled.getString("credential")
+                val companyId = enrolled.getString("companyId")
+                val authGen = enrolled.optLong("authorityGeneration", 1L)
+
+                val sp = getSharedPreferences("gateway_secrets", Context.MODE_PRIVATE)
+                sp.edit().putString("gateway_cloud_credential_enc", CredentialVault.encrypt(credential)).apply()
+
+                appendStep("6/6 Downloading & verifying SHA-256 provisioning snapshot...")
+                val creds = GatewayCloudCredentials(baseUrl, gatewayId, credential, companyId, outletId)
+                val envelope = client.fetchProvisioningSnapshot(creds)
+                val driver = AndroidGatewaySqlDriver(this@ProvisioningWizardActivity)
+                try {
+                    GatewayMigrations.migrateUp(driver)
+                    CloudBootstrapImporter(driver).importCloudProvisionEnvelope(
+                        envelope = envelope,
+                        cloudBaseUrl = baseUrl,
+                        gatewayId = gatewayId,
+                        authorityGeneration = authGen,
+                        authorityMode = "HYBRID_ACTIVE"
+                    )
+                } finally {
+                    driver.close()
+                }
+                prefs.gatewayMode = AppPreferences.MODE_HYBRID_GATEWAY
+                runOnUiThread {
+                    tvStatus.text = "Provisioning complete! Gateway $gatewayId is ready."
+                }
+                appendStep("Completed successfully. You may now start the Local Server and Open POS.")
+            } catch (e: Exception) {
+                runOnUiThread {
+                    tvStatus.text = "Provisioning error: ${e.message}"
+                }
+                appendStep("FAILED: ${e.message}")
+            }
+        }
+    }
+}

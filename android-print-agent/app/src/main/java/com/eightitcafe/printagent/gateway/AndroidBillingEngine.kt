@@ -650,7 +650,12 @@ class AndroidBillingEngine(
         val inv = rows[0]
         val items = driver.query("SELECT * FROM invoice_items WHERE invoice_id = ?", arrayOf(invoiceId))
         val payments = driver.query("SELECT * FROM payments WHERE invoice_id = ? ORDER BY created_at ASC", arrayOf(invoiceId))
-        val refunds = driver.query("SELECT * FROM refund_vouchers WHERE original_invoice_id = ? ORDER BY created_at ASC", arrayOf(invoiceId))
+        val refunds = driver.query("SELECT * FROM refund_vouchers WHERE invoice_id = ? ORDER BY created_at ASC", arrayOf(invoiceId))
+        val taxTotalPaise = (inv["total_cgst_paise"] as Number).toLong() +
+            (inv["total_sgst_paise"] as Number).toLong() +
+            (inv["total_igst_paise"] as Number).toLong()
+        val paidSumPaise = payments.filter { (it["status"] as? String) == "SUCCESS" }
+            .sumOf { (it["amount_paise"] as Number).toLong() }
         return JSONObject().apply {
             put("id", inv["id"])
             put("invoice_number", inv["invoice_number"])
@@ -658,11 +663,11 @@ class AndroidBillingEngine(
             put("payment_status", inv["payment_status"])
             put("customer_name", inv["customer_name"])
             put("consolidated_label", inv["consolidated_label"])
-            put("subtotal", AndroidPosSupport.formatPaise((inv["subtotal_paise"] as Number).toLong()))
-            put("tax_total", AndroidPosSupport.formatPaise((inv["tax_total_paise"] as Number).toLong()))
-            put("discount_total", AndroidPosSupport.formatPaise((inv["discount_total_paise"] as Number).toLong()))
+            put("subtotal", AndroidPosSupport.formatPaise((inv["total_taxable_paise"] as Number).toLong()))
+            put("tax_total", AndroidPosSupport.formatPaise(taxTotalPaise))
+            put("discount_total", AndroidPosSupport.formatPaise((inv["total_discount_paise"] as Number).toLong()))
             put("grand_total", AndroidPosSupport.formatPaise((inv["grand_total_paise"] as Number).toLong()))
-            put("paid_amount", AndroidPosSupport.formatPaise((inv["paid_amount_paise"] as Number).toLong()))
+            put("paid_amount", AndroidPosSupport.formatPaise(paidSumPaise))
             put("created_at", inv["created_at"])
             put("items", JSONArray().apply {
                 for (it in items) {
@@ -672,7 +677,7 @@ class AndroidBillingEngine(
                         put("item_name", it["item_name_snapshot"])
                         put("quantity", it["quantity"])
                         put("unit_price", AndroidPosSupport.formatPaise((it["unit_price_paise"] as Number).toLong()))
-                        put("line_total", AndroidPosSupport.formatPaise((it["line_total_paise"] as Number).toLong()))
+                        put("line_total", AndroidPosSupport.formatPaise((it["total_paise"] as Number).toLong()))
                     })
                 }
             })
@@ -691,7 +696,7 @@ class AndroidBillingEngine(
                 for (r in refunds) {
                     put(JSONObject().apply {
                         put("id", r["id"])
-                        put("refund_number", r["refund_number"])
+                        put("refund_number", r["voucher_number"])
                         put("refund_amount", AndroidPosSupport.formatPaise((r["refund_amount_paise"] as Number).toLong()))
                         put("reason", r["reason"])
                         put("created_at", r["created_at"])

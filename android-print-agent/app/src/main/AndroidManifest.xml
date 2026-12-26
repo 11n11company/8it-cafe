@@ -46,6 +46,12 @@
             android:name=".ui.GatewaySettingsActivity"
             android:exported="false" />
 
+        <!-- Guided Customer Provisioning Wizard -->
+        <activity
+            android:name=".ui.ProvisioningWizardActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Embedded Full-Screen Local POS Terminal WebView -->
         <activity
             android:name=".ui.PosWebViewActivity"

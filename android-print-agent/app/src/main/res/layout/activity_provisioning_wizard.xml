@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#F4F6F8">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Android Gateway Provisioning Wizard"
+            android:textColor="#174D38"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvWizardStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="#E8F5E9"
+            android:padding="10dp"
+            android:text="Step 1: Enter Cloud URL and Admin credentials to enroll this tablet."
+            android:textColor="#1B5E20" />
+
+        <EditText
+            android:id="@+id/etCloudUrl"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:hint="Cloud Backend URL (e.g. https://8it-cafe-production.up.railway.app)"
+            android:inputType="textUri" />
+
+        <EditText
+            android:id="@+id/etAdminUser"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:hint="Admin Username"
+            android:inputType="text" />
+
+        <EditText
+            android:id="@+id/etAdminPass"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:hint="Admin Password"
+            android:inputType="textPassword" />
+
+        <EditText
+            android:id="@+id/etGatewayName"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:hint="Tablet Gateway Name (e.g. Cashier Tablet 1)"
+            android:text="8it Cashier Tablet"
+            android:inputType="text" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnRunProvisioning"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:backgroundTint="#174D38"
+            android:text="Enroll &amp; Download Initial Snapshot" />
+
+        <TextView
+            android:id="@+id/tvWizardLog"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="#FFFFFF"
+            android:padding="12dp"
+            android:text="Ready."
+            android:textColor="#374151"
+            android:textSize="13sp" />
+    </LinearLayout>
+</ScrollView>

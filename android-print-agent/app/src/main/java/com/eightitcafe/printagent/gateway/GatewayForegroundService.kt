@@ -16,6 +16,7 @@ import com.eightitcafe.printagent.R
 import com.eightitcafe.printagent.data.AppPreferences
 import com.eightitcafe.printagent.security.CredentialVault
 import com.eightitcafe.printagent.ui.GatewaySettingsActivity
+import kotlinx.coroutines.launch
 import java.security.SecureRandom
 
 /**
@@ -28,12 +29,15 @@ class GatewayForegroundService : Service() {
     private var driver: AndroidGatewaySqlDriver? = null
     private var server: GatewayKtorServer? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var syncJob: kotlinx.coroutines.Job? = null
+    private val serviceScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
     companion object {
         const val CHANNEL_ID = "hybrid_gateway_channel"
         const val NOTIFICATION_ID = 8802
         const val ACTION_START = "com.eightitcafe.printagent.GATEWAY_START"
         const val ACTION_STOP = "com.eightitcafe.printagent.GATEWAY_STOP"
+        const val ACTION_SYNC_NOW = "com.eightitcafe.printagent.GATEWAY_SYNC_NOW"
 
         @Volatile
         var isRunning: Boolean = false
@@ -48,12 +52,29 @@ class GatewayForegroundService : Service() {
             private set
 
         @Volatile
+        var isCloudReachable: Boolean = false
+            private set
+
+        @Volatile
+        var isSyncingNow: Boolean = false
+            private set
+
+        @Volatile
+        var lastSyncSummary: String = "Idle"
+            private set
+
+        @Volatile
         var currentWsClients: Int = 0
             get() = instanceServer?.activeWsCount() ?: 0
             private set
 
         @Volatile
         private var instanceServer: GatewayKtorServer? = null
+        private val syncWakeup = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+        fun triggerSyncNow() {
+            syncWakeup.trySend(Unit)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -62,6 +83,10 @@ class GatewayForegroundService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_SYNC_NOW) {
+            triggerSyncNow()
+            return START_STICKY
         }
 
         startForegroundNotification()
@@ -157,15 +182,83 @@ class GatewayForegroundService : Service() {
             activeLanUrl = "http://${GatewayKtorServer.detectLocalLanIp()}:${prefs.gatewayPort}"
             lastError = null
             isRunning = true
+
+            startBackgroundSyncLoop(sqlDriver, ktor)
         } catch (e: Exception) {
             lastError = e.message ?: "Failed to start embedded gateway"
             isRunning = false
         }
     }
 
+    private fun startBackgroundSyncLoop(sqlDriver: AndroidGatewaySqlDriver, ktor: GatewayKtorServer) {
+        syncJob?.cancel()
+        val cloudClient = AndroidCloudSyncClient()
+        val worker = AndroidSyncWorker(sqlDriver, cloudClient) { newVersion ->
+            val gw = sqlDriver.query("SELECT company_id FROM gateway_state WHERE id = 1").firstOrNull()
+            val compId = gw?.get("company_id") as? String
+            if (compId != null) {
+                ktor.publishCommittedEvent(compId, "config.updated", org.json.JSONObject().apply {
+                    put("configVersion", newVersion)
+                })
+            }
+        }
+        syncJob = serviceScope.launch {
+            var backoffMs = 5_000L
+            while (isRunning) {
+                val creds = loadCloudCredentials(sqlDriver)
+                if (creds != null) {
+                    isSyncingNow = true
+                    try {
+                        val res = worker.syncOnce(creds)
+                        isCloudReachable = res.cloudReachable
+                        lastSyncSummary = when {
+                            !res.cloudReachable -> "Cloud unreachable (offline billing active)"
+                            res.conflictError != null -> "Conflict: ${res.conflictError}"
+                            res.transientError != null -> "Retry pending: ${res.transientError}"
+                            else -> "Synced ${res.acknowledgedCount} ops, cfg v${res.configVersion}"
+                        }
+                        backoffMs = if (res.cloudReachable && res.transientError == null) 15_000L else (backoffMs * 2).coerceAtMost(300_000L)
+                    } catch (e: Exception) {
+                        isCloudReachable = false
+                        lastSyncSummary = "Sync error: ${e.message}"
+                        backoffMs = (backoffMs * 2).coerceAtMost(300_000L)
+                    } finally {
+                        isSyncingNow = false
+                    }
+                } else {
+                    isCloudReachable = false
+                    lastSyncSummary = "Not enrolled"
+                    backoffMs = 30_000L
+                }
+                val jitter = (0..2000).random().toLong()
+                kotlinx.coroutines.withTimeoutOrNull(backoffMs + jitter) {
+                    syncWakeup.receive()
+                }
+            }
+        }
+    }
+
+    private fun loadCloudCredentials(sqlDriver: AndroidGatewaySqlDriver): GatewayCloudCredentials? {
+        val row = sqlDriver.query("SELECT gateway_id, company_id, outlet_id, cloud_base_url FROM gateway_state WHERE id = 1").firstOrNull()
+            ?: return null
+        val sp = getSharedPreferences("gateway_secrets", Context.MODE_PRIVATE)
+        val cred = CredentialVault.decrypt(sp.getString("gateway_cloud_credential_enc", null)) ?: return null
+        val baseUrl = row["cloud_base_url"] as? String ?: return null
+        if (baseUrl.isBlank() || cred.isBlank()) return null
+        return GatewayCloudCredentials(
+            cloudBaseUrl = baseUrl,
+            gatewayId = row["gateway_id"] as String,
+            credential = cred,
+            companyId = row["company_id"] as String,
+            outletId = row["outlet_id"] as String
+        )
+    }
+
     @Synchronized
     private fun stopGatewayInternal() {
         isRunning = false
+        syncJob?.cancel()
+        syncJob = null
         instanceServer = null
         server?.stop()
         server = null
