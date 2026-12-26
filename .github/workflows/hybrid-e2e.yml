@@ -45,10 +45,10 @@ jobs:
         run: npm run db:up
       - name: Backend unit tests
         run: npm run backend:test:unit
-      - name: Frontend unit tests
-        run: npm run frontend:test
       - name: Production frontend build
         run: npm run build
+      - name: Frontend unit tests
+        run: npm run frontend:test
       - name: Real Kotlin-to-Node/PostgreSQL dual-database E2E acceptance
         run: node backend/scripts/run-kotlin-postgres-e2e.js
       - name: Full Android unit, E2E, TLS & APK build
