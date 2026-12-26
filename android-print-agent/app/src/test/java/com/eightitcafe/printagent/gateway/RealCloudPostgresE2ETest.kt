@@ -49,12 +49,20 @@ class RealCloudPostgresE2ETest {
             assertTrue(client.checkHealth(cloudUrl!!))
 
             // 1. Enroll, activate HYBRID_ACTIVE on staging, & download SHA-256 verified PostgreSQL snapshot
-            val enrolled = client.enrollGateway(cloudUrl, enrollToken!!, "Android CI Tablet", "ci-fp-1")
+            val enrolled = client.enrollGateway(
+                cloudBaseUrl = cloudUrl,
+                enrollmentToken = enrollToken!!,
+                gatewayName = "Android CI Tablet",
+                deviceFingerprint = "ci-fp-1",
+                companyId = companyId,
+                outletId = outletId
+            )
             val adminJwt = System.getenv("E2E_ADMIN_TOKEN")
             if (!adminJwt.isNullOrBlank()) {
                 client.activateOutletHybrid(cloudUrl, adminJwt, outletId!!)
             }
-            val gatewayId = enrolled.getString("gatewayId")
+            val gwObj = enrolled.optJSONObject("gateway")
+            val gatewayId = gwObj?.optString("id")?.takeIf { it.isNotBlank() } ?: enrolled.getString("gatewayId")
             val creds = GatewayCloudCredentials(cloudUrl, gatewayId, enrolled.getString("credential"), companyId!!, outletId!!)
 
             val envelope = client.fetchProvisioningSnapshot(creds)

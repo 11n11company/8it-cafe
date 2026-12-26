@@ -86,13 +86,18 @@ class AndroidCloudSyncClient(
         cloudBaseUrl: String,
         enrollmentToken: String,
         gatewayName: String,
-        deviceFingerprint: String
+        deviceFingerprint: String,
+        companyId: String? = null,
+        outletId: String? = null
     ): JSONObject {
         val body = JSONObject().apply {
             put("enrollmentToken", enrollmentToken)
             put("gatewayName", gatewayName)
             put("gatewayType", "ANDROID_GATEWAY")
+            put("deviceIdentity", deviceFingerprint)
             put("deviceFingerprint", deviceFingerprint)
+            if (!companyId.isNullOrBlank()) put("companyId", companyId)
+            if (!outletId.isNullOrBlank()) put("outletId", outletId)
         }
         return postJson("${cloudBaseUrl.trimEnd('/')}/api/v1/sync/enroll", body)
     }

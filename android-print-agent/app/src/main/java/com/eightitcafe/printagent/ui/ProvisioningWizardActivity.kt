@@ -94,11 +94,23 @@ class ProvisioningWizardActivity : AppCompatActivity() {
                 val token = enrollTokenResp.getString("enrollmentToken")
 
                 appendStep("5/6 Enrolling Android gateway & storing encrypted credential...")
-                val enrolled = client.enrollGateway(baseUrl, token, gwName, "android-${UUID.randomUUID()}")
-                val gatewayId = enrolled.getString("gatewayId")
+                val enrollCompanyId = enrollTokenResp.optString("companyId").takeIf { it.isNotBlank() }
+                val enrolled = client.enrollGateway(
+                    cloudBaseUrl = baseUrl,
+                    enrollmentToken = token,
+                    gatewayName = gwName,
+                    deviceFingerprint = "android-${UUID.randomUUID()}",
+                    companyId = enrollCompanyId,
+                    outletId = outletId
+                )
+                val gwObj = enrolled.optJSONObject("gateway")
+                val gatewayId = gwObj?.optString("id")?.takeIf { it.isNotBlank() } ?: enrolled.getString("gatewayId")
                 val credential = enrolled.getString("credential")
-                val companyId = enrolled.getString("companyId")
-                val authGen = enrolled.optLong("authorityGeneration", 1L)
+                val companyId = gwObj?.optString("companyId")?.takeIf { it.isNotBlank() }
+                    ?: enrolled.optString("companyId").takeIf { it.isNotBlank() }
+                    ?: enrollCompanyId
+                    ?: throw RuntimeException("Missing companyId from gateway enrollment response")
+                val authGen = gwObj?.optLong("authorityGeneration", 1L) ?: enrolled.optLong("authorityGeneration", 1L)
 
                 val sp = getSharedPreferences("gateway_secrets", Context.MODE_PRIVATE)
                 sp.edit().putString("gateway_cloud_credential_enc", CredentialVault.encrypt(credential)).apply()
