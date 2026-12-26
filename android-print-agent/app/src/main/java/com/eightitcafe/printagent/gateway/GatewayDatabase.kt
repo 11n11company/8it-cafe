@@ -695,6 +695,102 @@ object GatewayMigrations {
                 END
                 """.trimIndent()
             )
+        ),
+        GatewayMigration(
+            version = 4,
+            name = "004_phase_c_full_pos_parity",
+            statements = listOf(
+                "ALTER TABLE invoices ADD COLUMN is_interstate INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE invoices ADD COLUMN packaging_charge_paise INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE invoices ADD COLUMN notes TEXT",
+                "ALTER TABLE invoices ADD COLUMN consolidated_label TEXT",
+                """
+                CREATE TABLE IF NOT EXISTS consolidated_invoice_sessions (
+                    company_id TEXT NOT NULL,
+                    invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE RESTRICT,
+                    table_session_id TEXT NOT NULL REFERENCES table_sessions(id) ON DELETE RESTRICT,
+                    PRIMARY KEY (invoice_id, table_session_id)
+                )
+                """.trimIndent(),
+                """
+                CREATE TABLE IF NOT EXISTS refund_allocations (
+                    id TEXT PRIMARY KEY,
+                    refund_voucher_id TEXT NOT NULL REFERENCES refund_vouchers(id) ON DELETE RESTRICT,
+                    payment_id TEXT NOT NULL REFERENCES payments(id) ON DELETE RESTRICT,
+                    allocated_amount_paise INTEGER NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """.trimIndent(),
+                """
+                CREATE TABLE IF NOT EXISTS gst_credit_notes (
+                    id TEXT PRIMARY KEY,
+                    company_id TEXT NOT NULL,
+                    invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE RESTRICT,
+                    refund_voucher_id TEXT NOT NULL REFERENCES refund_vouchers(id) ON DELETE RESTRICT,
+                    credit_note_number TEXT NOT NULL UNIQUE,
+                    subtotal_reversed_paise INTEGER NOT NULL,
+                    cgst_reversed_paise INTEGER NOT NULL DEFAULT 0,
+                    sgst_reversed_paise INTEGER NOT NULL DEFAULT 0,
+                    igst_reversed_paise INTEGER NOT NULL DEFAULT 0,
+                    total_reversed_paise INTEGER NOT NULL,
+                    reason TEXT NOT NULL,
+                    issued_by TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """.trimIndent(),
+                """
+                CREATE TABLE IF NOT EXISTS stock_purchase_items (
+                    id TEXT PRIMARY KEY,
+                    company_id TEXT NOT NULL,
+                    purchase_id TEXT NOT NULL REFERENCES stock_purchases(id) ON DELETE CASCADE,
+                    inventory_item_id TEXT NOT NULL REFERENCES inventory_items(id) ON DELETE RESTRICT,
+                    quantity_ordered_millis INTEGER NOT NULL,
+                    quantity_received_millis INTEGER NOT NULL DEFAULT 0,
+                    unit_cost_micros INTEGER NOT NULL DEFAULT 0,
+                    total_cost_paise INTEGER NOT NULL DEFAULT 0,
+                    cost_missing INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent(),
+                """
+                CREATE TABLE IF NOT EXISTS supplier_payments (
+                    id TEXT PRIMARY KEY,
+                    company_id TEXT NOT NULL,
+                    supplier_id TEXT NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+                    purchase_id TEXT REFERENCES stock_purchases(id) ON DELETE RESTRICT,
+                    amount_paise INTEGER NOT NULL,
+                    payment_method TEXT NOT NULL,
+                    payment_source TEXT NOT NULL DEFAULT 'EXTERNAL',
+                    shift_id TEXT,
+                    reference_number TEXT,
+                    notes TEXT,
+                    recorded_by TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """.trimIndent(),
+                """
+                CREATE TABLE IF NOT EXISTS service_calls (
+                    id TEXT PRIMARY KEY,
+                    company_id TEXT NOT NULL,
+                    table_id TEXT NOT NULL REFERENCES restaurant_tables(id) ON DELETE CASCADE,
+                    status TEXT NOT NULL DEFAULT 'PENDING',
+                    acknowledged_by TEXT,
+                    resolved_at TEXT,
+                    created_at TEXT NOT NULL
+                )
+                """.trimIndent(),
+                """
+                CREATE TABLE IF NOT EXISTS audit_logs (
+                    id TEXT PRIMARY KEY,
+                    company_id TEXT NOT NULL,
+                    user_id TEXT,
+                    action TEXT NOT NULL,
+                    entity_type TEXT NOT NULL,
+                    entity_id TEXT,
+                    new_values_json TEXT,
+                    created_at TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
         )
     )
 

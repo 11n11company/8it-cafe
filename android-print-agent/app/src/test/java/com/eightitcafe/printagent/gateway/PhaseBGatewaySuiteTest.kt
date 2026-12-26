@@ -82,12 +82,21 @@ class JdbcGatewaySqlDriver(private val dbFile: File) : GatewaySqlDriver {
         return list
     }
 
+    private var txDepth = 0
+
     @Synchronized
     override fun <T> inImmediateTransaction(block: () -> T): T {
         val c = ensureOpen()
-        val wasAuto = c.autoCommit
-        if (!wasAuto) return block()
+        if (txDepth > 0) {
+            txDepth++
+            return try {
+                block()
+            } finally {
+                txDepth--
+            }
+        }
         c.createStatement().use { it.execute("BEGIN IMMEDIATE") }
+        txDepth = 1
         return try {
             val res = block()
             c.createStatement().use { it.execute("COMMIT") }
@@ -95,6 +104,8 @@ class JdbcGatewaySqlDriver(private val dbFile: File) : GatewaySqlDriver {
         } catch (e: Throwable) {
             try { c.createStatement().use { it.execute("ROLLBACK") } } catch (_: Throwable) {}
             throw e
+        } finally {
+            txDepth = 0
         }
     }
 
@@ -188,7 +199,7 @@ class PhaseBGatewaySuiteTest {
             // 5 & 6. Schema initialization + migration rollback safety
             GatewayMigrations.migrateUp(driver)
             val migRows = driver.query("SELECT COUNT(*) AS c FROM gateway_schema_migrations")
-            assertEquals(3L, (migRows[0]["c"] as Number).toLong())
+            assertEquals(4L, (migRows[0]["c"] as Number).toLong())
 
             var rolledBack = false
             try {

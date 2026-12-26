@@ -3,6 +3,7 @@ package com.eightitcafe.printagent.gateway
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
 import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
@@ -21,6 +22,8 @@ import io.ktor.websocket.DefaultWebSocketSession
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.CloseReason
+import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -44,6 +47,34 @@ class GatewayKtorServer(
 ) {
     private var engine: ApplicationEngine? = null
     private val wsSessions = CopyOnWriteArrayList<DefaultWebSocketSession>()
+    private val sequenceAllocator = GatewaySequenceAllocator(driver)
+    val inventoryEngine = AndroidInventoryEngine(driver)
+    val billingEngine = AndroidBillingEngine(driver, sequenceAllocator, inventoryEngine)
+    val tableAndKotEngine = AndroidTableAndKotEngine(driver, billingEngine, inventoryEngine)
+    val supplierAndExpenseEngine = AndroidSupplierAndExpenseEngine(driver, inventoryEngine)
+    val reportsEngine = AndroidReportsEngine(driver)
+
+    private suspend fun withAuthed(call: ApplicationCall, block: suspend (GatewayAuthUser) -> JSONObject) {
+        val token = call.request.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ")?.trim() ?: ""
+        if (token.isEmpty()) {
+            call.respondText("""{"success":false,"error":{"code":"UNAUTHORIZED","message":"Authentication required."}}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
+            return
+        }
+        try {
+            val user = securityManager.verifyJwt(token)
+            val data = block(user)
+            call.respondText(JSONObject().apply { put("success", true); put("data", data) }.toString(), ContentType.Application.Json)
+        } catch (e: GatewaySecurityException) {
+            call.respondText(
+                JSONObject().apply {
+                    put("success", false)
+                    put("error", JSONObject().apply { put("code", e.code); put("message", e.message) })
+                }.toString(),
+                ContentType.Application.Json,
+                HttpStatusCode.fromValue(e.httpStatus)
+            )
+        }
+    }
 
     @Volatile
     var boundPort: Int = port
@@ -160,6 +191,135 @@ class GatewayKtorServer(
                             HttpStatusCode.fromValue(e.httpStatus)
                         )
                     }
+                }
+
+                // --- Phase C Operational POS Routes ---
+                get("/api/v1/billing/invoices") {
+                    withAuthed(call) { user ->
+                        JSONObject().apply { put("invoices", billingEngine.listInvoices(user.companyId)) }
+                    }
+                }
+                post("/api/v1/billing/invoices") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        val idem = call.request.headers["X-Idempotency-Key"]
+                        val itemsArr = body.getJSONArray("items")
+                        val items = (0 until itemsArr.length()).map { i ->
+                            val o = itemsArr.getJSONObject(i)
+                            BillingLineItemInput(o.getString("productId"), o.getInt("quantity"), o.optString("notes", null))
+                        }
+                        val tendersArr = body.optJSONArray("tenders") ?: JSONArray()
+                        val tenders = (0 until tendersArr.length()).map { i ->
+                            val o = tendersArr.getJSONObject(i)
+                            TenderInput(o.getString("paymentMethod"), o.getLong("amountPaise"), if (o.has("tenderedAmountPaise")) o.getLong("tenderedAmountPaise") else null)
+                        }
+                        val data = billingEngine.createAndCheckoutInvoice(
+                            user = user, items = items, tenders = tenders,
+                            orderType = body.optString("orderType", "COUNTER"),
+                            discountPaise = body.optLong("discountPaise", 0L),
+                            packagingChargePaise = body.optLong("packagingChargePaise", 0L),
+                            isInterstate = body.optBoolean("isInterstate", false),
+                            customerName = if (body.has("customerName")) body.optString("customerName") else null,
+                            tableSessionId = if (body.has("tableSessionId")) body.optString("tableSessionId") else null,
+                            idempotencyKey = idem
+                        )
+                        broadcastEvent("""{"type":"invoice.created","invoiceNumber":"${data.getString("invoiceNumber")}"}""")
+                        data
+                    }
+                }
+                post("/api/v1/billing/shifts/open") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        billingEngine.openCashierShift(user, body.optLong("openingFloatPaise", 0L))
+                    }
+                }
+                post("/api/v1/billing/shifts/close") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        billingEngine.closeCashierShift(user, body.getString("shiftId"), body.getLong("actualCashPaise"))
+                    }
+                }
+                get("/api/v1/tables") {
+                    withAuthed(call) { user -> JSONObject().apply { put("tables", tableAndKotEngine.listTables(user.companyId)) } }
+                }
+                post("/api/v1/tables/{id}/open") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val data = tableAndKotEngine.openTableSession(
+                            user, call.parameters["id"]!!,
+                            if (body.has("billingGroupId")) body.optString("billingGroupId") else null,
+                            if (body.has("customerName")) body.optString("customerName") else null
+                        )
+                        broadcastEvent("""{"type":"table.updated","tableId":"${call.parameters["id"]}"}""")
+                        data
+                    }
+                }
+                post("/api/v1/tables/sessions/{id}/kot") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        val itemsArr = body.getJSONArray("items")
+                        val items = (0 until itemsArr.length()).map { i ->
+                            val o = itemsArr.getJSONObject(i)
+                            BillingLineItemInput(o.getString("productId"), o.getInt("quantity"), o.optString("notes", null))
+                        }
+                        val data = tableAndKotEngine.addOrderItemsAndSendKot(user, call.parameters["id"]!!, items, if (body.has("printerId")) body.optString("printerId") else null)
+                        broadcastEvent("""{"type":"kot.created","kotNumber":"${data.getString("kotNumber")}"}""")
+                        data
+                    }
+                }
+                post("/api/v1/tables/merge") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        val arr = body.getJSONArray("tableIds")
+                        val ids = (0 until arr.length()).map { arr.getString(it) }
+                        tableAndKotEngine.mergeTables(user, ids, body.optBoolean("confirmMergeIfOccupied", false))
+                    }
+                }
+                post("/api/v1/tables/sessions/{id}/transfer") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        tableAndKotEngine.transferTableSession(user, call.parameters["id"]!!, body.getString("targetTableId"), if (body.has("printerId")) body.optString("printerId") else null)
+                    }
+                }
+                post("/api/v1/tables/combined-checkout") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        val sArr = body.getJSONArray("sessionIds")
+                        val sIds = (0 until sArr.length()).map { sArr.getString(it) }
+                        val tArr = body.getJSONArray("tenders")
+                        val tenders = (0 until tArr.length()).map { i ->
+                            val o = tArr.getJSONObject(i)
+                            TenderInput(o.getString("paymentMethod"), o.getLong("amountPaise"), if (o.has("tenderedAmountPaise")) o.getLong("tenderedAmountPaise") else null)
+                        }
+                        tableAndKotEngine.checkoutCombinedSessions(user, sIds, tenders, body.optString("consolidatedLabel", "Combined"), call.request.headers["X-Idempotency-Key"])
+                    }
+                }
+                get("/api/v1/inventory/alerts/low-stock") {
+                    withAuthed(call) { user -> JSONObject().apply { put("alerts", inventoryEngine.getLowStockAlerts(user.companyId)) } }
+                }
+                post("/api/v1/expenses") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        supplierAndExpenseEngine.createExpense(
+                            user, body.getString("categoryId"), body.getString("description"),
+                            body.getLong("amountPaise"), body.optLong("paidAmountPaise", 0L),
+                            body.optString("paymentMethod", "CASH"), body.optString("paymentSource", "POS_CASH_DRAWER"),
+                            body.optBoolean("requiresApproval", false)
+                        )
+                    }
+                }
+                get("/api/v1/reports/profitability") {
+                    withAuthed(call) { user ->
+                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER"))
+                        reportsEngine.getProfitabilityAndSalesSummary(user.companyId)
+                    }
+                }
+                get("/api/v1/public/menu/{...}") {
+                    call.respondText(
+                        """{"success":false,"error":{"code":"NOT_SUPPORTED_OFFLINE","message":"Digital QR menu requires internet. Please ask a waiter for assistance."}}""",
+                        ContentType.Application.Json,
+                        HttpStatusCode.NotImplemented
+                    )
                 }
 
                 webSocket("/ws") {
