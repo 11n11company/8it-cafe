@@ -250,7 +250,7 @@ class AndroidBillingEngine(
                         put("rounding_adjustment", AndroidPosSupport.formatPaise(totals.roundingPaise))
                         put("grand_total", AndroidPosSupport.formatPaise(finalGrandPaise))
                         put("payment_status", paymentStatus)
-                        put("order_type", orderType)
+                        put("order_type", if (orderType == "DINE_IN" || tableSessionId != null) "DINE_IN" else "PARCEL")
                         put("table_session_id", tableSessionId)
                         put("customer_name", customerName)
                         put("is_consolidated", consolidatedSessionIds.isNotEmpty())
