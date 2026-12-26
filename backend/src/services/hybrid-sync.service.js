@@ -584,7 +584,8 @@ const SYNC_OPERATION_HANDLERS = {
       } = op.payload;
 
       const targetPaymentStatus = inv.payment_status === 'PARTIAL' ? 'PARTIALLY_PAID' : (inv.payment_status || 'PAID');
-      // Insert as PENDING first so finalized-invoice item triggers allow attaching synced line items
+      const initialPaymentStatus = items.length > 0 ? 'PENDING' : targetPaymentStatus;
+      // Insert as PENDING first when items exist so finalized-invoice item triggers allow attaching synced line items
       await client.query(
         `INSERT INTO invoices (
            id, company_id, invoice_number, financial_year, counter_code, cashier_id,
@@ -603,8 +604,8 @@ const SYNC_OPERATION_HANDLERS = {
            $13, $14, $15,
            $16, $17, $18, $19,
            $20, $21, $22, $23,
-           'PENDING', $24, $25, $26,
-           $27, $28, $29, $30, COALESCE($31::timestamptz, clock_timestamp())
+           $24, $25, $26, $27,
+           $28, $29, $30, $31, COALESCE($32::timestamptz, clock_timestamp())
          )
          ON CONFLICT (id) DO NOTHING`,
         [
@@ -614,7 +615,7 @@ const SYNC_OPERATION_HANDLERS = {
           inv.subtotal_gross, inv.total_discount_amount || 0, inv.total_taxable_amount,
           inv.total_cgst_amount || 0, inv.total_sgst_amount || 0, inv.total_igst_amount || 0, inv.total_cess_amount || 0,
           inv.rounding_adjustment || 0, inv.grand_total, Boolean(inv.is_interstate), inv.place_of_supply_state || '29',
-          (inv.order_type === 'DINE_IN' || inv.table_session_id) ? 'DINE_IN' : 'PARCEL', inv.table_session_id || null,
+          initialPaymentStatus, (inv.order_type === 'DINE_IN' || inv.table_session_id) ? 'DINE_IN' : 'PARCEL', inv.table_session_id || null,
           inv.table_number_snapshot || null, inv.customer_name || null, inv.notes || null,
           Boolean(inv.is_consolidated), inv.consolidated_label || null, inv.created_at || null
         ]
@@ -709,7 +710,7 @@ const SYNC_OPERATION_HANDLERS = {
         }
       }
 
-      if (targetPaymentStatus !== 'PENDING') {
+      if (items.length > 0 && targetPaymentStatus !== 'PENDING') {
         await client.query(
           `UPDATE invoices
            SET payment_status = $2::varchar,
