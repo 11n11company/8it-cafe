@@ -52,6 +52,7 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
                 "printers" to "printers",
                 "inventoryItems" to "inventory_items",
                 "productRecipes" to "product_recipes",
+                "suppliers" to "suppliers",
                 "expenseCategories" to "expense_categories"
             )
             for ((snapKey, _) in checks) {
@@ -261,6 +262,25 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, is_active = excluded.is_active
                 """.trimIndent(),
                 arrayOf(ec.getString("id"), companyId, ec.optString("code", "EXP"), ec.getString("name"), ec.optString("expense_class", "OPERATING"), if (ec.optBoolean("is_active", true)) 1 else 0)
+            )
+        }
+
+        val sups = snapshot.optJSONArray("suppliers") ?: JSONArray()
+        for (i in 0 until sups.length()) {
+            val s = sups.getJSONObject(i)
+            driver.exec(
+                """
+                INSERT INTO suppliers (id, company_id, code, name, is_active)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET code = excluded.code, name = excluded.name, is_active = excluded.is_active
+                """.trimIndent(),
+                arrayOf(
+                    s.getString("id"),
+                    companyId,
+                    s.optString("code", "SUP"),
+                    s.getString("name"),
+                    if (s.optBoolean("is_active", true)) 1 else 0
+                )
             )
         }
 
