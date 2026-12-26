@@ -12,6 +12,20 @@ export function register(config = {}) {
     return;
   }
 
+  // In Android Local Gateway mode, never register a cloud service worker and purge any stale SW
+  // so local same-origin API/asset requests are never intercepted by cached cloud bundles.
+  if (window.__8IT_GATEWAY_RUNTIME__?.sameOrigin === true) {
+    navigator.serviceWorker.getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .catch(() => {});
+    if (typeof caches !== 'undefined') {
+      caches.keys()
+        .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+        .catch(() => {});
+    }
+    return;
+  }
+
   // Capture PWA install prompt for Android tablets & browsers
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();

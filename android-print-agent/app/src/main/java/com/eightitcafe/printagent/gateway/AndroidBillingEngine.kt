@@ -249,20 +249,50 @@ class AndroidBillingEngine(
 
                 AndroidPosSupport.enqueueOutbox(driver, ctx, "INVOICE", invoiceId, "INVOICE_BUNDLE_SYNC", invoiceOutbox)
 
-                if (printerId != null && paymentStatus == "PAID") {
+                val resolvedPrinterId = printerId ?: (driver.query(
+                    "SELECT id FROM printers WHERE company_id = ? AND printer_role = 'COUNTER_RECEIPT' AND is_active = 1 LIMIT 1",
+                    arrayOf(user.companyId)
+                ).firstOrNull()?.get("id") as? String)
+                if (resolvedPrinterId != null && paymentStatus == "PAID") {
                     val pjId = UUID.randomUUID().toString()
+                    val pjItems = JSONArray().apply {
+                        for (ir in itemRows) {
+                            put(JSONObject().apply {
+                                put("itemName", ir.getString("item_name_snapshot"))
+                                put("quantity", ir.getInt("quantity"))
+                                put("unitPrice", ir.getLong("unit_price_paise") / 100.0)
+                                put("lineTotal", ir.getLong("total_paise") / 100.0)
+                            })
+                        }
+                    }
+                    val pjPayments = JSONArray().apply {
+                        for (t in tenders) {
+                            put(JSONObject().apply {
+                                put("method", t.paymentMethod)
+                                put("amount", t.amountPaise / 100.0)
+                            })
+                        }
+                    }
                     val pjPayload = JSONObject().apply {
-                        put("type", "CUSTOMER_RECEIPT")
+                        put("type", "RECEIPT")
                         put("invoiceId", invoiceId)
                         put("invoiceNumber", invoiceNumber)
-                        put("grandTotal", AndroidPosSupport.formatPaise(finalGrandPaise))
+                        put("orderType", orderType)
+                        if (consolidatedLabel != null) put("tableLabel", consolidatedLabel)
+                        if (customerName != null) put("customerName", customerName)
+                        put("items", pjItems)
+                        put("payments", pjPayments)
+                        put("subtotal", totals.taxablePaise / 100.0)
+                        put("cgstTotal", totals.cgstPaise / 100.0)
+                        put("sgstTotal", totals.sgstPaise / 100.0)
+                        put("grand_total", finalGrandPaise / 100.0)
                     }
                     driver.exec(
                         """
                         INSERT INTO print_jobs (id, company_id, invoice_id, printer_id, payload_json, status, ownership_mode, local_status, created_at, updated_at)
                         VALUES (?, ?, ?, ?, ?, 'PENDING', 'LOCAL_GATEWAY', 'PENDING', ?, ?)
                         """.trimIndent(),
-                        arrayOf(pjId, user.companyId, invoiceId, printerId, pjPayload.toString(), nowIso, nowIso)
+                        arrayOf(pjId, user.companyId, invoiceId, resolvedPrinterId, pjPayload.toString(), nowIso, nowIso)
                     )
                 }
 
@@ -550,10 +580,216 @@ class AndroidBillingEngine(
         }
     }
 
-    fun listInvoices(companyId: String, limit: Int = 50): JSONArray {
+    fun calculateCartPreview(
+        companyId: String,
+        items: List<BillingLineItemInput>,
+        discountPaise: Long = 0L,
+        packagingChargePaise: Long = 0L,
+        isInterstate: Boolean = false
+    ): JSONObject {
+        if (items.isEmpty()) {
+            return JSONObject().apply {
+                put("subtotal", "0.00")
+                put("taxTotal", "0.00")
+                put("cgstTotal", "0.00")
+                put("sgstTotal", "0.00")
+                put("igstTotal", "0.00")
+                put("discountTotal", AndroidPosSupport.formatPaise(discountPaise))
+                put("packagingCharge", AndroidPosSupport.formatPaise(packagingChargePaise))
+                put("grandTotal", AndroidPosSupport.formatPaise(packagingChargePaise))
+                put("items", JSONArray())
+            }
+        }
+        val resolvedLines = mutableListOf<ParityLineRequest>()
+        val lineOutputs = JSONArray()
+        for (it in items) {
+            if (it.quantity <= 0) continue
+            val pRows = driver.query(
+                """
+                SELECT p.id, p.name, p.base_price_paise, COALESCE(tr.rate_bps, 0) AS rate_bps, COALESCE(tr.is_inclusive, 0) AS is_inclusive
+                FROM products p
+                LEFT JOIN tax_rates tr ON tr.id = p.tax_rate_id
+                WHERE p.id = ? AND p.company_id = ? AND p.is_active = 1
+                """.trimIndent(),
+                arrayOf(it.productId, companyId)
+            )
+            if (pRows.isEmpty()) throw GatewaySecurityException("PRODUCT_NOT_FOUND", 404, "Product ${it.productId} not found.")
+            val p = pRows[0]
+            val unitPrice = (p["base_price_paise"] as Number).toLong()
+            val req = ParityLineRequest(unitPrice, it.quantity, (p["rate_bps"] as Number).toInt(), ((p["is_inclusive"] as Number).toInt()) != 0)
+            resolvedLines.add(req)
+            val single = FinancialParityEngine.calculateInvoiceTotals(listOf(req), 0L, isInterstate)
+            lineOutputs.put(JSONObject().apply {
+                put("productId", p["id"])
+                put("name", p["name"])
+                put("quantity", it.quantity)
+                put("unitPrice", AndroidPosSupport.formatPaise(unitPrice))
+                put("lineTotal", AndroidPosSupport.formatPaise(single.grandTotalPaise))
+            })
+        }
+        val totals = FinancialParityEngine.calculateInvoiceTotals(resolvedLines, discountPaise, isInterstate)
+        val totalTaxPaise = totals.cgstPaise + totals.sgstPaise + totals.igstPaise
+        val grandWithPkg = totals.grandTotalPaise + packagingChargePaise
+        return JSONObject().apply {
+            put("subtotal", AndroidPosSupport.formatPaise(totals.taxablePaise))
+            put("taxTotal", AndroidPosSupport.formatPaise(totalTaxPaise))
+            put("cgstTotal", AndroidPosSupport.formatPaise(totals.cgstPaise))
+            put("sgstTotal", AndroidPosSupport.formatPaise(totals.sgstPaise))
+            put("igstTotal", AndroidPosSupport.formatPaise(totals.igstPaise))
+            put("discountTotal", AndroidPosSupport.formatPaise(discountPaise))
+            put("packagingCharge", AndroidPosSupport.formatPaise(packagingChargePaise))
+            put("grandTotal", AndroidPosSupport.formatPaise(grandWithPkg))
+            put("grandTotalPaise", grandWithPkg)
+            put("items", lineOutputs)
+        }
+    }
+
+    fun getInvoice(companyId: String, invoiceId: String): JSONObject {
+        val rows = driver.query("SELECT * FROM invoices WHERE id = ? AND company_id = ?", arrayOf(invoiceId, companyId))
+        if (rows.isEmpty()) throw GatewaySecurityException("INVOICE_NOT_FOUND", 404, "Invoice not found.")
+        val inv = rows[0]
+        val items = driver.query("SELECT * FROM invoice_items WHERE invoice_id = ?", arrayOf(invoiceId))
+        val payments = driver.query("SELECT * FROM payments WHERE invoice_id = ? ORDER BY created_at ASC", arrayOf(invoiceId))
+        val refunds = driver.query("SELECT * FROM refund_vouchers WHERE original_invoice_id = ? ORDER BY created_at ASC", arrayOf(invoiceId))
+        return JSONObject().apply {
+            put("id", inv["id"])
+            put("invoice_number", inv["invoice_number"])
+            put("order_type", inv["order_type"])
+            put("payment_status", inv["payment_status"])
+            put("customer_name", inv["customer_name"])
+            put("consolidated_label", inv["consolidated_label"])
+            put("subtotal", AndroidPosSupport.formatPaise((inv["subtotal_paise"] as Number).toLong()))
+            put("tax_total", AndroidPosSupport.formatPaise((inv["tax_total_paise"] as Number).toLong()))
+            put("discount_total", AndroidPosSupport.formatPaise((inv["discount_total_paise"] as Number).toLong()))
+            put("grand_total", AndroidPosSupport.formatPaise((inv["grand_total_paise"] as Number).toLong()))
+            put("paid_amount", AndroidPosSupport.formatPaise((inv["paid_amount_paise"] as Number).toLong()))
+            put("created_at", inv["created_at"])
+            put("items", JSONArray().apply {
+                for (it in items) {
+                    put(JSONObject().apply {
+                        put("id", it["id"])
+                        put("product_id", it["product_id"])
+                        put("item_name", it["item_name_snapshot"])
+                        put("quantity", it["quantity"])
+                        put("unit_price", AndroidPosSupport.formatPaise((it["unit_price_paise"] as Number).toLong()))
+                        put("line_total", AndroidPosSupport.formatPaise((it["line_total_paise"] as Number).toLong()))
+                    })
+                }
+            })
+            put("payments", JSONArray().apply {
+                for (p in payments) {
+                    put(JSONObject().apply {
+                        put("id", p["id"])
+                        put("payment_method", p["payment_method"])
+                        put("amount", AndroidPosSupport.formatPaise((p["amount_paise"] as Number).toLong()))
+                        put("status", p["status"])
+                        put("created_at", p["created_at"])
+                    })
+                }
+            })
+            put("refunds", JSONArray().apply {
+                for (r in refunds) {
+                    put(JSONObject().apply {
+                        put("id", r["id"])
+                        put("refund_number", r["refund_number"])
+                        put("refund_amount", AndroidPosSupport.formatPaise((r["refund_amount_paise"] as Number).toLong()))
+                        put("reason", r["reason"])
+                        put("created_at", r["created_at"])
+                    })
+                }
+            })
+        }
+    }
+
+    suspend fun enqueueReceiptReprint(user: GatewayAuthUser, invoiceId: String, printerId: String? = null): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "CASHIER"))
+        val inv = getInvoice(user.companyId, invoiceId)
+        val jobId = UUID.randomUUID().toString()
+        val nowIso = Instant.now().toString()
+        val resolvedPrinter = printerId ?: (driver.query(
+            "SELECT id FROM printers WHERE company_id = ? AND printer_role = 'COUNTER_RECEIPT' AND is_active = 1 LIMIT 1",
+            arrayOf(user.companyId)
+        ).firstOrNull()?.get("id") as? String)
+        driver.inImmediateTransaction {
+            AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+            if (resolvedPrinter == null) throw GatewaySecurityException("PRINTER_NOT_FOUND", 404, "No active receipt printer configured.")
+            driver.exec(
+                "INSERT INTO print_jobs (id, company_id, invoice_id, printer_id, payload_json, status, ownership_mode, local_status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'PENDING', 'LOCAL_GATEWAY', 'PENDING', ?, ?)",
+                arrayOf(jobId, user.companyId, invoiceId, resolvedPrinter, inv.apply { put("type", "RECEIPT"); put("isReprint", true) }.toString(), nowIso, nowIso)
+            )
+            AndroidPosSupport.recordAudit(driver, user.companyId, user.userId, "MANUAL_RECEIPT_REPRINT", "PRINT_JOB", jobId, JSONObject().apply {
+                put("invoiceId", invoiceId)
+                put("invoiceNumber", inv.optString("invoice_number"))
+            })
+        }
+        return JSONObject().apply { put("jobId", jobId); put("status", "PENDING") }
+    }
+
+    fun getCashierSummary(user: GatewayAuthUser): JSONObject {
+        val openShift = driver.query(
+            "SELECT * FROM cashier_shifts WHERE company_id = ? AND status = 'OPEN' ORDER BY opened_at DESC LIMIT 1",
+            arrayOf(user.companyId)
+        ).firstOrNull()
+        val todayPrefix = dateFmt.format(Instant.now()).let { "${it.substring(0, 4)}-${it.substring(4, 6)}-${it.substring(6, 8)}" }
+        val salesRow = driver.query(
+            "SELECT COUNT(*) AS cnt, COALESCE(SUM(grand_total_paise),0) AS tot FROM invoices WHERE company_id = ? AND created_at LIKE ?",
+            arrayOf(user.companyId, "$todayPrefix%")
+        ).first()
+        return JSONObject().apply {
+            put("todayInvoiceCount", (salesRow["cnt"] as Number).toInt())
+            put("todaySalesTotal", AndroidPosSupport.formatPaise((salesRow["tot"] as Number).toLong()))
+            if (openShift != null) {
+                put("activeShift", JSONObject().apply {
+                    put("id", openShift["id"])
+                    put("cashierId", openShift["cashier_id"])
+                    put("openingFloat", AndroidPosSupport.formatPaise((openShift["opening_float_paise"] as Number).toLong()))
+                    put("openedAt", openShift["opened_at"])
+                })
+            } else {
+                put("activeShift", JSONObject.NULL)
+            }
+        }
+    }
+
+    fun listReconciliations(companyId: String, limit: Int = 30): JSONArray {
+        val rows = driver.query("SELECT * FROM cashier_shifts WHERE company_id = ? ORDER BY opened_at DESC LIMIT ?", arrayOf(companyId, limit))
+        return JSONArray().apply {
+            for (r in rows) {
+                put(JSONObject().apply {
+                    put("id", r["id"])
+                    put("cashier_id", r["cashier_id"])
+                    put("status", r["status"])
+                    put("opening_float", AndroidPosSupport.formatPaise((r["opening_float_paise"] as Number).toLong()))
+                    put("expected_cash", (r["expected_cash_paise"] as? Number)?.let { AndroidPosSupport.formatPaise(it.toLong()) } ?: JSONObject.NULL)
+                    put("actual_cash", (r["actual_cash_paise"] as? Number)?.let { AndroidPosSupport.formatPaise(it.toLong()) } ?: JSONObject.NULL)
+                    put("variance", (r["variance_paise"] as? Number)?.let { AndroidPosSupport.formatPaise(it.toLong()) } ?: JSONObject.NULL)
+                    put("opened_at", r["opened_at"])
+                    put("closed_at", r["closed_at"] ?: JSONObject.NULL)
+                })
+            }
+        }
+    }
+
+    fun listInvoices(companyId: String, limit: Int = 50, offset: Int = 0, status: String? = null, fromIso: String? = null, toIso: String? = null): JSONArray {
+        val where = StringBuilder("WHERE company_id = ?")
+        val args = mutableListOf<Any?>(companyId)
+        if (!status.isNullOrBlank()) {
+            where.append(" AND payment_status = ?")
+            args.add(status)
+        }
+        if (!fromIso.isNullOrBlank()) {
+            where.append(" AND created_at >= ?")
+            args.add(fromIso)
+        }
+        if (!toIso.isNullOrBlank()) {
+            where.append(" AND created_at <= ?")
+            args.add(toIso)
+        }
+        args.add(limit)
+        args.add(offset)
         val rows = driver.query(
-            "SELECT * FROM invoices WHERE company_id = ? ORDER BY created_at DESC LIMIT ?",
-            arrayOf(companyId, limit)
+            "SELECT * FROM invoices $where ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            args.toTypedArray()
         )
         return JSONArray().apply {
             for (r in rows) {

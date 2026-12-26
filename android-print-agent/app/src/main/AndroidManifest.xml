@@ -46,6 +46,12 @@
             android:name=".ui.GatewaySettingsActivity"
             android:exported="false" />
 
+        <!-- Embedded Full-Screen Local POS Terminal WebView -->
+        <activity
+            android:name=".ui.PosWebViewActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Reliable Continuous Foreground Service for Print Queue Processing -->
         <service
             android:name=".service.PrintQueueForegroundService"

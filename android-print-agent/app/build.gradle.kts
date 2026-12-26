@@ -71,3 +71,24 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")
 }
+
+tasks.register("syncFrontendAssets") {
+    val distDir = rootProject.file("../frontend/dist")
+    val targetDir = file("src/main/assets/frontend")
+    doLast {
+        if (distDir.resolve("index.html").exists()) {
+            delete(targetDir)
+            copy {
+                from(distDir)
+                into(targetDir)
+            }
+            logger.lifecycle("Synced fresh production frontend assets from ${distDir.absolutePath} -> ${targetDir.absolutePath}")
+        } else {
+            logger.warn("frontend/dist/index.html not found; keeping existing bundled assets.")
+        }
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn("syncFrontendAssets")
+}

@@ -47,6 +47,13 @@ class GatewaySettingsActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnModeCloud).setOnClickListener { switchMode(AppPreferences.MODE_CLOUD_PRINT_AGENT) }
         findViewById<Button>(R.id.btnModeHybrid).setOnClickListener { switchMode(AppPreferences.MODE_HYBRID_GATEWAY) }
+        findViewById<Button>(R.id.btnOpenPos).setOnClickListener {
+            if (!prefs.isHybridGatewayMode) {
+                Toast.makeText(this, "Switch to Hybrid Gateway Mode first to launch local POS.", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            startActivity(Intent(this, PosWebViewActivity::class.java))
+        }
 
         findViewById<Button>(R.id.btnStartGateway).setOnClickListener {
             val intent = Intent(this, GatewayForegroundService::class.java).apply {
@@ -117,9 +124,39 @@ class GatewaySettingsActivity : AppCompatActivity() {
 
         val stat = StatFs(filesDir.absolutePath)
         val freeMb = stat.availableBytes / (1024 * 1024)
+        var pendingOutbox = 0L
+        var pendingPrints = 0L
+        var failedPrints = 0L
+        var isProvisioned = false
+        val driver = AndroidGatewaySqlDriver(this)
+        try {
+            GatewayMigrations.migrateUp(driver)
+            isProvisioned = driver.query("SELECT gateway_id FROM gateway_state WHERE id = 1").isNotEmpty()
+            pendingOutbox = ((driver.query("SELECT COUNT(*) AS c FROM sync_outbox WHERE status IN ('PENDING','RETRY_REQUIRED')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+            pendingPrints = ((driver.query("SELECT COUNT(*) AS c FROM print_jobs WHERE status IN ('PENDING','RETRY_WAIT','CLAIMED')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+            failedPrints = ((driver.query("SELECT COUNT(*) AS c FROM print_jobs WHERE status IN ('FAILED','UNCERTAIN')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+        } finally {
+            driver.close()
+        }
+
+        val statusEnum = com.eightitcafe.printagent.gateway.GatewayStatusCalculator.resolveStatus(
+            com.eightitcafe.printagent.gateway.GatewayStatusSnapshot(
+                isProvisioned = isProvisioned,
+                isGatewayRunning = GatewayForegroundService.isRunning,
+                isWifiConnected = GatewayKtorServer.detectLocalLanIp() != "127.0.0.1",
+                isInternetAndRailwayReachable = false, // Local offline assessment unless cloud ping succeeds
+                isPrinterAvailable = prefs.kitchenPrinterIp.isNotBlank() || prefs.cashierPrinterIp.isNotBlank(),
+                isSyncing = false
+            )
+        )
+
         tvDiagnostics.text = buildString {
+            appendLine("Operational Status: ${statusEnum.label}")
             appendLine("Gateway Service: ${if (GatewayForegroundService.isRunning) "RUNNING" else "STOPPED"}")
+            appendLine("Connected Waiter WS Devices: ${GatewayForegroundService.currentWsClients}")
             GatewayForegroundService.lastError?.let { appendLine("Last Error: $it") }
+            appendLine("Pending Print Jobs: $pendingPrints | Failed/Uncertain: $failedPrints")
+            appendLine("Pending Sync Outbox: $pendingOutbox")
             appendLine("Available Tablet Storage: $freeMb MB")
             appendLine("Kitchen Printer: ${prefs.kitchenPrinterIp}:${prefs.kitchenPrinterPort}")
             appendLine("Cashier Printer: ${prefs.cashierPrinterIp}:${prefs.cashierPrinterPort}")

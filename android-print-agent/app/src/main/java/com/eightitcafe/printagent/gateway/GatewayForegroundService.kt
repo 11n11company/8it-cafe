@@ -46,6 +46,14 @@ class GatewayForegroundService : Service() {
         @Volatile
         var lastError: String? = null
             private set
+
+        @Volatile
+        var currentWsClients: Int = 0
+            get() = instanceServer?.activeWsCount() ?: 0
+            private set
+
+        @Volatile
+        private var instanceServer: GatewayKtorServer? = null
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -105,17 +113,47 @@ class GatewayForegroundService : Service() {
             val secMgr = GatewaySecurityManager(sqlDriver) { secretBytes }
             val assetProvider = AndroidFrontendAssetProvider(this)
 
+            val app = application as com.eightitcafe.printagent.PrintAgentApp
+            val printJobStore = com.eightitcafe.printagent.data.SQLitePrintJobStore(this)
+            val bridge = LocalGatewayPrintBridge(
+                driver = sqlDriver,
+                printJobStore = printJobStore,
+                printerTransport = app.printerTransport,
+                fallbackPrinterProvider = { role ->
+                    if (role == "KITCHEN_KOT" && prefs.kitchenPrinterIp.isNotBlank()) {
+                        com.eightitcafe.printagent.data.PrinterDeviceConfig(
+                            id = "local-kitchen",
+                            printerCode = "KITCHEN-1",
+                            displayName = "Kitchen Printer",
+                            role = "KITCHEN_KOT",
+                            ipAddress = prefs.kitchenPrinterIp,
+                            port = prefs.kitchenPrinterPort
+                        )
+                    } else if (role == "COUNTER_RECEIPT" && prefs.cashierPrinterIp.isNotBlank()) {
+                        com.eightitcafe.printagent.data.PrinterDeviceConfig(
+                            id = "local-cashier",
+                            printerCode = "COUNTER-1",
+                            displayName = "Cashier Printer",
+                            role = "COUNTER_RECEIPT",
+                            ipAddress = prefs.cashierPrinterIp,
+                            port = prefs.cashierPrinterPort
+                        )
+                    } else null
+                }
+            )
             val ktor = GatewayKtorServer(
                 driver = sqlDriver,
                 securityManager = secMgr,
                 assetProvider = assetProvider,
                 host = "0.0.0.0",
-                port = prefs.gatewayPort
+                port = prefs.gatewayPort,
+                printBridge = bridge
             )
             ktor.start(wait = false)
 
             driver = sqlDriver
             server = ktor
+            instanceServer = ktor
             activeLanUrl = "http://${GatewayKtorServer.detectLocalLanIp()}:${prefs.gatewayPort}"
             lastError = null
             isRunning = true
@@ -128,6 +166,7 @@ class GatewayForegroundService : Service() {
     @Synchronized
     private fun stopGatewayInternal() {
         isRunning = false
+        instanceServer = null
         server?.stop()
         server = null
         driver?.checkpointWal()
@@ -172,9 +211,15 @@ class AndroidFrontendAssetProvider(private val context: Context) : FrontendAsset
                     clean.endsWith(".html") -> "text/html; charset=utf-8"
                     clean.endsWith(".js") || clean.endsWith(".mjs") -> "application/javascript; charset=utf-8"
                     clean.endsWith(".css") -> "text/css; charset=utf-8"
-                    clean.endsWith(".json") -> "application/json; charset=utf-8"
+                    clean.endsWith(".json") || clean.endsWith(".webmanifest") -> "application/json; charset=utf-8"
                     clean.endsWith(".svg") -> "image/svg+xml"
                     clean.endsWith(".png") -> "image/png"
+                    clean.endsWith(".jpg") || clean.endsWith(".jpeg") -> "image/jpeg"
+                    clean.endsWith(".webp") -> "image/webp"
+                    clean.endsWith(".ico") -> "image/x-icon"
+                    clean.endsWith(".woff2") -> "font/woff2"
+                    clean.endsWith(".woff") -> "font/woff"
+                    clean.endsWith(".ttf") -> "font/ttf"
                     else -> "application/octet-stream"
                 }
                 bytes to mime
