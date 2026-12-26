@@ -61,8 +61,9 @@ describe('Phase 3 — Local Gateway, Provisioning, Split-Brain Guard & Outage Sy
   before(async () => {
     process.env.NODE_ENV = 'test';
     process.env.ENABLE_REALTIME_WS = 'true';
-    cloudPool = new Pool({ ...config.db, database: 'cafe_cloud_pos_test' });
-    localPool = new Pool({ ...config.db, database: 'cafe_local_gateway_test' });
+    const { connectionString: _omitConn, ...baseDb } = config.db;
+    cloudPool = new Pool({ ...baseDb, database: process.env.HYBRID_CLOUD_DB || 'cafe_cloud_pos_test' });
+    localPool = new Pool({ ...baseDb, database: process.env.HYBRID_LOCAL_DB || 'cafe_local_gateway_test' });
 
     // Start Cloud Server
     cloudApp = createApp({ dbPool: cloudPool });

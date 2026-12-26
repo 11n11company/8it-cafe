@@ -7,6 +7,7 @@ on:
 
 jobs:
   backend-and-kotlin-postgres-e2e:
+    name: PostgreSQL 16 Full E2E, APK Build & Integration Gate
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -40,16 +41,39 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
       - run: npm ci
-      - name: Run migrations 001..060 on isolated PostgreSQL
-        run: npm run db:up
-      - name: Backend unit tests
-        run: npm run backend:test:unit
+      - name: Create isolated PostgreSQL databases and run migrations 001..060
+        run: |
+          node -e "
+            const { Client } = require('pg');
+            (async () => {
+              const c = new Client({ host: '127.0.0.1', port: 5432, user: 'pos_test', password: 'pos_test_password', database: 'eightit_cafe_test' });
+              await c.connect();
+              for (const db of ['eightit_e2e_test', 'cafe_cloud_pos_test', 'cafe_local_gateway_test']) {
+                const exists = await c.query('SELECT 1 FROM pg_database WHERE datname = $1', [db]);
+                if (exists.rowCount === 0) await c.query('CREATE DATABASE ' + db);
+              }
+              await c.end();
+            })();
+          "
+          npm run db:up
+          DATABASE_URL=postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_e2e_test TEST_DATABASE_URL=postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_e2e_test PGDATABASE=eightit_e2e_test npm run db:up
+          DATABASE_URL=postgresql://pos_test:pos_test_password@127.0.0.1:5432/cafe_cloud_pos_test TEST_DATABASE_URL=postgresql://pos_test:pos_test_password@127.0.0.1:5432/cafe_cloud_pos_test PGDATABASE=cafe_cloud_pos_test npm run db:up
+          DATABASE_URL=postgresql://pos_test:pos_test_password@127.0.0.1:5432/cafe_local_gateway_test TEST_DATABASE_URL=postgresql://pos_test:pos_test_password@127.0.0.1:5432/cafe_local_gateway_test PGDATABASE=cafe_local_gateway_test npm run db:up
+      - name: Backend unit tests (including purchase_id validation)
+        run: |
+          npm run backend:test:unit
+          node --test backend/tests/hybrid-purchase-validation.unit.test.js
       - name: Production frontend build
         run: npm run build
       - name: Frontend unit tests
         run: npm run frontend:test
-      - name: Real Kotlin-to-Node/PostgreSQL dual-database E2E acceptance
+      - name: Real Kotlin-to-Node/PostgreSQL dual-database E2E acceptance (isolated DB)
+        env:
+          TEST_DATABASE_URL: postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_e2e_test
+          DATABASE_URL: postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_e2e_test
+          PGDATABASE: eightit_e2e_test
         run: |
           chmod +x android-print-agent/gradlew
           node backend/scripts/run-kotlin-postgres-e2e.js
@@ -58,5 +82,74 @@ jobs:
           cd android-print-agent
           chmod +x gradlew
           ./gradlew test compileDebugAndroidTestKotlin assembleDebug assembleRelease
-      - name: Backend PostgreSQL integration suite (report vs 30 legacy baseline)
-        run: npm run backend:test:integration || true
+      - name: Generate APK metadata and SHA-256 checksums
+        run: |
+          mkdir -p artifacts-out
+          cp android-print-agent/app/build/outputs/apk/release/app-release-unsigned.apk artifacts-out/
+          cp android-print-agent/app/build/outputs/apk/debug/app-debug.apk artifacts-out/
+          {
+            echo "commit_sha=$(git rev-parse HEAD)"
+            echo "branch=${GITHUB_REF_NAME}"
+            echo "versionCode=$(grep 'versionCode' android-print-agent/app/build.gradle.kts | head -1 | awk '{print $NF}')"
+            echo "versionName=$(grep 'versionName' android-print-agent/app/build.gradle.kts | head -1 | cut -d'\"' -f2)"
+            sha256sum artifacts-out/app-release-unsigned.apk artifacts-out/app-debug.apk
+          } | tee artifacts-out/apk-metadata.txt
+      - name: Hardened Backend PostgreSQL integration gate (max 30 known legacy failures, 0 hybrid failures)
+        run: node backend/scripts/check-integration-gate.js
+      - name: Upload APK, checksums, and test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hybrid-pos-release-artifacts
+          path: |
+            artifacts-out/app-release-unsigned.apk
+            artifacts-out/app-debug.apk
+            artifacts-out/apk-metadata.txt
+            reports/backend-integration.tap
+            android-print-agent/app/build/reports/tests/
+
+  postgres-18-compatibility:
+    name: PostgreSQL 18 Production Compatibility & Real Kotlin E2E
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: pos_test
+          POSTGRES_PASSWORD: pos_test_password
+          POSTGRES_DB: eightit_pg18_e2e_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_pg18_e2e_test
+      DATABASE_URL: postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_pg18_e2e_test
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: pos_test
+      PGPASSWORD: pos_test_password
+      PGDATABASE: eightit_pg18_e2e_test
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - run: npm ci
+      - name: Run migrations 001..060 on PostgreSQL 18
+        run: npm run db:up
+      - name: Production frontend build (for Android assets)
+        run: npm run build
+      - name: Real Kotlin-to-Node/PostgreSQL 18 dual-database E2E acceptance
+        run: |
+          chmod +x android-print-agent/gradlew
+          node backend/scripts/run-kotlin-postgres-e2e.js

@@ -102,7 +102,10 @@ describe('Phase 4 — Offline Waiter, Cashier, Combined Billing, Local Printing 
         ...process.env,
         NODE_ENV: 'test',
         RUNTIME_MODE: 'LOCAL_GATEWAY',
-        DB_NAME: 'cafe_local_gateway_test',
+        DB_NAME: process.env.HYBRID_LOCAL_DB || 'cafe_local_gateway_test',
+        PGDATABASE: process.env.HYBRID_LOCAL_DB || 'cafe_local_gateway_test',
+        DATABASE_URL: '',
+        TEST_DATABASE_URL: '',
         GATEWAY_PORT: String(localPort),
         PORT: String(localPort),
         ENABLE_REALTIME_WS: 'true',
@@ -144,8 +147,9 @@ describe('Phase 4 — Offline Waiter, Cashier, Combined Billing, Local Printing 
     process.env.NODE_ENV = 'test';
     process.env.ENABLE_REALTIME_WS = 'true';
 
-    cloudPool = new Pool({ ...config.db, database: 'cafe_cloud_pos_test' });
-    localPool = new Pool({ ...config.db, database: 'cafe_local_gateway_test' });
+    const { connectionString: _omitConn, ...baseDb } = config.db;
+    cloudPool = new Pool({ ...baseDb, database: process.env.HYBRID_CLOUD_DB || 'cafe_cloud_pos_test' });
+    localPool = new Pool({ ...baseDb, database: process.env.HYBRID_LOCAL_DB || 'cafe_local_gateway_test' });
 
     kitchenPrinterServer = await startMockTcpPrinter(kitchenChunks);
     receiptPrinterServer = await startMockTcpPrinter(receiptChunks);

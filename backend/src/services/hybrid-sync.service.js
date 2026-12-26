@@ -583,7 +583,8 @@ const SYNC_OPERATION_HANDLERS = {
         stockMovements = []
       } = op.payload;
 
-      // Preserve exact authoritative invoice UUID, invoice_number, prices, taxes, and amounts (never recalculate or renumber)
+      const targetPaymentStatus = inv.payment_status === 'PARTIAL' ? 'PARTIALLY_PAID' : (inv.payment_status || 'PAID');
+      // Insert as PENDING first so finalized-invoice item triggers allow attaching synced line items
       await client.query(
         `INSERT INTO invoices (
            id, company_id, invoice_number, financial_year, counter_code, cashier_id,
@@ -602,8 +603,8 @@ const SYNC_OPERATION_HANDLERS = {
            $13, $14, $15,
            $16, $17, $18, $19,
            $20, $21, $22, $23,
-           $24, $25, $26, $27,
-           $28, $29, $30, $31, COALESCE($32::timestamptz, clock_timestamp())
+           'PENDING', $24, $25, $26,
+           $27, $28, $29, $30, COALESCE($31::timestamptz, clock_timestamp())
          )
          ON CONFLICT (id) DO NOTHING`,
         [
@@ -613,7 +614,7 @@ const SYNC_OPERATION_HANDLERS = {
           inv.subtotal_gross, inv.total_discount_amount || 0, inv.total_taxable_amount,
           inv.total_cgst_amount || 0, inv.total_sgst_amount || 0, inv.total_igst_amount || 0, inv.total_cess_amount || 0,
           inv.rounding_adjustment || 0, inv.grand_total, Boolean(inv.is_interstate), inv.place_of_supply_state || '29',
-          inv.payment_status === 'PARTIAL' ? 'PARTIALLY_PAID' : (inv.payment_status || 'PAID'), (inv.order_type === 'DINE_IN' || inv.table_session_id) ? 'DINE_IN' : 'PARCEL', inv.table_session_id || null,
+          (inv.order_type === 'DINE_IN' || inv.table_session_id) ? 'DINE_IN' : 'PARCEL', inv.table_session_id || null,
           inv.table_number_snapshot || null, inv.customer_name || null, inv.notes || null,
           Boolean(inv.is_consolidated), inv.consolidated_label || null, inv.created_at || null
         ]
@@ -708,6 +709,16 @@ const SYNC_OPERATION_HANDLERS = {
         }
       }
 
+      if (targetPaymentStatus !== 'PENDING') {
+        await client.query(
+          `UPDATE invoices
+           SET payment_status = $2,
+               settled_at = CASE WHEN $2 = 'PAID' THEN COALESCE($3::timestamptz, settled_at, clock_timestamp()) ELSE settled_at END
+           WHERE id = $1 AND company_id = $4 AND payment_status = 'PENDING'`,
+          [inv.id, targetPaymentStatus, inv.settled_at || inv.created_at || null, gateway.companyId]
+        );
+      }
+
       return { applied: true, invoiceId: inv.id, invoiceNumber: inv.invoice_number };
     }
   },
@@ -759,6 +770,21 @@ const SYNC_OPERATION_HANDLERS = {
       );
       }
       for (const it of items) {
+        const targetPurchaseId = it.purchase_id || purchase?.id;
+        if (!targetPurchaseId) {
+          throw new HybridError('Purchase item requires purchase_id.', 'INVALID_PAYLOAD', 400);
+        }
+        assertUuid(targetPurchaseId, 'payload.items[].purchase_id');
+        if (purchase && it.purchase_id && it.purchase_id !== purchase.id) {
+          throw new HybridError('Purchase item purchase_id does not match parent purchase.', 'VALIDATION_ERROR', 400);
+        }
+        const ownerCheck = await client.query(
+          `SELECT id FROM stock_purchases WHERE id = $1 AND company_id = $2`,
+          [targetPurchaseId, gateway.companyId]
+        );
+        if (ownerCheck.rowCount === 0) {
+          throw new HybridError(`Purchase ${targetPurchaseId} not found for company.`, 'TENANT_OR_DEPENDENCY_ERROR', 403);
+        }
         const qty = Number(it.input_quantity ?? it.quantity_received ?? it.quantity_ordered ?? 1);
         const baseQty = Number(it.base_quantity ?? it.quantity_received ?? it.quantity_ordered ?? qty);
         await client.query(
@@ -767,7 +793,7 @@ const SYNC_OPERATION_HANDLERS = {
            )
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
            ON CONFLICT (id) DO NOTHING`,
-          [it.id, gateway.companyId, it.purchase_id || purchase?.id, it.inventory_item_id, qty, baseQty, it.unit_cost || 0, it.total_cost || 0]
+          [it.id, gateway.companyId, targetPurchaseId, it.inventory_item_id, qty, baseQty, it.unit_cost || 0, it.total_cost || 0]
         );
       }
       for (const sp of payments) {
