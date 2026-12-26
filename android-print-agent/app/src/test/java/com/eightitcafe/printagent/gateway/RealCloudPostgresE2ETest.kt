@@ -48,8 +48,12 @@ class RealCloudPostgresE2ETest {
             val client = AndroidCloudSyncClient()
             assertTrue(client.checkHealth(cloudUrl!!))
 
-            // 1. Enroll & download SHA-256 verified PostgreSQL snapshot
+            // 1. Enroll, activate HYBRID_ACTIVE on staging, & download SHA-256 verified PostgreSQL snapshot
             val enrolled = client.enrollGateway(cloudUrl, enrollToken!!, "Android CI Tablet", "ci-fp-1")
+            val adminJwt = System.getenv("E2E_ADMIN_TOKEN")
+            if (!adminJwt.isNullOrBlank()) {
+                client.activateOutletHybrid(cloudUrl, adminJwt, outletId!!)
+            }
             val gatewayId = enrolled.getString("gatewayId")
             val creds = GatewayCloudCredentials(cloudUrl, gatewayId, enrolled.getString("credential"), companyId!!, outletId!!)
 

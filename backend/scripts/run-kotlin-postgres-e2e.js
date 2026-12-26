@@ -21,11 +21,10 @@ process.env.NODE_ENV = 'test';
 process.env.ENABLE_HYBRID_ACTIVATION = 'true';
 
 const { createApp } = require('../src/app');
+const { signAccessToken } = require('../src/utils/jwt');
 const {
   configureOutletHybridMode,
-  activateOutletHybridMode,
-  createEnrollmentToken,
-  issueOfflineStaffAuthorization
+  createEnrollmentToken
 } = require('../src/services/hybrid-gateway.service');
 const { getSyncReconciliation } = require('../src/services/hybrid-sync.service');
 
@@ -142,8 +141,9 @@ async function main() {
     [expCatId, companyId, `EXP-${suffix}`]
   );
 
-  await configureOutletHybridMode(companyId, outletId, { hybridModeEnabled: true, authorityMode: 'HYBRID_ACTIVE', invoiceSeriesPrefix: 'G1' }, adminId, pool);
+  await configureOutletHybridMode(companyId, outletId, { hybridModeEnabled: true, authorityMode: 'HYBRID_STANDBY', invoiceSeriesPrefix: 'G1' }, adminId, pool);
   const enrollment = await createEnrollmentToken(companyId, outletId, { gatewayName: 'Android CI Tablet', gatewayType: 'ANDROID_GATEWAY' }, adminId, pool);
+  const adminToken = signAccessToken({ sub: adminId, username: `e2e_admin_${suffix}`, role: 'ADMIN', companyId, tokenVersion: 1 });
 
   // Enroll-ready offline staff authorizations will be bound once gateway enrolls, or pre-issue after enroll
   const app = createApp({ dbPool: pool });
@@ -166,6 +166,7 @@ async function main() {
           E2E_COMPANY_ID: companyId,
           E2E_OUTLET_ID: outletId,
           E2E_ENROLLMENT_TOKEN: enrollment.enrollmentToken,
+          E2E_ADMIN_TOKEN: adminToken,
           E2E_CASHIER_ID: cashierId,
           E2E_WAITER_ID: waiterId,
           E2E_PROD_LATTE_ID: prodLatteId,
