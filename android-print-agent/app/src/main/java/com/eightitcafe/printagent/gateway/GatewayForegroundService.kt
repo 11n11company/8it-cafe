@@ -53,6 +53,10 @@ class GatewayForegroundService : Service() {
             private set
 
         @Volatile
+        var activeCertSha256: String = ""
+            private set
+
+        @Volatile
         var lastError: String? = null
             private set
 
@@ -173,36 +177,27 @@ class GatewayForegroundService : Service() {
             )
             val lanIp = GatewayKtorServer.detectLocalLanIp()
             val tls = LocalLanTlsTerminator(prefs.gatewayPort, prefs.gatewayPort + 1, lanIp)
-            val tlsPort = try {
-                tls.start()
-            } catch (_: Exception) {
-                -1
-            }
+            val tlsPort = tls.start() // Fail closed: if LAN TLS cannot start, abort gateway startup
 
-            // Bind Ktor strictly to loopback (127.0.0.1) when LAN TLS is active so cleartext
-            // HTTP cannot be accessed over the restaurant Wi-Fi LAN.
-            val ktorHost = if (tlsPort > 0) "127.0.0.1" else "0.0.0.0"
+            // Bind Ktor strictly to loopback (127.0.0.1) so cleartext HTTP is never exposed on LAN.
             val ktor = GatewayKtorServer(
                 driver = sqlDriver,
                 securityManager = secMgr,
                 assetProvider = assetProvider,
-                host = ktorHost,
+                host = "127.0.0.1",
                 port = prefs.gatewayPort,
                 printBridge = bridge,
-                caCertificatePemProvider = { if (tlsPort > 0) tls.certificatePem() else null }
+                caCertificatePemProvider = { tls.certificatePem() }
             )
             ktor.start(wait = false)
 
             driver = sqlDriver
             server = ktor
             instanceServer = ktor
-            activeLanUrl = "http://$lanIp:${prefs.gatewayPort}"
-            if (tlsPort > 0) {
-                tlsTerminator = tls
-                activeTlsUrl = "https://$lanIp:$tlsPort"
-            } else {
-                activeTlsUrl = ""
-            }
+            tlsTerminator = tls
+            activeLanUrl = "http://127.0.0.1:${prefs.gatewayPort}"
+            activeTlsUrl = "https://$lanIp:$tlsPort"
+            activeCertSha256 = tls.certificateSha256Fingerprint()
             lastError = null
             isRunning = true
 
@@ -285,6 +280,7 @@ class GatewayForegroundService : Service() {
         tlsTerminator?.stop()
         tlsTerminator = null
         activeTlsUrl = ""
+        activeCertSha256 = ""
         instanceServer = null
         server?.stop()
         server = null

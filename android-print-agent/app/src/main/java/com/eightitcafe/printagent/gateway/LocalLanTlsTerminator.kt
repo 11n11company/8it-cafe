@@ -92,6 +92,11 @@ class LocalLanTlsTerminator(
         return "-----BEGIN CERTIFICATE-----\n$b64\n-----END CERTIFICATE-----\n"
     }
 
+    fun certificateSha256Fingerprint(): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+        return digest.joinToString(":") { "%02X".format(it) }
+    }
+
     private fun proxySocket(tlsClient: Socket) {
         try {
             Socket("127.0.0.1", targetHttpPort).use { localBackend ->

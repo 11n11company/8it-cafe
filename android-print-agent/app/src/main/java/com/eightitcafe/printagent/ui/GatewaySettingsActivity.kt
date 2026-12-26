@@ -189,6 +189,9 @@ class GatewaySettingsActivity : AppCompatActivity() {
         tvDiagnostics.text = buildString {
             appendLine("Operational Status: ${statusEnum.label}")
             appendLine("Gateway Service: ${if (GatewayForegroundService.isRunning) "RUNNING" else "STOPPED"}")
+            if (GatewayForegroundService.activeCertSha256.isNotBlank()) {
+                appendLine("TLS Cert SHA-256: ${GatewayForegroundService.activeCertSha256}")
+            }
             appendLine("Cloud / Railway: ${if (GatewayForegroundService.isCloudReachable) "REACHABLE" else "UNREACHABLE"}")
             appendLine("Sync Worker: ${GatewayForegroundService.lastSyncSummary}")
             appendLine("Connected Waiter WS Devices: ${GatewayForegroundService.currentWsClients}")
