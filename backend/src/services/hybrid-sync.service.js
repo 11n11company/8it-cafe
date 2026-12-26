@@ -911,16 +911,17 @@ const SYNC_OPERATION_HANDLERS = {
         invMeta = invRes.rows[0] || null;
       }
       const createdBy = rv.created_by || rv.refunded_by || invMeta?.cashier_id;
+      const finalStatus = rv.status || 'COMPLETED';
       await client.query(
         `INSERT INTO refund_vouchers (
            id, company_id, invoice_id, retained_record_id, amount,
            status, reason, created_by, created_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, clock_timestamp()))
+         VALUES ($1, $2, $3, $4, $5, 'PENDING', $6, $7, COALESCE($8::timestamptz, clock_timestamp()))
          ON CONFLICT (id) DO NOTHING`,
         [
           rv.id, gateway.companyId, rv.invoice_id || null, rv.retained_record_id || null,
-          rv.amount ?? rv.refund_amount, rv.status || 'COMPLETED',
+          rv.amount ?? rv.refund_amount,
           rv.reason || 'Synced refund', createdBy, rv.created_at || null
         ]
       );
@@ -935,6 +936,12 @@ const SYNC_OPERATION_HANDLERS = {
             al.id, gateway.companyId, rv.id, al.payment_id,
             al.invoice_id || rv.invoice_id, al.amount ?? al.allocated_amount, al.created_at || null
           ]
+        );
+      }
+      if (finalStatus !== 'PENDING') {
+        await client.query(
+          `UPDATE refund_vouchers SET status = $2, updated_at = clock_timestamp() WHERE id = $1 AND status = 'PENDING'`,
+          [rv.id, finalStatus]
         );
       }
       if (creditNote) {
