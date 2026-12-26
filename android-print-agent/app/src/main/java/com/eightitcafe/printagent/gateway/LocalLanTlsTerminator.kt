@@ -87,6 +87,11 @@ class LocalLanTlsTerminator(
         serverSocket = null
     }
 
+    fun certificatePem(): String {
+        val b64 = java.util.Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(certificate.encoded)
+        return "-----BEGIN CERTIFICATE-----\n$b64\n-----END CERTIFICATE-----\n"
+    }
+
     private fun proxySocket(tlsClient: Socket) {
         try {
             Socket("127.0.0.1", targetHttpPort).use { localBackend ->

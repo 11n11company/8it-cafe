@@ -57,14 +57,15 @@ class PhaseFSecurityAndTlsTest {
 
         val sec = GatewaySecurityManager(driver) { "phase-f-jwt-secret-32-bytes-min!!".toByteArray() }
         val httpPort = freePort()
+        val tls = LocalLanTlsTerminator(httpPort, 0, "127.0.0.1")
+        val tlsPort = tls.start()
         val server = GatewayKtorServer(
             driver, sec,
             object : FrontendAssetProvider { override fun loadAsset(relativePath: String) = null },
-            "127.0.0.1", httpPort
+            "127.0.0.1", httpPort,
+            caCertificatePemProvider = { tls.certificatePem() }
         )
         server.start(wait = false)
-        val tls = LocalLanTlsTerminator(httpPort, 0, "127.0.0.1")
-        val tlsPort = tls.start()
 
         try {
             // 1. Default untrusted client MUST reject self-signed cert
@@ -92,6 +93,11 @@ class PhaseFSecurityAndTlsTest {
             pinnedClient.newCall(Request.Builder().url("https://127.0.0.1:$tlsPort/api/v1/health").build()).execute().use { resp ->
                 assertEquals(200, resp.code)
                 assertTrue(resp.body!!.string().contains("LOCAL_GATEWAY"))
+            }
+
+            pinnedClient.newCall(Request.Builder().url("https://127.0.0.1:$tlsPort/api/v1/gateway/ca-cert").build()).execute().use { resp ->
+                assertEquals(200, resp.code)
+                assertTrue(resp.body!!.string().contains("BEGIN CERTIFICATE"))
             }
 
             val (jwt, _) = sec.authenticateOfflinePin("waiter1", "2222", "comp-f1")

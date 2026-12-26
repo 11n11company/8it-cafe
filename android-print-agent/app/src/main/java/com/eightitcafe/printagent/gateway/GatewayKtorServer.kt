@@ -49,7 +49,8 @@ class GatewayKtorServer(
     private val assetProvider: FrontendAssetProvider,
     private val host: String = "0.0.0.0",
     private val port: Int = 8443,
-    var printBridge: LocalGatewayPrintBridge? = null
+    var printBridge: LocalGatewayPrintBridge? = null,
+    var caCertificatePemProvider: (() -> String?)? = null
 ) {
     private var engine: ApplicationEngine? = null
     private val wsSessions = CopyOnWriteArrayList<DefaultWebSocketSession>()
@@ -111,6 +112,16 @@ class GatewayKtorServer(
                         """{"success":true,"data":{"status":"healthy","mode":"LOCAL_GATEWAY"}}""",
                         ContentType.Application.Json
                     )
+                }
+
+                get("/api/v1/gateway/ca-cert") {
+                    val pem = caCertificatePemProvider?.invoke()
+                    if (pem.isNullOrBlank()) {
+                        call.respondText("TLS certificate not active", ContentType.Text.Plain, HttpStatusCode.NotFound)
+                    } else {
+                        call.response.header(HttpHeaders.ContentDisposition, "attachment; filename=\"8it-gateway-ca.crt\"")
+                        call.respondText(pem, ContentType.parse("application/x-pem-file"))
+                    }
                 }
 
                 get("/api/v1/ready") {

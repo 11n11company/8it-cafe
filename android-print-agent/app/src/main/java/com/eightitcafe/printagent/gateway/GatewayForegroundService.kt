@@ -171,27 +171,36 @@ class GatewayForegroundService : Service() {
                     } else null
                 }
             )
+            val lanIp = GatewayKtorServer.detectLocalLanIp()
+            val tls = LocalLanTlsTerminator(prefs.gatewayPort, prefs.gatewayPort + 1, lanIp)
+            val tlsPort = try {
+                tls.start()
+            } catch (_: Exception) {
+                -1
+            }
+
+            // Bind Ktor strictly to loopback (127.0.0.1) when LAN TLS is active so cleartext
+            // HTTP cannot be accessed over the restaurant Wi-Fi LAN.
+            val ktorHost = if (tlsPort > 0) "127.0.0.1" else "0.0.0.0"
             val ktor = GatewayKtorServer(
                 driver = sqlDriver,
                 securityManager = secMgr,
                 assetProvider = assetProvider,
-                host = "0.0.0.0",
+                host = ktorHost,
                 port = prefs.gatewayPort,
-                printBridge = bridge
+                printBridge = bridge,
+                caCertificatePemProvider = { if (tlsPort > 0) tls.certificatePem() else null }
             )
             ktor.start(wait = false)
 
             driver = sqlDriver
             server = ktor
             instanceServer = ktor
-            val lanIp = GatewayKtorServer.detectLocalLanIp()
             activeLanUrl = "http://$lanIp:${prefs.gatewayPort}"
-            try {
-                val tls = LocalLanTlsTerminator(prefs.gatewayPort, prefs.gatewayPort + 1, lanIp)
-                val tlsPort = tls.start()
+            if (tlsPort > 0) {
                 tlsTerminator = tls
                 activeTlsUrl = "https://$lanIp:$tlsPort"
-            } catch (_: Exception) {
+            } else {
                 activeTlsUrl = ""
             }
             lastError = null

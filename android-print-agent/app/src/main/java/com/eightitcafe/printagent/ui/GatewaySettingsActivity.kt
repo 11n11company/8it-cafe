@@ -145,12 +145,12 @@ class GatewaySettingsActivity : AppCompatActivity() {
         tvModeBanner.text = "Mode: $modeLabel"
 
         val lanUrl = if (GatewayForegroundService.isRunning) {
-            GatewayForegroundService.activeLanUrl
+            GatewayForegroundService.activeTlsUrl.ifBlank { GatewayForegroundService.activeLanUrl }
         } else {
-            "http://${GatewayKtorServer.detectLocalLanIp()}:${prefs.gatewayPort} (Stopped)"
+            "https://${GatewayKtorServer.detectLocalLanIp()}:${prefs.gatewayPort + 1} (Stopped)"
         }
-        tvLanAddress.text = "LAN URL: $lanUrl"
-        renderQr(if (GatewayForegroundService.isRunning) GatewayForegroundService.activeLanUrl else "http://${GatewayKtorServer.detectLocalLanIp()}:${prefs.gatewayPort}")
+        tvLanAddress.text = "Waiter Secure URL: $lanUrl"
+        renderQr(if (GatewayForegroundService.isRunning) GatewayForegroundService.activeTlsUrl.ifBlank { GatewayForegroundService.activeLanUrl } else "https://${GatewayKtorServer.detectLocalLanIp()}:${prefs.gatewayPort + 1}")
 
         val stat = StatFs(filesDir.absolutePath)
         val freeMb = stat.availableBytes / (1024 * 1024)
