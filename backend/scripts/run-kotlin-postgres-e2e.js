@@ -103,6 +103,14 @@ async function main() {
     [tbl1Id, tbl2Id, companyId]
   );
   await pool.query(
+    `INSERT INTO table_billing_groups (id, table_id, group_index, group_suffix, display_label, is_active)
+     VALUES
+       ($1, $3, 1, '', 'Table 1', TRUE),
+       ($2, $4, 1, '', 'Table 2', TRUE)
+     ON CONFLICT DO NOTHING`,
+    [crypto.randomUUID(), crypto.randomUUID(), tbl1Id, tbl2Id]
+  );
+  await pool.query(
     `INSERT INTO printers (id, company_id, printer_code, printer_name, printer_role, ip_address, port, is_active)
      VALUES
        ($1, $3, 'KIT-01', 'Kitchen Printer', 'KITCHEN_KOT', '127.0.0.1', 9100, TRUE),
@@ -182,6 +190,9 @@ async function main() {
     );
     if (res.error) console.error('spawnSync error:', res.error);
     if (res.status !== 0) {
+      const fs = require('fs');
+      const xmlPath = path.resolve(__dirname, '../../android-print-agent/app/build/test-results/testDebugUnitTest/TEST-com.eightitcafe.printagent.gateway.RealCloudPostgresE2ETest.xml');
+      if (fs.existsSync(xmlPath)) console.error(fs.readFileSync(xmlPath, 'utf8'));
       process.exitCode = res.status || 1;
       return;
     }
