@@ -45,7 +45,7 @@ jobs:
       - run: npm ci
       - name: Create isolated PostgreSQL databases and run migrations 001..060
         run: |
-          node -e "
+          node <<'EOF'
             const { Client } = require('pg');
             (async () => {
               const c = new Client({ host: '127.0.0.1', port: 5432, user: 'pos_test', password: 'pos_test_password', database: 'eightit_cafe_test' });
@@ -56,7 +56,7 @@ jobs:
               }
               await c.end();
             })();
-          "
+          EOF
           npm run db:up
           DATABASE_URL=postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_e2e_test TEST_DATABASE_URL=postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_e2e_test PGDATABASE=eightit_e2e_test npm run db:up
           DATABASE_URL=postgresql://pos_test:pos_test_password@127.0.0.1:5432/cafe_cloud_pos_test TEST_DATABASE_URL=postgresql://pos_test:pos_test_password@127.0.0.1:5432/cafe_cloud_pos_test PGDATABASE=cafe_cloud_pos_test npm run db:up

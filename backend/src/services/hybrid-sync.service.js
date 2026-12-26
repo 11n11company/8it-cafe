@@ -712,8 +712,8 @@ const SYNC_OPERATION_HANDLERS = {
       if (targetPaymentStatus !== 'PENDING') {
         await client.query(
           `UPDATE invoices
-           SET payment_status = $2,
-               settled_at = CASE WHEN $2 = 'PAID' THEN COALESCE($3::timestamptz, settled_at, clock_timestamp()) ELSE settled_at END
+           SET payment_status = $2::varchar,
+               settled_at = CASE WHEN $2::varchar = 'PAID' THEN COALESCE($3::timestamptz, settled_at, clock_timestamp()) ELSE settled_at END
            WHERE id = $1 AND company_id = $4 AND payment_status = 'PENDING'`,
           [inv.id, targetPaymentStatus, inv.settled_at || inv.created_at || null, gateway.companyId]
         );
