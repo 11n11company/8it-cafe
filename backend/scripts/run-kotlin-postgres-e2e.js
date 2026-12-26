@@ -142,8 +142,7 @@ async function main() {
     [expCatId, companyId, `EXP-${suffix}`]
   );
 
-  await configureOutletHybridMode(companyId, outletId, { hybridModeEnabled: true, invoiceSeriesPrefix: 'G1' }, adminId, pool);
-  await activateOutletHybridMode(companyId, outletId, adminId, pool);
+  await configureOutletHybridMode(companyId, outletId, { hybridModeEnabled: true, authorityMode: 'HYBRID_ACTIVE', invoiceSeriesPrefix: 'G1' }, adminId, pool);
   const enrollment = await createEnrollmentToken(companyId, outletId, { gatewayName: 'Android CI Tablet', gatewayType: 'ANDROID_GATEWAY' }, adminId, pool);
 
   // Enroll-ready offline staff authorizations will be bound once gateway enrolls, or pre-issue after enroll
