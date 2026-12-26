@@ -107,9 +107,19 @@ class GatewayBackupManager(
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     companion object {
+        const val MIN_RECOVERY_PASSPHRASE_LENGTH = 12
+        const val PBKDF2_ITERATIONS = 210_000
+
         fun deriveRecoveryKey(passphrase: String, salt: ByteArray): ByteArray {
+            if (passphrase.length < MIN_RECOVERY_PASSPHRASE_LENGTH) {
+                throw GatewaySecurityException(
+                    "WEAK_RECOVERY_PASSPHRASE",
+                    400,
+                    "Recovery passphrase must be at least $MIN_RECOVERY_PASSPHRASE_LENGTH characters."
+                )
+            }
             val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-            val spec = javax.crypto.spec.PBEKeySpec(passphrase.toCharArray(), salt, 65536, 256)
+            val spec = javax.crypto.spec.PBEKeySpec(passphrase.toCharArray(), salt, PBKDF2_ITERATIONS, 256)
             return factory.generateSecret(spec).encoded
         }
     }

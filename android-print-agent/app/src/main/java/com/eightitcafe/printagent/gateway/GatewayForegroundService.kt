@@ -28,6 +28,7 @@ class GatewayForegroundService : Service() {
 
     private var driver: AndroidGatewaySqlDriver? = null
     private var server: GatewayKtorServer? = null
+    private var tlsTerminator: LocalLanTlsTerminator? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var syncJob: kotlinx.coroutines.Job? = null
     private val serviceScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
@@ -45,6 +46,10 @@ class GatewayForegroundService : Service() {
 
         @Volatile
         var activeLanUrl: String = ""
+            private set
+
+        @Volatile
+        var activeTlsUrl: String = ""
             private set
 
         @Volatile
@@ -179,7 +184,16 @@ class GatewayForegroundService : Service() {
             driver = sqlDriver
             server = ktor
             instanceServer = ktor
-            activeLanUrl = "http://${GatewayKtorServer.detectLocalLanIp()}:${prefs.gatewayPort}"
+            val lanIp = GatewayKtorServer.detectLocalLanIp()
+            activeLanUrl = "http://$lanIp:${prefs.gatewayPort}"
+            try {
+                val tls = LocalLanTlsTerminator(prefs.gatewayPort, prefs.gatewayPort + 1, lanIp)
+                val tlsPort = tls.start()
+                tlsTerminator = tls
+                activeTlsUrl = "https://$lanIp:$tlsPort"
+            } catch (_: Exception) {
+                activeTlsUrl = ""
+            }
             lastError = null
             isRunning = true
 
@@ -259,6 +273,9 @@ class GatewayForegroundService : Service() {
         isRunning = false
         syncJob?.cancel()
         syncJob = null
+        tlsTerminator?.stop()
+        tlsTerminator = null
+        activeTlsUrl = ""
         instanceServer = null
         server?.stop()
         server = null
