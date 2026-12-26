@@ -613,7 +613,7 @@ const SYNC_OPERATION_HANDLERS = {
           inv.subtotal_gross, inv.total_discount_amount || 0, inv.total_taxable_amount,
           inv.total_cgst_amount || 0, inv.total_sgst_amount || 0, inv.total_igst_amount || 0, inv.total_cess_amount || 0,
           inv.rounding_adjustment || 0, inv.grand_total, Boolean(inv.is_interstate), inv.place_of_supply_state || '29',
-          inv.payment_status || 'PAID', (inv.order_type === 'DINE_IN' || inv.table_session_id) ? 'DINE_IN' : 'PARCEL', inv.table_session_id || null,
+          inv.payment_status === 'PARTIAL' ? 'PARTIALLY_PAID' : (inv.payment_status || 'PAID'), (inv.order_type === 'DINE_IN' || inv.table_session_id) ? 'DINE_IN' : 'PARCEL', inv.table_session_id || null,
           inv.table_number_snapshot || null, inv.customer_name || null, inv.notes || null,
           Boolean(inv.is_consolidated), inv.consolidated_label || null, inv.created_at || null
         ]

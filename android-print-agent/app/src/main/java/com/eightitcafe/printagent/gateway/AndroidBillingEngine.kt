@@ -249,7 +249,7 @@ class AndroidBillingEngine(
                         put("total_igst_amount", AndroidPosSupport.formatPaise(totals.igstPaise))
                         put("rounding_adjustment", AndroidPosSupport.formatPaise(totals.roundingPaise))
                         put("grand_total", AndroidPosSupport.formatPaise(finalGrandPaise))
-                        put("payment_status", paymentStatus)
+                        put("payment_status", if (paymentStatus == "PARTIAL") "PARTIALLY_PAID" else paymentStatus)
                         put("order_type", if (orderType == "DINE_IN" || tableSessionId != null) "DINE_IN" else "PARCEL")
                         put("table_session_id", tableSessionId)
                         put("customer_name", customerName)
