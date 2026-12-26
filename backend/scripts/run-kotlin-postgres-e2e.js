@@ -112,7 +112,7 @@ async function main() {
   );
   const uomId = crypto.randomUUID();
   await pool.query(
-    `INSERT INTO units_of_measurement (id, company_id, code, name, is_base, is_active) VALUES ($1, $2, 'ML', 'Milliliter', TRUE, TRUE)`,
+    `INSERT INTO units_of_measurement (id, company_id, code, name, is_active) VALUES ($1, $2, 'ML', 'Milliliter', TRUE)`,
     [uomId, companyId]
   );
   await pool.query(
