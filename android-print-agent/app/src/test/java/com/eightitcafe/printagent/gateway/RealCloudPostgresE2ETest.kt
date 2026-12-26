@@ -25,6 +25,7 @@ class RealCloudPostgresE2ETest {
         val outletId = System.getenv("E2E_OUTLET_ID")
         assumeTrue("E2E_CLOUD_URL required for live Node/PostgreSQL dual-DB test", !cloudUrl.isNullOrBlank() && !enrollToken.isNullOrBlank())
 
+        val adminId = System.getenv("E2E_ADMIN_ID")!!
         val cashierId = System.getenv("E2E_CASHIER_ID")!!
         val waiterId = System.getenv("E2E_WAITER_ID")!!
         val latteId = System.getenv("E2E_PROD_LATTE_ID")!!
@@ -82,8 +83,8 @@ class RealCloudPostgresE2ETest {
                 arrayOf(waiterId, companyId, outletId, GatewaySecurityManager.hashScopedPin("2222", "s2"), future, now)
             )
             driver.exec(
-                "INSERT OR REPLACE INTO staff_offline_auth (user_id, company_id, outlet_id, username, full_name, role_code, token_version, pin_hash_scoped, max_offline_until, is_revoked, updated_at) VALUES ('u-adm', ?, ?, 'e2e_admin', 'E2E Admin', 'ADMIN', 1, ?, ?, 0, ?)",
-                arrayOf(companyId, outletId, GatewaySecurityManager.hashScopedPin("9999", "s3"), future, now)
+                "INSERT OR REPLACE INTO staff_offline_auth (user_id, company_id, outlet_id, username, full_name, role_code, token_version, pin_hash_scoped, max_offline_until, is_revoked, updated_at) VALUES (?, ?, ?, 'e2e_admin', 'E2E Admin', 'ADMIN', 1, ?, ?, 0, ?)",
+                arrayOf(adminId, companyId, outletId, GatewaySecurityManager.hashScopedPin("9999", "s3"), future, now)
             )
 
             val sec = GatewaySecurityManager(driver) { "real-pg-e2e-jwt-secret-32-bytes!".toByteArray() }

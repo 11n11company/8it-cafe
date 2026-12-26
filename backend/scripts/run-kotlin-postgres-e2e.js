@@ -176,6 +176,7 @@ async function main() {
             E2E_OUTLET_ID: outletId,
             E2E_ENROLLMENT_TOKEN: enrollment.enrollmentToken,
             E2E_ADMIN_TOKEN: adminToken,
+            E2E_ADMIN_ID: adminId,
             E2E_CASHIER_ID: cashierId,
             E2E_WAITER_ID: waiterId,
             E2E_PROD_LATTE_ID: prodLatteId,
