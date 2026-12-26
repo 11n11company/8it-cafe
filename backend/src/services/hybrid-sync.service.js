@@ -621,16 +621,22 @@ const SYNC_OPERATION_HANDLERS = {
         ]
       );
 
-      for (const it of items) {
+      const hasExplicitResidual = items.some((it) => it.rounding_residual !== undefined && it.rounding_residual !== null);
+      for (let idx = 0; idx < items.length; idx++) {
+        const it = items[idx];
+        const residual = hasExplicitResidual
+          ? (it.rounding_residual || 0)
+          : (idx === 0 ? (inv.rounding_adjustment || 0) : 0);
         await client.query(
           `INSERT INTO invoice_items (
              id, company_id, invoice_id, product_id, brand_id,
              brand_name_snapshot, brand_code_snapshot, item_name_snapshot, sku_snapshot,
              hsn_sac_code_snapshot, is_kitchen_item_snapshot,
              quantity, unit_price, gross_amount, discount_amount, taxable_value,
-             tax_rate_percentage, cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount, line_total, notes
+             tax_rate_percentage, cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount,
+             cess_rate, cess_amount, rounding_residual, line_total, notes
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
            ON CONFLICT (id) DO NOTHING`,
           [
             it.id, gateway.companyId, inv.id, it.product_id, it.brand_id,
@@ -639,6 +645,7 @@ const SYNC_OPERATION_HANDLERS = {
             it.quantity, it.unit_price, it.gross_amount, it.discount_amount || 0, it.taxable_value,
             it.tax_rate_percentage || 0, it.cgst_rate || 0, it.cgst_amount || 0,
             it.sgst_rate || 0, it.sgst_amount || 0, it.igst_rate || 0, it.igst_amount || 0,
+            it.cess_rate || 0, it.cess_amount || 0, residual,
             it.line_total, it.notes || null
           ]
         );
