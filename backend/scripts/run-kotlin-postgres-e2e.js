@@ -103,12 +103,12 @@ async function main() {
     [tbl1Id, tbl2Id, companyId]
   );
   await pool.query(
-    `INSERT INTO table_billing_groups (id, table_id, group_index, group_suffix, display_label, is_active)
+    `INSERT INTO table_billing_groups (id, company_id, table_id, group_index, group_suffix, display_label, is_active)
      VALUES
-       ($1, $3, 1, '', 'Table 1', TRUE),
-       ($2, $4, 1, '', 'Table 2', TRUE)
+       ($1, $5, $3, 1, '', 'Table 1', TRUE),
+       ($2, $5, $4, 1, '', 'Table 2', TRUE)
      ON CONFLICT DO NOTHING`,
-    [crypto.randomUUID(), crypto.randomUUID(), tbl1Id, tbl2Id]
+    [crypto.randomUUID(), crypto.randomUUID(), tbl1Id, tbl2Id, companyId]
   );
   await pool.query(
     `INSERT INTO printers (id, company_id, printer_code, printer_name, printer_role, ip_address, port, is_active)
