@@ -1,0 +1,614 @@
+package com.eightitcafe.printagent.gateway
+
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.util.UUID
+
+/**
+ * Checkpoint C2: Complete Waiter Operations, Independent Billing Groups,
+ * Advanced Table Management (Merge, Extend, Release, Transfer, Combined Bill),
+ * and Kitchen Order Ticket (KOT) Engine.
+ */
+class AndroidTableAndKotEngine(
+    private val driver: GatewaySqlDriver,
+    private val billingEngine: AndroidBillingEngine,
+    private val inventoryEngine: AndroidInventoryEngine? = null
+) {
+    private val writeMutex = Mutex()
+
+    fun listTables(companyId: String): JSONArray {
+        val tables = driver.query(
+            "SELECT * FROM restaurant_tables WHERE company_id = ? AND is_active = 1 ORDER BY table_number ASC",
+            arrayOf(companyId)
+        )
+        val arr = JSONArray()
+        for (t in tables) {
+            val tid = t["id"] as String
+            val groups = driver.query(
+                "SELECT * FROM table_billing_groups WHERE table_id = ? AND company_id = ? AND is_active = 1 ORDER BY group_index ASC",
+                arrayOf(tid, companyId)
+            )
+            val activeSessions = driver.query(
+                "SELECT * FROM table_sessions WHERE table_id = ? AND company_id = ? AND closed_at IS NULL",
+                arrayOf(tid, companyId)
+            )
+            arr.put(JSONObject().apply {
+                put("id", tid)
+                put("tableNumber", t["table_number"])
+                put("name", t["name"])
+                put("billingGroupCount", t["billing_group_count"])
+                put("activeSessionsCount", activeSessions.size)
+                put("status", if (activeSessions.isEmpty()) "AVAILABLE" else (activeSessions[0]["status"] as String))
+                put("billingGroupsCount", groups.size)
+            })
+        }
+        return arr
+    }
+
+    suspend fun openTableSession(
+        user: GatewayAuthUser,
+        tableId: String,
+        billingGroupId: String? = null,
+        customerName: String? = null
+    ): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "WAITER", "CASHIER"))
+        val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                val bgRows = if (billingGroupId != null) {
+                    driver.query("SELECT * FROM table_billing_groups WHERE id = ? AND table_id = ? AND company_id = ?", arrayOf(billingGroupId, tableId, user.companyId))
+                } else {
+                    driver.query("SELECT * FROM table_billing_groups WHERE table_id = ? AND company_id = ? ORDER BY group_index ASC LIMIT 1", arrayOf(tableId, user.companyId))
+                }
+                if (bgRows.isEmpty()) throw GatewaySecurityException("BILLING_GROUP_NOT_FOUND", 404, "Table billing group not found.")
+                val bg = bgRows[0]
+                val bgId = bg["id"] as String
+
+                val existing = driver.query(
+                    "SELECT id FROM table_sessions WHERE billing_group_id = ? AND company_id = ? AND closed_at IS NULL",
+                    arrayOf(bgId, user.companyId)
+                )
+                if (existing.isNotEmpty()) throw GatewaySecurityException("GROUP_OCCUPIED", 409, "Billing group is already occupied.")
+
+                val sessionId = UUID.randomUUID().toString()
+                val nowIso = Instant.now().toString()
+                val label = bg["display_label"] as String
+                driver.exec(
+                    """
+                    INSERT INTO table_sessions (
+                        id, company_id, table_id, billing_group_id, waiter_id, status,
+                        customer_name, group_label_snapshot, started_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 'OCCUPIED', ?, ?, ?, ?)
+                    """.trimIndent(),
+                    arrayOf(sessionId, user.companyId, tableId, bgId, user.userId, customerName, label, nowIso, nowIso)
+                )
+
+                AndroidPosSupport.enqueueOutbox(driver, ctx, "TABLE_SESSION", sessionId, "TABLE_SESSION_SYNC", JSONObject().apply {
+                    put("session", JSONObject().apply {
+                        put("id", sessionId)
+                        put("table_id", tableId)
+                        put("billing_group_id", bgId)
+                        put("waiter_id", user.userId)
+                        put("status", "OCCUPIED")
+                        put("customer_name", customerName)
+                        put("group_label_snapshot", label)
+                        put("started_at", nowIso)
+                    })
+                    put("billingGroup", JSONObject().apply {
+                        put("id", bgId)
+                        put("table_id", tableId)
+                        put("group_index", bg["group_index"])
+                        put("group_suffix", bg["group_suffix"])
+                        put("display_label", label)
+                    })
+                })
+
+                JSONObject().apply {
+                    put("sessionId", sessionId)
+                    put("tableId", tableId)
+                    put("billingGroupId", bgId)
+                    put("groupLabel", label)
+                    put("status", "OCCUPIED")
+                }
+            }
+        }
+    }
+
+    suspend fun addOrderItemsAndSendKot(
+        user: GatewayAuthUser,
+        sessionId: String,
+        items: List<BillingLineItemInput>,
+        kitchenPrinterId: String? = null
+    ): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "WAITER", "CASHIER"))
+        if (items.isEmpty()) throw GatewaySecurityException("EMPTY_ITEMS", 400, "Order items are required.")
+        val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                val sessRows = driver.query("SELECT * FROM table_sessions WHERE id = ? AND company_id = ? AND closed_at IS NULL", arrayOf(sessionId, user.companyId))
+                if (sessRows.isEmpty()) throw GatewaySecurityException("SESSION_NOT_FOUND", 404, "Active table session not found.")
+
+                val nowIso = Instant.now().toString()
+                val kotId = UUID.randomUUID().toString()
+                val kotNumber = "KOT-${ctx.gatewaySeries}-${System.currentTimeMillis()}"
+                driver.exec(
+                    "INSERT INTO kots (id, company_id, kot_number, cashier_id, table_session_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    arrayOf(kotId, user.companyId, kotNumber, user.userId, sessionId, nowIso)
+                )
+
+                val kotItemsArr = JSONArray()
+                for (it in items) {
+                    val pRows = driver.query("SELECT id, brand_id, name, base_price_paise FROM products WHERE id = ? AND company_id = ?", arrayOf(it.productId, user.companyId))
+                    if (pRows.isEmpty()) throw GatewaySecurityException("PRODUCT_NOT_FOUND", 404, "Product ${it.productId} not found.")
+                    val p = pRows[0]
+                    val prodName = p["name"] as String
+                    val brandId = p["brand_id"] as String
+                    val pricePaise = (p["base_price_paise"] as Number).toLong()
+
+                    val sItemId = UUID.randomUUID().toString()
+                    driver.exec(
+                        """
+                        INSERT INTO table_session_items (id, session_id, product_id, product_name, quantity, sent_quantity, cancelled_quantity, unit_price_paise, notes, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                        """.trimIndent(),
+                        arrayOf(sItemId, sessionId, it.productId, prodName, it.quantity, it.quantity, pricePaise, it.notes, nowIso)
+                    )
+                    inventoryEngine?.reserveStockForSessionTx(user.companyId, sessionId, it.productId, it.quantity)
+
+                    val kiId = UUID.randomUUID().toString()
+                    driver.exec(
+                        """
+                        INSERT INTO kot_items (id, kot_id, brand_id, brand_name_snapshot, item_name_snapshot, quantity, preparation_notes)
+                        VALUES (?, ?, ?, '8it Cafe', ?, ?, ?)
+                        """.trimIndent(),
+                        arrayOf(kiId, kotId, brandId, prodName, it.quantity, it.notes)
+                    )
+                    kotItemsArr.put(JSONObject().apply {
+                        put("id", kiId)
+                        put("brand_id", brandId)
+                        put("brand_name_snapshot", "8it Cafe")
+                        put("item_name_snapshot", prodName)
+                        put("quantity", it.quantity)
+                        put("preparation_notes", it.notes)
+                    })
+                }
+
+                AndroidPosSupport.enqueueOutbox(driver, ctx, "KOT", kotId, "KOT_SYNC", JSONObject().apply {
+                    put("kot", JSONObject().apply {
+                        put("id", kotId)
+                        put("kot_number", kotNumber)
+                        put("cashier_id", user.userId)
+                        put("table_session_id", sessionId)
+                        put("created_at", nowIso)
+                    })
+                    put("items", kotItemsArr)
+                })
+
+                val resolvedPrinterId = kitchenPrinterId ?: (driver.query(
+                    "SELECT id FROM printers WHERE company_id = ? AND printer_role = 'KITCHEN_KOT' AND is_active = 1 LIMIT 1",
+                    arrayOf(user.companyId)
+                ).firstOrNull()?.get("id") as? String)
+                if (resolvedPrinterId != null) {
+                    val pjId = UUID.randomUUID().toString()
+                    driver.exec(
+                        """
+                        INSERT INTO print_jobs (id, company_id, kot_id, printer_id, payload_json, status, ownership_mode, local_status, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, 'PENDING', 'LOCAL_GATEWAY', 'PENDING', ?, ?)
+                        """.trimIndent(),
+                        arrayOf(pjId, user.companyId, kotId, resolvedPrinterId, JSONObject().apply {
+                            put("type", "KOT")
+                            put("kotNumber", kotNumber)
+                            put("items", kotItemsArr)
+                        }.toString(), nowIso, nowIso)
+                    )
+                }
+
+                JSONObject().apply {
+                    put("kotId", kotId)
+                    put("kotNumber", kotNumber)
+                    put("sessionId", sessionId)
+                    put("itemsCount", items.size)
+                }
+            }
+        }
+    }
+
+    suspend fun mergeTables(
+        user: GatewayAuthUser,
+        tableIds: List<String>,
+        confirmMergeIfOccupied: Boolean = false
+    ): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "WAITER", "CASHIER"))
+        if (tableIds.size < 2) throw GatewaySecurityException("MIN_TWO_TABLES", 400, "At least two tables are required to merge.")
+        val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                val nowIso = Instant.now().toString()
+                val dgId = UUID.randomUUID().toString()
+                val primaryTableId = tableIds[0]
+                val primaryBg = driver.query(
+                    "SELECT id, display_label FROM table_billing_groups WHERE table_id = ? AND company_id = ? ORDER BY group_index ASC LIMIT 1",
+                    arrayOf(primaryTableId, user.companyId)
+                ).firstOrNull() ?: throw GatewaySecurityException("NOT_FOUND", 404, "Primary table billing group not found.")
+
+                val labels = mutableListOf<String>()
+                for (tid in tableIds) {
+                    val occ = driver.query("SELECT id FROM table_sessions WHERE table_id = ? AND company_id = ? AND closed_at IS NULL", arrayOf(tid, user.companyId))
+                    if (occ.isNotEmpty() && !confirmMergeIfOccupied) {
+                        throw GatewaySecurityException("OCCUPIED_MERGE_CONFIRMATION_REQUIRED", 409, "Explicit confirmation required to merge occupied tables.")
+                    }
+                    val tRow = driver.query("SELECT table_number FROM restaurant_tables WHERE id = ?", arrayOf(tid)).firstOrNull()
+                    labels.add("T${tRow?.get("table_number") ?: "?"}")
+                }
+                val displayLabel = labels.joinToString(" + ")
+
+                driver.exec(
+                    """
+                    INSERT INTO table_dining_groups (id, company_id, primary_table_id, primary_billing_group_id, display_label, status, created_at)
+                    VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?)
+                    """.trimIndent(),
+                    arrayOf(dgId, user.companyId, primaryTableId, primaryBg["id"], displayLabel, nowIso)
+                )
+
+                val membersArr = JSONArray()
+                for ((idx, tid) in tableIds.withIndex()) {
+                    val bg = driver.query("SELECT id FROM table_billing_groups WHERE table_id = ? AND company_id = ? ORDER BY group_index ASC LIMIT 1", arrayOf(tid, user.companyId))[0]
+                    val mId = UUID.randomUUID().toString()
+                    driver.exec(
+                        """
+                        INSERT INTO table_dining_group_members (id, company_id, dining_group_id, table_id, billing_group_id, is_primary, added_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """.trimIndent(),
+                        arrayOf(mId, user.companyId, dgId, tid, bg["id"], if (idx == 0) 1 else 0, nowIso)
+                    )
+                    membersArr.put(JSONObject().apply {
+                        put("id", mId)
+                        put("dining_group_id", dgId)
+                        put("table_id", tid)
+                        put("billing_group_id", bg["id"])
+                        put("is_primary", idx == 0)
+                        put("added_at", nowIso)
+                    })
+                }
+
+                val histId = UUID.randomUUID().toString()
+                driver.exec(
+                    """
+                    INSERT INTO table_operation_history (id, company_id, operation_type, source_table_ids_json, dining_group_id, performed_by, created_at)
+                    VALUES (?, ?, 'MERGE_TABLES', ?, ?, ?, ?)
+                    """.trimIndent(),
+                    arrayOf(histId, user.companyId, JSONArray(tableIds).toString(), dgId, user.userId, nowIso)
+                )
+
+                AndroidPosSupport.enqueueOutbox(driver, ctx, "TABLE_OP", histId, "TABLE_OP_SYNC", JSONObject().apply {
+                    put("history", JSONObject().apply {
+                        put("id", histId)
+                        put("operation_type", "MERGE_TABLES")
+                        put("source_table_ids", JSONArray(tableIds))
+                        put("dining_group_id", dgId)
+                        put("performed_by", user.userId)
+                    })
+                    put("diningGroup", JSONObject().apply {
+                        put("id", dgId)
+                        put("primary_table_id", primaryTableId)
+                        put("primary_billing_group_id", primaryBg["id"])
+                        put("display_label", displayLabel)
+                        put("status", "ACTIVE")
+                        put("created_at", nowIso)
+                    })
+                    put("members", membersArr)
+                })
+
+                JSONObject().apply {
+                    put("diningGroupId", dgId)
+                    put("displayLabel", displayLabel)
+                    put("memberCount", tableIds.size)
+                }
+            }
+        }
+    }
+
+    suspend fun transferTableSession(
+        user: GatewayAuthUser,
+        sessionId: String,
+        targetTableId: String,
+        kitchenPrinterId: String? = null
+    ): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "WAITER", "CASHIER"))
+        val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                val sRows = driver.query("SELECT * FROM table_sessions WHERE id = ? AND company_id = ? AND closed_at IS NULL", arrayOf(sessionId, user.companyId))
+                if (sRows.isEmpty()) throw GatewaySecurityException("SESSION_NOT_FOUND", 404, "Active session not found.")
+                val sourceTableId = sRows[0]["table_id"] as String
+
+                val targetBg = driver.query(
+                    "SELECT id, display_label FROM table_billing_groups WHERE table_id = ? AND company_id = ? ORDER BY group_index ASC LIMIT 1",
+                    arrayOf(targetTableId, user.companyId)
+                ).firstOrNull() ?: throw GatewaySecurityException("TARGET_NOT_FOUND", 404, "Target table not found.")
+
+                val occ = driver.query("SELECT id FROM table_sessions WHERE billing_group_id = ? AND closed_at IS NULL", arrayOf(targetBg["id"]))
+                if (occ.isNotEmpty()) throw GatewaySecurityException("TARGET_OCCUPIED", 409, "Target table is already occupied.")
+
+                val nowIso = Instant.now().toString()
+                driver.exec(
+                    "UPDATE table_sessions SET table_id = ?, billing_group_id = ?, group_label_snapshot = ?, updated_at = ? WHERE id = ?",
+                    arrayOf(targetTableId, targetBg["id"], targetBg["display_label"], nowIso, sessionId)
+                )
+
+                val histId = UUID.randomUUID().toString()
+                driver.exec(
+                    """
+                    INSERT INTO table_operation_history (id, company_id, operation_type, source_table_ids_json, destination_table_ids_json, affected_session_ids_json, performed_by, created_at)
+                    VALUES (?, ?, 'TRANSFER_TABLE', ?, ?, ?, ?, ?)
+                    """.trimIndent(),
+                    arrayOf(histId, user.companyId, JSONArray(listOf(sourceTableId)).toString(), JSONArray(listOf(targetTableId)).toString(), JSONArray(listOf(sessionId)).toString(), user.userId, nowIso)
+                )
+
+                val resolvedPrinterId = kitchenPrinterId ?: (driver.query(
+                    "SELECT id FROM printers WHERE company_id = ? AND printer_role = 'KITCHEN_KOT' AND is_active = 1 LIMIT 1",
+                    arrayOf(user.companyId)
+                ).firstOrNull()?.get("id") as? String)
+                if (resolvedPrinterId != null) {
+                    // Notice only — isTransferNotice=true, NO duplicate prep KOT!
+                    driver.exec(
+                        """
+                        INSERT INTO print_jobs (id, company_id, printer_id, payload_json, status, ownership_mode, local_status, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, 'PENDING', 'LOCAL_GATEWAY', 'PENDING', ?, ?)
+                        """.trimIndent(),
+                        arrayOf(UUID.randomUUID().toString(), user.companyId, resolvedPrinterId, JSONObject().apply {
+                            put("type", "TRANSFER_NOTICE")
+                            put("isTransferNotice", true)
+                            put("noPrep", true)
+                            put("targetLabel", targetBg["display_label"])
+                        }.toString(), nowIso, nowIso)
+                    )
+                }
+
+                AndroidPosSupport.enqueueOutbox(driver, ctx, "TABLE_OP", histId, "TABLE_OP_SYNC", JSONObject().apply {
+                    put("history", JSONObject().apply {
+                        put("id", histId)
+                        put("operation_type", "TRANSFER_TABLE")
+                        put("source_table_ids", JSONArray(listOf(sourceTableId)))
+                        put("destination_table_ids", JSONArray(listOf(targetTableId)))
+                        put("affected_session_ids", JSONArray(listOf(sessionId)))
+                        put("performed_by", user.userId)
+                    })
+                })
+
+                JSONObject().apply {
+                    put("sessionId", sessionId)
+                    put("targetTableId", targetTableId)
+                    put("targetLabel", targetBg["display_label"])
+                }
+            }
+        }
+    }
+
+    suspend fun checkoutCombinedSessions(
+        user: GatewayAuthUser,
+        sessionIds: List<String>,
+        tenders: List<TenderInput>,
+        consolidatedLabel: String,
+        idempotencyKey: String? = null
+    ): JSONObject {
+        if (sessionIds.isEmpty()) throw GatewaySecurityException("EMPTY_SESSIONS", 400, "At least one session is required.")
+        val items = mutableListOf<BillingLineItemInput>()
+        for (sid in sessionIds) {
+            val sItems = driver.query(
+                "SELECT product_id, (quantity - cancelled_quantity) AS net_qty FROM table_session_items WHERE session_id = ? AND (quantity - cancelled_quantity) > 0",
+                arrayOf(sid)
+            )
+            for (r in sItems) {
+                items.add(BillingLineItemInput(r["product_id"] as String, (r["net_qty"] as Number).toInt()))
+            }
+        }
+        return billingEngine.createAndCheckoutInvoice(
+            user = user,
+            items = items,
+            tenders = tenders,
+            orderType = "DINE_IN",
+            consolidatedSessionIds = sessionIds,
+            consolidatedLabel = consolidatedLabel,
+            idempotencyKey = idempotencyKey
+        )
+    }
+
+    fun getTable(companyId: String, tableId: String): JSONObject {
+        val rows = driver.query("SELECT * FROM restaurant_tables WHERE id = ? AND company_id = ?", arrayOf(tableId, companyId))
+        if (rows.isEmpty()) throw GatewaySecurityException("TABLE_NOT_FOUND", 404, "Table not found.")
+        val t = rows[0]
+        val groups = driver.query("SELECT * FROM table_billing_groups WHERE table_id = ? AND is_active = 1 ORDER BY group_index ASC", arrayOf(tableId))
+        val activeSessions = driver.query(
+            "SELECT * FROM table_sessions WHERE table_id = ? AND company_id = ? AND status IN ('OCCUPIED','BILL_REQUESTED')",
+            arrayOf(tableId, companyId)
+        )
+        return JSONObject().apply {
+            put("id", t["id"])
+            put("table_number", t["table_number"])
+            put("name", t["name"])
+            put("billing_group_count", t["billing_group_count"])
+            put("billingGroups", JSONArray().apply {
+                for (g in groups) {
+                    put(JSONObject().apply {
+                        put("id", g["id"])
+                        put("group_index", g["group_index"])
+                        put("display_label", g["display_label"])
+                    })
+                }
+            })
+            put("activeSessions", JSONArray().apply {
+                for (s in activeSessions) {
+                    val sItems = driver.query("SELECT * FROM table_session_items WHERE session_id = ? AND (quantity - cancelled_quantity) > 0", arrayOf(s["id"]))
+                    put(JSONObject().apply {
+                        put("id", s["id"])
+                        put("billing_group_id", s["billing_group_id"])
+                        put("status", s["status"])
+                        put("customer_name", s["customer_name"])
+                        put("group_label_snapshot", s["group_label_snapshot"])
+                        put("items", JSONArray().apply {
+                            for (it in sItems) {
+                                put(JSONObject().apply {
+                                    put("id", it["id"])
+                                    put("product_id", it["product_id"])
+                                    put("product_name", it["product_name"])
+                                    put("quantity", (it["quantity"] as Number).toInt() - (it["cancelled_quantity"] as Number).toInt())
+                                    put("unit_price", AndroidPosSupport.formatPaise((it["unit_price_paise"] as Number).toLong()))
+                                    put("notes", it["notes"])
+                                })
+                            }
+                        })
+                    })
+                }
+            })
+        }
+    }
+
+    suspend fun updateSessionCustomerName(user: GatewayAuthUser, sessionId: String, customerName: String?): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("WAITER", "CASHIER", "ADMIN", "STORE_MANAGER"))
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                val nowIso = Instant.now().toString()
+                driver.exec(
+                    "UPDATE table_sessions SET customer_name = ?, updated_at = ? WHERE id = ? AND company_id = ?",
+                    arrayOf(customerName, nowIso, sessionId, user.companyId)
+                )
+                JSONObject().apply { put("sessionId", sessionId); put("customerName", customerName) }
+            }
+        }
+    }
+
+    suspend fun addSessionItems(user: GatewayAuthUser, sessionId: String, items: List<BillingLineItemInput>): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("WAITER", "CASHIER", "ADMIN", "STORE_MANAGER"))
+        if (items.isEmpty()) throw GatewaySecurityException("EMPTY_ITEMS", 400, "At least one item is required.")
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                val sRows = driver.query("SELECT * FROM table_sessions WHERE id = ? AND company_id = ?", arrayOf(sessionId, user.companyId))
+                if (sRows.isEmpty()) throw GatewaySecurityException("SESSION_NOT_FOUND", 404, "Table session not found.")
+                val nowIso = Instant.now().toString()
+                val inserted = JSONArray()
+                for (it in items) {
+                    val pRows = driver.query("SELECT id, name, base_price_paise FROM products WHERE id = ? AND company_id = ? AND is_active = 1", arrayOf(it.productId, user.companyId))
+                    if (pRows.isEmpty()) throw GatewaySecurityException("PRODUCT_NOT_FOUND", 404, "Product ${it.productId} not found.")
+                    val p = pRows[0]
+                    val itemId = UUID.randomUUID().toString()
+                    driver.exec(
+                        "INSERT INTO table_session_items (id, session_id, product_id, product_name, quantity, sent_quantity, cancelled_quantity, unit_price_paise, notes, updated_at) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?)",
+                        arrayOf(itemId, sessionId, p["id"], p["name"], it.quantity, p["base_price_paise"], it.notes, nowIso)
+                    )
+                    inserted.put(JSONObject().apply { put("id", itemId); put("productId", p["id"]); put("quantity", it.quantity) })
+                }
+                JSONObject().apply { put("sessionId", sessionId); put("items", inserted) }
+            }
+        }
+    }
+
+    suspend fun cancelSessionItem(user: GatewayAuthUser, sessionId: String, itemId: String, reason: String? = null, printerId: String? = null): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("WAITER", "CASHIER", "ADMIN", "STORE_MANAGER"))
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+                val rows = driver.query("SELECT * FROM table_session_items WHERE id = ? AND session_id = ?", arrayOf(itemId, sessionId))
+                if (rows.isEmpty()) throw GatewaySecurityException("ITEM_NOT_FOUND", 404, "Session item not found.")
+                val row = rows[0]
+                val qty = (row["quantity"] as Number).toInt()
+                val sent = (row["sent_quantity"] as Number).toInt()
+                val nowIso = Instant.now().toString()
+                driver.exec("UPDATE table_session_items SET cancelled_quantity = ?, updated_at = ? WHERE id = ?", arrayOf(qty, nowIso, itemId))
+                var cancelJobId: String? = null
+                if (sent > 0) {
+                    val sRows = driver.query("SELECT group_label_snapshot FROM table_sessions WHERE id = ?", arrayOf(sessionId))
+                    val tableLabel = (sRows.firstOrNull()?.get("group_label_snapshot") as? String) ?: "Table"
+                    val resolvedPrinter = printerId ?: (driver.query(
+                        "SELECT id FROM printers WHERE company_id = ? AND printer_role = 'KITCHEN_KOT' AND is_active = 1 LIMIT 1",
+                        arrayOf(user.companyId)
+                    ).firstOrNull()?.get("id") as? String)
+                    cancelJobId = UUID.randomUUID().toString()
+                    if (resolvedPrinter != null) {
+                        driver.exec(
+                            "INSERT INTO print_jobs (id, company_id, printer_id, payload_json, status, ownership_mode, local_status, created_at, updated_at) VALUES (?, ?, ?, ?, 'PENDING', 'LOCAL_GATEWAY', 'PENDING', ?, ?)",
+                            arrayOf(cancelJobId, user.companyId, resolvedPrinter, JSONObject().apply {
+                                put("type", "KOT_CANCELLATION")
+                                put("tableLabel", tableLabel)
+                                put("reason", reason ?: "Item cancelled")
+                                put("items", JSONArray().put(JSONObject().apply {
+                                    put("itemName", row["product_name"])
+                                    put("quantity", sent)
+                                }))
+                            }.toString(), nowIso, nowIso)
+                        )
+                    }
+                }
+                JSONObject().apply { put("itemId", itemId); put("cancelled", true); put("cancellationJobId", cancelJobId ?: JSONObject.NULL) }
+            }
+        }
+    }
+
+    suspend fun requestBill(user: GatewayAuthUser, sessionId: String): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("WAITER", "CASHIER", "ADMIN", "STORE_MANAGER"))
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                driver.exec("UPDATE table_sessions SET status = 'BILL_REQUESTED', updated_at = ? WHERE id = ? AND company_id = ?", arrayOf(Instant.now().toString(), sessionId, user.companyId))
+                JSONObject().apply { put("sessionId", sessionId); put("status", "BILL_REQUESTED") }
+            }
+        }
+    }
+
+    suspend fun releaseSession(user: GatewayAuthUser, sessionId: String): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("WAITER", "CASHIER", "ADMIN", "STORE_MANAGER"))
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                val nowIso = Instant.now().toString()
+                driver.exec("UPDATE table_sessions SET status = 'CLOSED', closed_at = ?, updated_at = ? WHERE id = ? AND company_id = ?", arrayOf(nowIso, nowIso, sessionId, user.companyId))
+                JSONObject().apply { put("sessionId", sessionId); put("status", "CLOSED") }
+            }
+        }
+    }
+
+    suspend fun unmergeGroup(user: GatewayAuthUser, diningGroupId: String): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("WAITER", "CASHIER", "ADMIN", "STORE_MANAGER"))
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                val nowIso = Instant.now().toString()
+                driver.exec("UPDATE table_dining_groups SET status = 'DISSOLVED', dissolved_at = ? WHERE id = ? AND company_id = ?", arrayOf(nowIso, diningGroupId, user.companyId))
+                driver.exec("UPDATE table_sessions SET dining_group_id = NULL, updated_at = ? WHERE dining_group_id = ? AND company_id = ?", arrayOf(nowIso, diningGroupId, user.companyId))
+                JSONObject().apply { put("diningGroupId", diningGroupId); put("status", "DISSOLVED") }
+            }
+        }
+    }
+
+    fun listKots(companyId: String, limit: Int = 50): JSONArray {
+        val rows = driver.query("SELECT * FROM kots WHERE company_id = ? ORDER BY created_at DESC LIMIT ?", arrayOf(companyId, limit))
+        return JSONArray().apply {
+            for (r in rows) {
+                put(JSONObject().apply {
+                    put("id", r["id"])
+                    put("kot_number", r["kot_number"])
+                    put("session_id", r["session_id"])
+                    put("table_label", r["table_label"])
+                    put("status", r["status"])
+                    put("created_at", r["created_at"])
+                })
+            }
+        }
+    }
+
+    fun listParcelOrders(companyId: String, limit: Int = 50): JSONArray {
+        val rows = driver.query("SELECT * FROM invoices WHERE company_id = ? AND order_type = 'PARCEL' ORDER BY created_at DESC LIMIT ?", arrayOf(companyId, limit))
+        return JSONArray().apply {
+            for (r in rows) {
+                put(JSONObject().apply {
+                    put("id", r["id"])
+                    put("invoice_number", r["invoice_number"])
+                    put("grand_total", AndroidPosSupport.formatPaise((r["grand_total_paise"] as Number).toLong()))
+                    put("payment_status", r["payment_status"])
+                    put("created_at", r["created_at"])
+                })
+            }
+        }
+    }
+}

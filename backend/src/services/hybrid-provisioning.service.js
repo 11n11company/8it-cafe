@@ -77,6 +77,7 @@ async function buildCloudProvisioningSnapshot({ gateway, schemaVersion = '059' }
       [gateway.companyId]
     );
     const stockBalances = await client.query(`SELECT * FROM stock_balances WHERE company_id = $1`, [gateway.companyId]);
+    const suppliers = await client.query(`SELECT * FROM suppliers WHERE company_id = $1`, [gateway.companyId]);
     const expenseCategories = await client.query(`SELECT * FROM expense_categories WHERE company_id = $1`, [gateway.companyId]);
     const invoiceSequences = await client.query(`SELECT * FROM invoice_sequences WHERE company_id = $1`, [gateway.companyId]);
     const checkpointRes = await client.query(`SELECT * FROM sync_checkpoints WHERE gateway_id = $1`, [gateway.id]);
@@ -102,6 +103,7 @@ async function buildCloudProvisioningSnapshot({ gateway, schemaVersion = '059' }
       productRecipes: productRecipes.rows,
       recipeComponents: recipeComponents.rows,
       stockBalances: stockBalances.rows,
+      suppliers: suppliers.rows,
       expenseCategories: expenseCategories.rows,
       invoiceSequences: invoiceSequences.rows,
       syncCheckpoint: checkpointRes.rows[0] || { last_contiguous_seq: 0, last_config_version: configVersion }
@@ -120,6 +122,7 @@ async function buildCloudProvisioningSnapshot({ gateway, schemaVersion = '059' }
       printers: snapshot.printers.length,
       inventoryItems: snapshot.inventoryItems.length,
       productRecipes: snapshot.productRecipes.length,
+      suppliers: snapshot.suppliers.length,
       expenseCategories: snapshot.expenseCategories.length
     };
 

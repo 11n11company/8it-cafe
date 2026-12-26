@@ -4,7 +4,7 @@
 
 const express = require('express');
 const expenseService = require('../services/expense.service');
-const { authenticate } = require('../middleware/authenticate');
+const { authenticate, createAuthMiddleware } = require('../middleware/authenticate');
 const { authorizeRoles } = require('../middleware/authorize');
 
 /**
@@ -37,8 +37,9 @@ function parseMultipartOrRawFile(req) {
   return null;
 }
 
-function createExpenseRouter() {
+function createExpenseRouter(options = {}) {
   const router = express.Router();
+  const authMiddleware = options.dbPool ? createAuthMiddleware({ dbPool: options.dbPool }) : authenticate;
 
   const handleErr = (res, err, next, requestId) => {
     const timestamp = new Date().toISOString();
@@ -214,9 +215,9 @@ function createExpenseRouter() {
     }
   );
 
-  router.get('/:id/attachment', authenticate, authorizeRoles('ADMIN', 'STORE_MANAGER', 'CASHIER'), async (req, res, next) => {
+  router.get('/:id/attachment', authMiddleware, authorizeRoles('ADMIN', 'STORE_MANAGER', 'CASHIER'), async (req, res, next) => {
     try {
-      const { fullPath, fileName } = await expenseService.getExpenseAttachmentPath(req.tenant.companyId, req.params.id);
+      const { fullPath, fileName } = await expenseService.getExpenseAttachmentPath(req.tenant.companyId, req.params.id, options.dbPool);
       return res.download(fullPath, fileName);
     } catch (err) {
       return handleErr(res, err, next, req.id || null);

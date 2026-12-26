@@ -23,7 +23,7 @@ const BACKUP_FILENAME_REGEX = /^backup_[a-zA-Z0-9_\-]+\.dump$/;
 const DOCKER_CONTAINER = process.env.PG_DOCKER_CONTAINER || 'cafe-cloud-postgres';
 const PRODUCTION_DB = process.env.DB_NAME || 'cafe_cloud_pos';
 const RECOVERY_DB = 'cafe_cloud_pos_recovery';
-const DB_USER = process.env.DB_USER || 'cafe_admin';
+const DB_USER = process.env.DB_USER || process.env.PGUSER || 'cafe_admin';
 
 // Concurrency mutex flag & optional in-process schedule timer
 let isBackupRunning = false;
@@ -44,7 +44,8 @@ function isDirectBackupMode() {
  * Builds sanitized pg_dump/pg_restore/psql environment overrides without logging secrets.
  */
 function getDirectPgEnv() {
-  return process.env.DB_PASSWORD ? { PGPASSWORD: process.env.DB_PASSWORD } : null;
+  const pw = process.env.DB_PASSWORD || process.env.PGPASSWORD;
+  return pw ? { PGPASSWORD: pw } : null;
 }
 
 /**
@@ -547,34 +548,64 @@ async function runIsolatedTestRestore(filename, options = {}) {
   });
 
   try {
+    const useDirect = isDirectBackupMode();
+    const pgHost = process.env.PGHOST || process.env.DB_HOST || '127.0.0.1';
+    const pgPort = String(process.env.PGPORT || process.env.DB_PORT || 5432);
+    const pgEnv = getDirectPgEnv();
+
     // 1. Terminate any active sessions, drop and recreate the isolated recovery database
-    await executeProcess(
-      'docker',
-      [
-        'exec',
-        DOCKER_CONTAINER,
+    if (useDirect) {
+      await executeProcess(
         'psql',
-        '-U',
-        DB_USER,
-        '-d',
-        'postgres',
-        '-c',
-        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${RECOVERY_DB}' AND pid <> pg_backend_pid();`,
-        '-c',
-        `DROP DATABASE IF EXISTS ${RECOVERY_DB};`,
-        '-c',
-        `CREATE DATABASE ${RECOVERY_DB} OWNER ${DB_USER};`
-      ]
-    );
+        [
+          '-h', pgHost, '-p', pgPort, '-U', DB_USER, '-d', 'postgres',
+          '-c', `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${RECOVERY_DB}' AND pid <> pg_backend_pid();`,
+          '-c', `DROP DATABASE IF EXISTS ${RECOVERY_DB};`,
+          '-c', `CREATE DATABASE ${RECOVERY_DB} OWNER ${DB_USER};`
+        ],
+        null,
+        null,
+        pgEnv
+      );
+    } else {
+      await executeProcess(
+        'docker',
+        [
+          'exec',
+          DOCKER_CONTAINER,
+          'psql',
+          '-U',
+          DB_USER,
+          '-d',
+          'postgres',
+          '-c',
+          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${RECOVERY_DB}' AND pid <> pg_backend_pid();`,
+          '-c',
+          `DROP DATABASE IF EXISTS ${RECOVERY_DB};`,
+          '-c',
+          `CREATE DATABASE ${RECOVERY_DB} OWNER ${DB_USER};`
+        ]
+      );
+    }
 
     // 2. Stream backup dump into pg_restore targeting ONLY the recovery database
     const fileReadStream = fs.createReadStream(filePath);
-    await executeProcess(
-      'docker',
-      ['exec', '-i', DOCKER_CONTAINER, 'pg_restore', '-U', DB_USER, '-d', RECOVERY_DB, '--no-owner', '--no-privileges'],
-      fileReadStream,
-      null
-    );
+    if (useDirect) {
+      await executeProcess(
+        'pg_restore',
+        ['-h', pgHost, '-p', pgPort, '-U', DB_USER, '-d', RECOVERY_DB, '--no-owner', '--no-privileges'],
+        fileReadStream,
+        null,
+        pgEnv
+      );
+    } else {
+      await executeProcess(
+        'docker',
+        ['exec', '-i', DOCKER_CONTAINER, 'pg_restore', '-U', DB_USER, '-d', RECOVERY_DB, '--no-owner', '--no-privileges'],
+        fileReadStream,
+        null
+      );
+    }
 
     // 3. Connect to the isolated recovery database and verify schema & data
     const verifyScript = `
@@ -586,10 +617,12 @@ async function runIsolatedTestRestore(filename, options = {}) {
         (SELECT COUNT(*)::int FROM payments) AS payment_count;
     `;
 
-    const verifyResult = await executeProcess(
-      'docker',
-      ['exec', DOCKER_CONTAINER, 'psql', '-U', DB_USER, '-d', RECOVERY_DB, '-t', '-A', '-c', verifyScript]
-    );
+    const verifyResult = useDirect
+      ? await executeProcess('psql', ['-h', pgHost, '-p', pgPort, '-U', DB_USER, '-d', RECOVERY_DB, '-t', '-A', '-c', verifyScript], null, null, pgEnv)
+      : await executeProcess(
+          'docker',
+          ['exec', DOCKER_CONTAINER, 'psql', '-U', DB_USER, '-d', RECOVERY_DB, '-t', '-A', '-c', verifyScript]
+        );
 
     const parts = (verifyResult.stdout || '').trim().split('|');
     const [migrationCount, companyCount, userCount, invoiceCount, paymentCount] = parts.map((n) => parseInt(n, 10) || 0);

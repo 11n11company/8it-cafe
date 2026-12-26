@@ -41,9 +41,33 @@
             </intent-filter>
         </activity>
 
+        <!-- Hybrid POS Gateway Setup & Diagnostics Screen -->
+        <activity
+            android:name=".ui.GatewaySettingsActivity"
+            android:exported="false" />
+
+        <!-- Guided Customer Provisioning Wizard -->
+        <activity
+            android:name=".ui.ProvisioningWizardActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Embedded Full-Screen Local POS Terminal WebView -->
+        <activity
+            android:name=".ui.PosWebViewActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Reliable Continuous Foreground Service for Print Queue Processing -->
         <service
             android:name=".service.PrintQueueForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Reliable Continuous Foreground Service for Embedded Hybrid POS Gateway -->
+        <service
+            android:name=".gateway.GatewayForegroundService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync" />

@@ -29,6 +29,12 @@ class AppPreferences(context: Context) {
         private const val KEY_ENABLE_REALTIME_WAKEUP = "enable_realtime_wakeup"
         private const val KEY_ENABLE_TCP_POOLING = "enable_tcp_pooling"
         private const val KEY_ENABLE_SHARED_DISPATCHER = "enable_shared_dispatcher"
+        private const val KEY_GATEWAY_MODE = "gateway_mode"
+        private const val KEY_GATEWAY_PORT = "gateway_port"
+        private const val KEY_GATEWAY_SERIES = "gateway_series"
+
+        const val MODE_CLOUD_PRINT_AGENT = "CLOUD_PRINT_AGENT"
+        const val MODE_HYBRID_GATEWAY = "HYBRID_POS_GATEWAY"
 
         // Legacy plaintext entries written by earlier versions; wiped on startup.
         private const val LEGACY_KEY_AGENT_KEY = "agent_key"
@@ -125,6 +131,31 @@ class AppPreferences(context: Context) {
     var enableSharedDispatcher: Boolean
         get() = prefs.getBoolean(KEY_ENABLE_SHARED_DISPATCHER, true)
         set(value) = prefs.edit().putBoolean(KEY_ENABLE_SHARED_DISPATCHER, value).apply()
+
+    var gatewayMode: String
+        get() = prefs.getString(KEY_GATEWAY_MODE, MODE_CLOUD_PRINT_AGENT) ?: MODE_CLOUD_PRINT_AGENT
+        set(value) = prefs.edit().putString(KEY_GATEWAY_MODE, value).apply()
+
+    val isHybridGatewayMode: Boolean
+        get() = gatewayMode == MODE_HYBRID_GATEWAY
+
+    var gatewayPort: Int
+        get() = prefs.getInt(KEY_GATEWAY_PORT, 8443)
+        set(value) = prefs.edit().putInt(KEY_GATEWAY_PORT, value).apply()
+
+    var gatewaySeries: String
+        get() = prefs.getString(KEY_GATEWAY_SERIES, "G1") ?: "G1"
+        set(value) = prefs.edit().putString(KEY_GATEWAY_SERIES, value.trim().uppercase()).apply()
+
+    fun canSwitchGatewayMode(pendingPrintJobs: Int, pendingOutboxOps: Long): Pair<Boolean, String?> {
+        if (pendingPrintJobs > 0) {
+            return false to "Cannot switch mode while $pendingPrintJobs pending/uncertain print job(s) remain."
+        }
+        if (pendingOutboxOps > 0L) {
+            return false to "Cannot switch mode while $pendingOutboxOps unsynchronized transaction(s) remain in outbox."
+        }
+        return true to null
+    }
 
     fun getKitchenPrinterConfig(): PrinterDeviceConfig {
         return PrinterDeviceConfig(

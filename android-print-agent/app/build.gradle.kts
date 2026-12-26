@@ -11,8 +11,8 @@ android {
         applicationId = "com.eightitcafe.printagent"
         minSdk = 29 // Android 10+ (BYJU'S LearnOS tablet compatibility)
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0-hybrid"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -58,7 +58,37 @@ dependencies {
     implementation("org.json:json:20231013")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
+    // Embedded HTTP & WebSocket server (Phase B Hybrid Android POS Gateway)
+    implementation("io.ktor:ktor-server-core-jvm:2.3.12")
+    implementation("io.ktor:ktor-server-cio-jvm:2.3.12")
+    implementation("io.ktor:ktor-server-websockets-jvm:2.3.12")
+
+    // QR Code generation for waiter device discovery
+    implementation("com.google.zxing:core:3.5.3")
+
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")
+}
+
+tasks.register("syncFrontendAssets") {
+    val distDir = rootProject.file("../frontend/dist")
+    val targetDir = file("src/main/assets/frontend")
+    doLast {
+        if (distDir.resolve("index.html").exists()) {
+            delete(targetDir)
+            copy {
+                from(distDir)
+                into(targetDir)
+            }
+            logger.lifecycle("Synced fresh production frontend assets from ${distDir.absolutePath} -> ${targetDir.absolutePath}")
+        } else {
+            logger.warn("frontend/dist/index.html not found; keeping existing bundled assets.")
+        }
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn("syncFrontendAssets")
 }

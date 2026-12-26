@@ -583,7 +583,9 @@ const SYNC_OPERATION_HANDLERS = {
         stockMovements = []
       } = op.payload;
 
-      // Preserve exact authoritative invoice UUID, invoice_number, prices, taxes, and amounts (never recalculate or renumber)
+      const targetPaymentStatus = inv.payment_status === 'PARTIAL' ? 'PARTIALLY_PAID' : (inv.payment_status || 'PAID');
+      const initialPaymentStatus = items.length > 0 ? 'PENDING' : targetPaymentStatus;
+      // Insert as PENDING first when items exist so finalized-invoice item triggers allow attaching synced line items
       await client.query(
         `INSERT INTO invoices (
            id, company_id, invoice_number, financial_year, counter_code, cashier_id,
@@ -613,30 +615,37 @@ const SYNC_OPERATION_HANDLERS = {
           inv.subtotal_gross, inv.total_discount_amount || 0, inv.total_taxable_amount,
           inv.total_cgst_amount || 0, inv.total_sgst_amount || 0, inv.total_igst_amount || 0, inv.total_cess_amount || 0,
           inv.rounding_adjustment || 0, inv.grand_total, Boolean(inv.is_interstate), inv.place_of_supply_state || '29',
-          inv.payment_status || 'PAID', inv.order_type || 'DINE_IN', inv.table_session_id || null,
+          initialPaymentStatus, (inv.order_type === 'DINE_IN' || inv.table_session_id) ? 'DINE_IN' : 'PARCEL', inv.table_session_id || null,
           inv.table_number_snapshot || null, inv.customer_name || null, inv.notes || null,
           Boolean(inv.is_consolidated), inv.consolidated_label || null, inv.created_at || null
         ]
       );
 
-      for (const it of items) {
+      const hasExplicitResidual = items.some((it) => it.rounding_residual !== undefined && it.rounding_residual !== null);
+      for (let idx = 0; idx < items.length; idx++) {
+        const it = items[idx];
+        const residual = hasExplicitResidual
+          ? (it.rounding_residual || 0)
+          : (idx === 0 ? (inv.rounding_adjustment || 0) : 0);
         await client.query(
           `INSERT INTO invoice_items (
              id, company_id, invoice_id, product_id, brand_id,
              brand_name_snapshot, brand_code_snapshot, item_name_snapshot, sku_snapshot,
              hsn_sac_code_snapshot, is_kitchen_item_snapshot,
              quantity, unit_price, gross_amount, discount_amount, taxable_value,
-             tax_rate_percentage, cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount, line_total, notes
+             tax_rate_percentage, cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount,
+             cess_rate, cess_amount, rounding_residual, line_total, notes
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
            ON CONFLICT (id) DO NOTHING`,
           [
             it.id, gateway.companyId, inv.id, it.product_id, it.brand_id,
-            it.brand_name_snapshot, it.brand_code_snapshot || '8IT', it.item_name_snapshot, it.sku_snapshot || null,
+            it.brand_name_snapshot || '8it Cafe', it.brand_code_snapshot || '8IT', it.item_name_snapshot, it.sku_snapshot || null,
             it.hsn_sac_code_snapshot || '996331', Boolean(it.is_kitchen_item_snapshot),
             it.quantity, it.unit_price, it.gross_amount, it.discount_amount || 0, it.taxable_value,
             it.tax_rate_percentage || 0, it.cgst_rate || 0, it.cgst_amount || 0,
             it.sgst_rate || 0, it.sgst_amount || 0, it.igst_rate || 0, it.igst_amount || 0,
+            it.cess_rate || 0, it.cess_amount || 0, residual,
             it.line_total, it.notes || null
           ]
         );
@@ -708,6 +717,16 @@ const SYNC_OPERATION_HANDLERS = {
         }
       }
 
+      if (items.length > 0 && targetPaymentStatus !== 'PENDING') {
+        await client.query(
+          `UPDATE invoices
+           SET payment_status = $2::varchar,
+               settled_at = CASE WHEN $2::varchar = 'PAID' THEN COALESCE($3::timestamptz, settled_at, clock_timestamp()) ELSE settled_at END
+           WHERE id = $1 AND company_id = $4 AND payment_status = 'PENDING'`,
+          [inv.id, targetPaymentStatus, inv.settled_at || inv.created_at || null, gateway.companyId]
+        );
+      }
+
       return { applied: true, invoiceId: inv.id, invoiceNumber: inv.invoice_number };
     }
   },
@@ -740,32 +759,49 @@ const SYNC_OPERATION_HANDLERS = {
       const { purchase, items = [], payments = [], drawerMovements = [], stockMovements = [] } = op.payload;
       if (purchase) {
         await client.query(
-          `INSERT INTO stock_purchases (
-             id, company_id, supplier_id, location_id, purchase_number, invoice_number,
-             purchase_date, total_amount, paid_amount, payment_status, status, notes, created_by, created_at
-           )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14::timestamptz, clock_timestamp()))
-           ON CONFLICT (id) DO UPDATE SET
-             paid_amount = EXCLUDED.paid_amount,
-             payment_status = EXCLUDED.payment_status,
-             status = EXCLUDED.status,
-             updated_at = clock_timestamp()`,
-          [
-            purchase.id, gateway.companyId, purchase.supplier_id, purchase.location_id,
-            purchase.purchase_number, purchase.invoice_number || null, purchase.purchase_date,
-            purchase.total_amount || 0, purchase.paid_amount || 0, purchase.payment_status || 'UNPAID',
-            purchase.status || 'RECEIVED', purchase.notes || null, purchase.created_by || null, purchase.created_at || null
-          ]
-        );
+        `INSERT INTO stock_purchases (
+           id, company_id, supplier_id, location_id, purchase_number, invoice_reference,
+           purchase_date, total_amount, paid_amount, payment_status, status, notes, created_by, created_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14::timestamptz, clock_timestamp()))
+         ON CONFLICT (id) DO UPDATE SET
+           paid_amount = EXCLUDED.paid_amount,
+           payment_status = EXCLUDED.payment_status,
+           status = EXCLUDED.status,
+           updated_at = clock_timestamp()`,
+        [
+          purchase.id, gateway.companyId, purchase.supplier_id, purchase.location_id,
+          purchase.purchase_number, purchase.invoice_reference || purchase.invoice_number || null, purchase.purchase_date,
+          purchase.total_amount || 0, purchase.paid_amount || 0, purchase.payment_status || 'UNPAID',
+          purchase.status || 'RECEIVED', purchase.notes || null, purchase.created_by || null, purchase.created_at || null
+        ]
+      );
       }
       for (const it of items) {
+        const targetPurchaseId = it.purchase_id || purchase?.id;
+        if (!targetPurchaseId) {
+          throw new HybridError('Purchase item requires purchase_id.', 'INVALID_PAYLOAD', 400);
+        }
+        assertUuid(targetPurchaseId, 'payload.items[].purchase_id');
+        if (purchase && it.purchase_id && it.purchase_id !== purchase.id) {
+          throw new HybridError('Purchase item purchase_id does not match parent purchase.', 'VALIDATION_ERROR', 400);
+        }
+        const ownerCheck = await client.query(
+          `SELECT id FROM stock_purchases WHERE id = $1 AND company_id = $2`,
+          [targetPurchaseId, gateway.companyId]
+        );
+        if (ownerCheck.rowCount === 0) {
+          throw new HybridError(`Purchase ${targetPurchaseId} not found for company.`, 'TENANT_OR_DEPENDENCY_ERROR', 403);
+        }
+        const qty = Number(it.input_quantity ?? it.quantity_received ?? it.quantity_ordered ?? 1);
+        const baseQty = Number(it.base_quantity ?? it.quantity_received ?? it.quantity_ordered ?? qty);
         await client.query(
           `INSERT INTO stock_purchase_items (
-             id, purchase_id, inventory_item_id, quantity_ordered, quantity_received, unit_cost, total_cost
+             id, company_id, purchase_id, inventory_item_id, input_quantity, base_quantity, unit_cost, total_cost
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
            ON CONFLICT (id) DO NOTHING`,
-          [it.id, it.purchase_id, it.inventory_item_id, it.quantity_ordered || it.quantity_received, it.quantity_received, it.unit_cost, it.total_cost]
+          [it.id, gateway.companyId, targetPurchaseId, it.inventory_item_id, qty, baseQty, it.unit_cost || 0, it.total_cost || 0]
         );
       }
       for (const sp of payments) {
@@ -898,44 +934,78 @@ const SYNC_OPERATION_HANDLERS = {
     },
     async apply(client, op, gateway) {
       const { refundVoucher: rv, allocations = [], creditNote = null } = op.payload;
+      let invMeta = null;
+      if (rv.invoice_id) {
+        const invRes = await client.query(
+          `SELECT invoice_number, financial_year, created_at::date AS invoice_date,
+                  place_of_supply_state, is_interstate, cashier_id
+           FROM invoices WHERE id = $1 AND company_id = $2`,
+          [rv.invoice_id, gateway.companyId]
+        );
+        invMeta = invRes.rows[0] || null;
+      }
+      const createdBy = rv.created_by || rv.refunded_by || invMeta?.cashier_id;
+      const finalStatus = rv.status || 'COMPLETED';
       await client.query(
         `INSERT INTO refund_vouchers (
-           id, company_id, invoice_id, retained_record_id, voucher_number, refund_amount,
-           refund_method, reason, refunded_by, created_at
+           id, company_id, invoice_id, retained_record_id, amount,
+           status, reason, created_by, created_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10::timestamptz, clock_timestamp()))
+         VALUES ($1, $2, $3, $4, $5, 'PENDING', $6, $7, COALESCE($8::timestamptz, clock_timestamp()))
          ON CONFLICT (id) DO NOTHING`,
         [
           rv.id, gateway.companyId, rv.invoice_id || null, rv.retained_record_id || null,
-          rv.voucher_number, rv.refund_amount, rv.refund_method || 'CASH',
-          rv.reason || 'Synced refund', rv.refunded_by || null, rv.created_at || null
+          rv.amount ?? rv.refund_amount,
+          rv.reason || 'Synced refund', createdBy, rv.created_at || null
         ]
       );
       for (const al of allocations) {
         await client.query(
           `INSERT INTO refund_allocations (
-             id, refund_voucher_id, payment_id, allocated_amount, created_at
+             id, company_id, refund_voucher_id, payment_id, invoice_id, amount, created_at
            )
-           VALUES ($1, $2, $3, $4, COALESCE($5::timestamptz, clock_timestamp()))
+           VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, clock_timestamp()))
            ON CONFLICT (id) DO NOTHING`,
-          [al.id, rv.id, al.payment_id, al.allocated_amount, al.created_at || null]
+          [
+            al.id, gateway.companyId, rv.id, al.payment_id,
+            al.invoice_id || rv.invoice_id, al.amount ?? al.allocated_amount, al.created_at || null
+          ]
+        );
+      }
+      if (finalStatus !== 'PENDING') {
+        await client.query(
+          `UPDATE refund_vouchers SET status = $2, updated_at = clock_timestamp() WHERE id = $1 AND status = 'PENDING'`,
+          [rv.id, finalStatus]
         );
       }
       if (creditNote) {
+        const cnNum = String(creditNote.credit_note_number || '').slice(0, 16);
+        const cnTotal = creditNote.grand_total ?? creditNote.total_reversed ?? rv.amount ?? rv.refund_amount ?? 0;
+        const cnCreatedBy = creditNote.created_by || creditNote.issued_by || createdBy;
         await client.query(
           `INSERT INTO gst_credit_notes (
-             id, company_id, invoice_id, retained_record_id, refund_voucher_id,
-             credit_note_number, subtotal_reversed, cgst_reversed, sgst_reversed,
-             igst_reversed, total_reversed, reason, issued_by, created_at
+             id, company_id, invoice_id, refund_voucher_id,
+             credit_note_number, financial_year, original_invoice_number, original_invoice_date,
+             place_of_supply_state, is_interstate, reason,
+             subtotal_gross, total_taxable_amount, total_cgst_amount, total_sgst_amount, total_igst_amount,
+             grand_total, created_by, created_at
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14::timestamptz, clock_timestamp()))
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, COALESCE($19::timestamptz, clock_timestamp()))
            ON CONFLICT (id) DO NOTHING`,
           [
-            creditNote.id, gateway.companyId, creditNote.invoice_id || null, creditNote.retained_record_id || null,
-            rv.id, creditNote.credit_note_number, creditNote.subtotal_reversed || 0,
-            creditNote.cgst_reversed || 0, creditNote.sgst_reversed || 0,
-            creditNote.igst_reversed || 0, creditNote.total_reversed || 0,
-            creditNote.reason || rv.reason || 'Synced credit note', creditNote.issued_by || null, creditNote.created_at || null
+            creditNote.id, gateway.companyId, creditNote.invoice_id || rv.invoice_id, rv.id,
+            cnNum, creditNote.financial_year || invMeta?.financial_year || '2026-27',
+            creditNote.original_invoice_number || invMeta?.invoice_number || 'UNKNOWN',
+            creditNote.original_invoice_date || invMeta?.invoice_date || new Date().toISOString().slice(0, 10),
+            String(creditNote.place_of_supply_state || invMeta?.place_of_supply_state || '29').slice(0, 2),
+            Boolean(creditNote.is_interstate ?? invMeta?.is_interstate),
+            creditNote.reason || rv.reason || 'Synced credit note',
+            creditNote.subtotal_gross ?? creditNote.subtotal_reversed ?? cnTotal,
+            creditNote.total_taxable_amount ?? creditNote.subtotal_reversed ?? cnTotal,
+            creditNote.total_cgst_amount ?? creditNote.cgst_reversed ?? 0,
+            creditNote.total_sgst_amount ?? creditNote.sgst_reversed ?? 0,
+            creditNote.total_igst_amount ?? creditNote.igst_reversed ?? 0,
+            cnTotal, cnCreatedBy, creditNote.created_at || null
           ]
         );
       }

@@ -931,8 +931,8 @@ async function saveExpenseAttachment(companyId, userId, expenseId, fileBuffer, o
   return res.rows[0];
 }
 
-async function getExpenseAttachmentPath(companyId, expenseId) {
-  const res = await pool.query(
+async function getExpenseAttachmentPath(companyId, expenseId, dbPool = pool) {
+  const res = await (dbPool || pool).query(
     'SELECT attachment_key, attachment_name FROM expenses WHERE id = $1 AND company_id = $2',
     [expenseId, companyId]
   );

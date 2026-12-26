@@ -22,8 +22,8 @@ const {
 } = require('../src/services/hybrid-gateway.service');
 const { processSyncPush, enqueueOutboxOperationTx } = require('../src/services/hybrid-sync.service');
 
-const TEST_CLOUD_DB = process.env.DB_NAME || 'cafe_cloud_pos_test';
-const TEST_LOCAL_DB = process.env.LOCAL_DB_NAME || 'cafe_local_gateway_test';
+const TEST_CLOUD_DB = process.env.HYBRID_CLOUD_DB || process.env.DB_NAME || 'cafe_cloud_pos_test';
+const TEST_LOCAL_DB = process.env.HYBRID_LOCAL_DB || process.env.LOCAL_DB_NAME || 'cafe_local_gateway_test';
 
 function startServer(app) {
   return new Promise((resolve) => {
@@ -64,8 +64,9 @@ describe('Phase 6 — Hybrid POS Sync Integrity, Attachment Recovery, Concurrenc
 
   before(async () => {
     process.env.NODE_ENV = 'test';
-    cloudPool = new Pool({ ...config.db, database: TEST_CLOUD_DB });
-    localPool = new Pool({ ...config.db, database: TEST_LOCAL_DB });
+    const { connectionString: _omitConn, ...baseDb } = config.db;
+    cloudPool = new Pool({ ...baseDb, database: TEST_CLOUD_DB });
+    localPool = new Pool({ ...baseDb, database: TEST_LOCAL_DB });
 
     companyId = crypto.randomUUID();
     otherCompanyId = crypto.randomUUID();
