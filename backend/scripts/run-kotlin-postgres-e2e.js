@@ -110,10 +110,15 @@ async function main() {
        ($2, $3, 'REC-01', 'Receipt Printer', 'COUNTER_RECEIPT', '127.0.0.1', 9101, TRUE)`,
     [kotPrinterId, cashPrinterId, companyId]
   );
+  const uomId = crypto.randomUUID();
   await pool.query(
-    `INSERT INTO inventory_items (id, company_id, sku, name, item_type, current_cost, minimum_stock_level, is_active)
-     VALUES ($1, $2, $3, 'Milk', 'RAW_INGREDIENT', 0.06, 500, TRUE)`,
-    [invMilkId, companyId, `MILK-${suffix}`]
+    `INSERT INTO units_of_measurement (id, company_id, code, name, is_base, is_active) VALUES ($1, $2, 'ML', 'Milliliter', TRUE, TRUE)`,
+    [uomId, companyId]
+  );
+  await pool.query(
+    `INSERT INTO inventory_items (id, company_id, uom_id, sku, name, item_type, current_cost, minimum_stock, is_active)
+     VALUES ($1, $2, $3, $4, 'Milk', 'INGREDIENT', 0.06, 500, TRUE)`,
+    [invMilkId, companyId, uomId, `MILK-${suffix}`]
   );
   await pool.query(
     `INSERT INTO stock_balances (id, company_id, inventory_item_id, location_id, quantity_on_hand, reserved_quantity, average_cost)
@@ -125,8 +130,8 @@ async function main() {
     [recipeId, companyId, prodLatteId]
   );
   await pool.query(
-    `INSERT INTO recipe_components (id, recipe_id, inventory_item_id, quantity_base) VALUES ($1, $2, $3, 200)`,
-    [crypto.randomUUID(), recipeId, invMilkId]
+    `INSERT INTO recipe_components (id, company_id, recipe_id, inventory_item_id, quantity, uom_id) VALUES ($1, $2, $3, $4, 200, $5)`,
+    [crypto.randomUUID(), companyId, recipeId, invMilkId, uomId]
   );
   await pool.query(
     `INSERT INTO suppliers (id, company_id, name, code, is_active) VALUES ($1, $2, 'Daily Dairy', $3, TRUE)`,
