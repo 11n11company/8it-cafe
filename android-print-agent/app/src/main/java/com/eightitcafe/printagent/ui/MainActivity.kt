@@ -164,6 +164,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupListeners() {
+        binding.btnOpenHybridGateway.setOnClickListener {
+            startActivity(Intent(this, GatewaySettingsActivity::class.java))
+        }
+
         binding.btnSaveConfig.setOnClickListener {
             savePreferencesFromUi()
         }

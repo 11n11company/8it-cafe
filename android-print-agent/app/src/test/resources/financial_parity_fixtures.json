@@ -1,0 +1,96 @@
+[
+  {
+    "name": "exclusive_gst_5_intouch",
+    "isInterstate": false,
+    "discountPaise": 0,
+    "lines": [
+      {
+        "unitPricePaise": 15000,
+        "quantity": 2,
+        "gstRateBps": 500,
+        "isInclusive": false
+      }
+    ],
+    "expected": {
+      "grossPaise": 30000,
+      "taxablePaise": 30000,
+      "cgstPaise": 750,
+      "sgstPaise": 750,
+      "igstPaise": 0,
+      "roundingPaise": 0,
+      "grandTotalPaise": 31500
+    }
+  },
+  {
+    "name": "inclusive_gst_18_multi_qty",
+    "isInterstate": false,
+    "discountPaise": 0,
+    "lines": [
+      {
+        "unitPricePaise": 23600,
+        "quantity": 3,
+        "gstRateBps": 1800,
+        "isInclusive": true
+      }
+    ],
+    "expected": {
+      "grossPaise": 70800,
+      "taxablePaise": 60000,
+      "cgstPaise": 5400,
+      "sgstPaise": 5400,
+      "igstPaise": 0,
+      "roundingPaise": 0,
+      "grandTotalPaise": 70800
+    }
+  },
+  {
+    "name": "interstate_igst_12_with_discount",
+    "isInterstate": true,
+    "discountPaise": 5000,
+    "lines": [
+      {
+        "unitPricePaise": 25000,
+        "quantity": 2,
+        "gstRateBps": 1200,
+        "isInclusive": false
+      }
+    ],
+    "expected": {
+      "grossPaise": 50000,
+      "taxablePaise": 45000,
+      "cgstPaise": 0,
+      "sgstPaise": 0,
+      "igstPaise": 5400,
+      "roundingPaise": 0,
+      "grandTotalPaise": 50400
+    }
+  },
+  {
+    "name": "mixed_rates_split_payment_and_rounding",
+    "isInterstate": false,
+    "discountPaise": 1500,
+    "lines": [
+      {
+        "unitPricePaise": 14900,
+        "quantity": 1,
+        "gstRateBps": 500,
+        "isInclusive": false
+      },
+      {
+        "unitPricePaise": 21500,
+        "quantity": 2,
+        "gstRateBps": 1200,
+        "isInclusive": false
+      }
+    ],
+    "expected": {
+      "grossPaise": 57900,
+      "taxablePaise": 56400,
+      "cgstPaise": 2876,
+      "sgstPaise": 2876,
+      "igstPaise": 0,
+      "roundingPaise": 48,
+      "grandTotalPaise": 62200
+    }
+  }
+]

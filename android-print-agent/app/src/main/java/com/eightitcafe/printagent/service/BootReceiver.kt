@@ -17,6 +17,16 @@ class BootReceiver : BroadcastReceiver() {
             action == "com.htc.intent.action.QUICKBOOT_POWERON"
         ) {
             val prefs = AppPreferences(context)
+            if (prefs.isHybridGatewayMode) {
+                val gwIntent = Intent(context, com.eightitcafe.printagent.gateway.GatewayForegroundService::class.java).apply {
+                    this.action = com.eightitcafe.printagent.gateway.GatewayForegroundService.ACTION_START
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(gwIntent)
+                } else {
+                    context.startService(gwIntent)
+                }
+            }
             if (prefs.isServiceEnabled && prefs.isAgentConfigured) {
                 val serviceIntent = Intent(context, PrintQueueForegroundService::class.java).apply {
                     this.action = PrintQueueForegroundService.ACTION_START

@@ -1,0 +1,141 @@
+package com.eightitcafe.printagent.ui
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.os.StatFs
+import android.widget.Button
+import android.widget.ImageView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import com.eightitcafe.printagent.R
+import com.eightitcafe.printagent.data.AppPreferences
+import com.eightitcafe.printagent.data.SQLitePrintJobStore
+import com.eightitcafe.printagent.gateway.AndroidGatewaySqlDriver
+import com.eightitcafe.printagent.gateway.GatewayBackupManager
+import com.eightitcafe.printagent.gateway.GatewayForegroundService
+import com.eightitcafe.printagent.gateway.GatewayKtorServer
+import com.eightitcafe.printagent.gateway.GatewayMigrations
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import java.io.File
+import java.security.MessageDigest
+
+/**
+ * Dual-mode Hybrid POS Gateway setup wizard, QR discovery, diagnostics, and encrypted backup UI.
+ */
+class GatewaySettingsActivity : AppCompatActivity() {
+
+    private lateinit var prefs: AppPreferences
+    private lateinit var tvModeBanner: TextView
+    private lateinit var tvLanAddress: TextView
+    private lateinit var tvDiagnostics: TextView
+    private lateinit var ivWaiterQr: ImageView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_gateway_settings)
+
+        prefs = AppPreferences(this)
+        tvModeBanner = findViewById(R.id.tvModeBanner)
+        tvLanAddress = findViewById(R.id.tvLanAddress)
+        tvDiagnostics = findViewById(R.id.tvDiagnostics)
+        ivWaiterQr = findViewById(R.id.ivWaiterQr)
+
+        findViewById<Button>(R.id.btnModeCloud).setOnClickListener { switchMode(AppPreferences.MODE_CLOUD_PRINT_AGENT) }
+        findViewById<Button>(R.id.btnModeHybrid).setOnClickListener { switchMode(AppPreferences.MODE_HYBRID_GATEWAY) }
+
+        findViewById<Button>(R.id.btnStartGateway).setOnClickListener {
+            val intent = Intent(this, GatewayForegroundService::class.java).apply {
+                action = GatewayForegroundService.ACTION_START
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+            tvLanAddress.postDelayed({ refreshStatus() }, 600)
+        }
+
+        findViewById<Button>(R.id.btnStopGateway).setOnClickListener {
+            val intent = Intent(this, GatewayForegroundService::class.java).apply {
+                action = GatewayForegroundService.ACTION_STOP
+            }
+            startService(intent)
+            tvLanAddress.postDelayed({ refreshStatus() }, 400)
+        }
+
+        findViewById<Button>(R.id.btnCreateBackup).setOnClickListener {
+            try {
+                val driver = AndroidGatewaySqlDriver(this)
+                GatewayMigrations.migrateUp(driver)
+                val key = MessageDigest.getInstance("SHA-256").digest("8it-local-backup-key".toByteArray())
+                val mgr = GatewayBackupManager(driver, key)
+                val outDir = File(filesDir, "gateway-backups")
+                val res = mgr.createEncryptedBackup(outDir)
+                driver.close()
+                Toast.makeText(this, "Backup saved (${res.invoiceCount} invoices)", Toast.LENGTH_LONG).show()
+                refreshStatus()
+            } catch (e: Exception) {
+                Toast.makeText(this, "Backup failed: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+
+        refreshStatus()
+    }
+
+    private fun switchMode(targetMode: String) {
+        val jobStore = SQLitePrintJobStore(this)
+        val pendingJobs = jobStore.getPendingAcknowledgements().size + jobStore.getUncertainJobs().size
+        val driver = AndroidGatewaySqlDriver(this)
+        var pendingOutbox = 0L
+        try {
+            GatewayMigrations.migrateUp(driver)
+            pendingOutbox = ((driver.query("SELECT COUNT(*) AS c FROM sync_outbox WHERE status IN ('PENDING','RETRY_REQUIRED')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+        } finally {
+            driver.close()
+        }
+        val (ok, reason) = prefs.canSwitchGatewayMode(pendingJobs, pendingOutbox)
+        if (!ok) {
+            Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
+            return
+        }
+        prefs.gatewayMode = targetMode
+        refreshStatus()
+    }
+
+    private fun refreshStatus() {
+        val modeLabel = if (prefs.isHybridGatewayMode) "HYBRID_POS_GATEWAY" else "CLOUD_PRINT_AGENT (Safe Default)"
+        tvModeBanner.text = "Mode: $modeLabel"
+
+        val lanUrl = if (GatewayForegroundService.isRunning) {
+            GatewayForegroundService.activeLanUrl
+        } else {
+            "http://${GatewayKtorServer.detectLocalLanIp()}:${prefs.gatewayPort} (Stopped)"
+        }
+        tvLanAddress.text = "LAN URL: $lanUrl"
+        renderQr(if (GatewayForegroundService.isRunning) GatewayForegroundService.activeLanUrl else "http://${GatewayKtorServer.detectLocalLanIp()}:${prefs.gatewayPort}")
+
+        val stat = StatFs(filesDir.absolutePath)
+        val freeMb = stat.availableBytes / (1024 * 1024)
+        tvDiagnostics.text = buildString {
+            appendLine("Gateway Service: ${if (GatewayForegroundService.isRunning) "RUNNING" else "STOPPED"}")
+            GatewayForegroundService.lastError?.let { appendLine("Last Error: $it") }
+            appendLine("Available Tablet Storage: $freeMb MB")
+            appendLine("Kitchen Printer: ${prefs.kitchenPrinterIp}:${prefs.kitchenPrinterPort}")
+            appendLine("Cashier Printer: ${prefs.cashierPrinterIp}:${prefs.cashierPrinterPort}")
+        }
+    }
+
+    private fun renderQr(content: String) {
+        try {
+            val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, 360, 360)
+            val bmp = Bitmap.createBitmap(360, 360, Bitmap.Config.RGB_565)
+            for (x in 0 until 360) {
+                for (y in 0 until 360) {
+                    bmp.setPixel(x, y, if (matrix.get(x, y)) Color.BLACK else Color.WHITE)
+                }
+            }
+            ivWaiterQr.setImageBitmap(bmp)
+        } catch (_: Exception) {}
+    }
+}

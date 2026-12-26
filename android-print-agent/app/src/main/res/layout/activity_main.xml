@@ -82,7 +82,17 @@
                             android:layout_marginTop="2dp"
                             android:text="Role: Cashier Tablet"
                             android:textColor="#E0E0E0"
-                            android:textSize="12sp"
+                            android:textSize="12sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnOpenHybridGateway"
+                            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="Hybrid POS Gateway Setup"
+                            android:textColor="#FFFFFF"
+                            app:strokeColor="#FFFFFF" />
                             android:textStyle="italic" />
                     </LinearLayout>
 
