@@ -48,7 +48,7 @@ class RealCloudPostgresE2ETest {
             val client = AndroidCloudSyncClient()
             assertTrue(client.checkHealth(cloudUrl!!))
 
-            // 1. Enroll, activate HYBRID_ACTIVE on staging, & download SHA-256 verified PostgreSQL snapshot
+            // 1. Enroll, record heartbeat, download SHA-256 verified PostgreSQL snapshot, then activate HYBRID_ACTIVE
             val enrolled = client.enrollGateway(
                 cloudBaseUrl = cloudUrl,
                 enrollmentToken = enrollToken!!,
@@ -57,15 +57,16 @@ class RealCloudPostgresE2ETest {
                 companyId = companyId,
                 outletId = outletId
             )
-            val adminJwt = System.getenv("E2E_ADMIN_TOKEN")
-            if (!adminJwt.isNullOrBlank()) {
-                client.activateOutletHybrid(cloudUrl, adminJwt, outletId!!)
-            }
             val gwObj = enrolled.optJSONObject("gateway")
             val gatewayId = gwObj?.optString("id")?.takeIf { it.isNotBlank() } ?: enrolled.getString("gatewayId")
             val creds = GatewayCloudCredentials(cloudUrl, gatewayId, enrolled.getString("credential"), companyId!!, outletId!!)
 
+            client.heartbeat(creds)
             val envelope = client.fetchProvisioningSnapshot(creds)
+            val adminJwt = System.getenv("E2E_ADMIN_TOKEN")
+            if (!adminJwt.isNullOrBlank()) {
+                client.activateOutletHybrid(cloudUrl, adminJwt, outletId!!)
+            }
             val importer = CloudBootstrapImporter(driver)
             importer.importCloudProvisionEnvelope(envelope, cloudUrl, gatewayId)
 
