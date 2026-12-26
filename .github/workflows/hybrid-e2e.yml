@@ -50,7 +50,9 @@ jobs:
       - name: Frontend unit tests
         run: npm run frontend:test
       - name: Real Kotlin-to-Node/PostgreSQL dual-database E2E acceptance
-        run: node backend/scripts/run-kotlin-postgres-e2e.js
+        run: |
+          chmod +x android-print-agent/gradlew
+          node backend/scripts/run-kotlin-postgres-e2e.js
       - name: Full Android unit, E2E, TLS & APK build
         run: |
           cd android-print-agent

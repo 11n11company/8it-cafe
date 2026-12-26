@@ -180,6 +180,7 @@ async function main() {
         }
       }
     );
+    if (res.error) console.error('spawnSync error:', res.error);
     if (res.status !== 0) {
       process.exitCode = res.status || 1;
       return;
