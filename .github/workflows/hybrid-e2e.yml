@@ -42,6 +42,11 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      - name: Install PostgreSQL 16 client tools (pg_dump / pg_restore for DR drill)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-16 || sudo apt-get install -y -qq postgresql-client
+          pg_restore --version
       - run: npm ci
       - name: Create isolated PostgreSQL databases and run migrations 001..060
         run: |
@@ -50,7 +55,7 @@ jobs:
             (async () => {
               const c = new Client({ host: '127.0.0.1', port: 5432, user: 'pos_test', password: 'pos_test_password', database: 'eightit_cafe_test' });
               await c.connect();
-              for (const db of ['eightit_e2e_test', 'cafe_cloud_pos_test', 'cafe_local_gateway_test']) {
+              for (const db of ['eightit_e2e_test', 'cafe_cloud_pos_test', 'cafe_local_gateway_test', 'cafe_cloud_pos_recovery']) {
                 const exists = await c.query('SELECT 1 FROM pg_database WHERE datname = $1', [db]);
                 if (exists.rowCount === 0) await c.query('CREATE DATABASE ' + db);
               }
@@ -144,6 +149,11 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      - name: Install PostgreSQL 16 client tools (pg_dump / pg_restore for DR drill)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-16 || sudo apt-get install -y -qq postgresql-client
+          pg_restore --version
       - run: npm ci
       - name: Run migrations 001..060 on PostgreSQL 18
         run: npm run db:up
