@@ -5,7 +5,7 @@
  * runs Kotlin RealCloudPostgresE2ETest against the live Node/PostgreSQL server,
  * and asserts actual persisted PostgreSQL rows across all financial & operational tables.
  */
-const { spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 const crypto = require('crypto');
 const path = require('path');
 const { Pool } = require('pg');
@@ -162,38 +162,41 @@ async function main() {
 
   try {
     const gradlew = process.platform === 'win32' ? 'gradlew.bat' : './gradlew';
-    const res = spawnSync(
-      gradlew,
-      [':app:testDebugUnitTest', '--tests', 'com.eightitcafe.printagent.gateway.RealCloudPostgresE2ETest'],
-      {
-        cwd: path.resolve(__dirname, '../../android-print-agent'),
-        stdio: 'inherit',
-        env: {
-          ...process.env,
-          E2E_CLOUD_URL: cloudUrl,
-          E2E_COMPANY_ID: companyId,
-          E2E_OUTLET_ID: outletId,
-          E2E_ENROLLMENT_TOKEN: enrollment.enrollmentToken,
-          E2E_ADMIN_TOKEN: adminToken,
-          E2E_CASHIER_ID: cashierId,
-          E2E_WAITER_ID: waiterId,
-          E2E_PROD_LATTE_ID: prodLatteId,
-          E2E_PROD_BUN_ID: prodBunId,
-          E2E_TBL1_ID: tbl1Id,
-          E2E_TBL2_ID: tbl2Id,
-          E2E_LOC_ID: locId,
-          E2E_INV_MILK_ID: invMilkId,
-          E2E_SUPPLIER_ID: supplierId,
-          E2E_EXP_CAT_ID: expCatId
+    const exitCode = await new Promise((resolve, reject) => {
+      const child = spawn(
+        gradlew,
+        [':app:testDebugUnitTest', '--tests', 'com.eightitcafe.printagent.gateway.RealCloudPostgresE2ETest'],
+        {
+          cwd: path.resolve(__dirname, '../../android-print-agent'),
+          stdio: 'inherit',
+          env: {
+            ...process.env,
+            E2E_CLOUD_URL: cloudUrl,
+            E2E_COMPANY_ID: companyId,
+            E2E_OUTLET_ID: outletId,
+            E2E_ENROLLMENT_TOKEN: enrollment.enrollmentToken,
+            E2E_ADMIN_TOKEN: adminToken,
+            E2E_CASHIER_ID: cashierId,
+            E2E_WAITER_ID: waiterId,
+            E2E_PROD_LATTE_ID: prodLatteId,
+            E2E_PROD_BUN_ID: prodBunId,
+            E2E_TBL1_ID: tbl1Id,
+            E2E_TBL2_ID: tbl2Id,
+            E2E_LOC_ID: locId,
+            E2E_INV_MILK_ID: invMilkId,
+            E2E_SUPPLIER_ID: supplierId,
+            E2E_EXP_CAT_ID: expCatId
+          }
         }
-      }
-    );
-    if (res.error) console.error('spawnSync error:', res.error);
-    if (res.status !== 0) {
+      );
+      child.on('error', reject);
+      child.on('exit', (code) => resolve(code ?? 1));
+    });
+    if (exitCode !== 0) {
       const fs = require('fs');
       const xmlPath = path.resolve(__dirname, '../../android-print-agent/app/build/test-results/testDebugUnitTest/TEST-com.eightitcafe.printagent.gateway.RealCloudPostgresE2ETest.xml');
       if (fs.existsSync(xmlPath)) console.error(fs.readFileSync(xmlPath, 'utf8'));
-      process.exitCode = res.status || 1;
+      process.exitCode = exitCode;
       return;
     }
 
