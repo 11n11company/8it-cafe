@@ -767,7 +767,7 @@ const SYNC_OPERATION_HANDLERS = {
            )
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
            ON CONFLICT (id) DO NOTHING`,
-          [it.id, gateway.companyId, it.purchase_id, it.inventory_item_id, qty, baseQty, it.unit_cost || 0, it.total_cost || 0]
+          [it.id, gateway.companyId, it.purchase_id || purchase?.id, it.inventory_item_id, qty, baseQty, it.unit_cost || 0, it.total_cost || 0]
         );
       }
       for (const sp of payments) {
