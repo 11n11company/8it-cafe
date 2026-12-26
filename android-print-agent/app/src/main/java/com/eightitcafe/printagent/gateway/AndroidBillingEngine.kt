@@ -73,8 +73,11 @@ class AndroidBillingEngine(
                     val pRows = driver.query(
                         """
                         SELECT p.id, p.brand_id, p.name, p.base_price_paise, p.tax_rate_id,
+                               COALESCE(b.name, '8it Cafe') AS brand_name,
+                               COALESCE(b.code, '8IT') AS brand_code,
                                COALESCE(tr.rate_bps, 0) AS rate_bps, COALESCE(tr.is_inclusive, 0) AS is_inclusive
                         FROM products p
+                        LEFT JOIN brands b ON b.id = p.brand_id
                         LEFT JOIN tax_rates tr ON tr.id = p.tax_rate_id
                         WHERE p.id = ? AND p.company_id = ? AND p.is_active = 1
                         """.trimIndent(),
@@ -95,6 +98,8 @@ class AndroidBillingEngine(
                         put("id", UUID.randomUUID().toString())
                         put("product_id", p["id"] as String)
                         put("brand_id", p["brand_id"] as String)
+                        put("brand_name_snapshot", p["brand_name"] as String)
+                        put("brand_code_snapshot", p["brand_code"] as String)
                         put("item_name_snapshot", p["name"] as String)
                         put("quantity", it.quantity)
                         put("unit_price_paise", unitPrice)
@@ -103,6 +108,18 @@ class AndroidBillingEngine(
                         put("sgst_paise", lineCalc.sgstPaise)
                         put("igst_paise", lineCalc.igstPaise)
                         put("total_paise", lineCalc.grandTotalPaise)
+                        put("unit_price", AndroidPosSupport.formatPaise(unitPrice))
+                        put("gross_amount", AndroidPosSupport.formatPaise(unitPrice * it.quantity))
+                        put("discount_amount", "0.00")
+                        put("taxable_value", AndroidPosSupport.formatPaise(lineCalc.taxablePaise))
+                        put("tax_rate_percentage", rateBps / 100.0)
+                        put("cgst_rate", if (isInterstate) 0.0 else rateBps / 200.0)
+                        put("cgst_amount", AndroidPosSupport.formatPaise(lineCalc.cgstPaise))
+                        put("sgst_rate", if (isInterstate) 0.0 else rateBps / 200.0)
+                        put("sgst_amount", AndroidPosSupport.formatPaise(lineCalc.sgstPaise))
+                        put("igst_rate", if (isInterstate) rateBps / 100.0 else 0.0)
+                        put("igst_amount", AndroidPosSupport.formatPaise(lineCalc.igstPaise))
+                        put("line_total", AndroidPosSupport.formatPaise(lineCalc.grandTotalPaise))
                     })
                 }
 

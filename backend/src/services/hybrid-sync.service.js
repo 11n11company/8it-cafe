@@ -632,7 +632,7 @@ const SYNC_OPERATION_HANDLERS = {
            ON CONFLICT (id) DO NOTHING`,
           [
             it.id, gateway.companyId, inv.id, it.product_id, it.brand_id,
-            it.brand_name_snapshot, it.brand_code_snapshot || '8IT', it.item_name_snapshot, it.sku_snapshot || null,
+            it.brand_name_snapshot || '8it Cafe', it.brand_code_snapshot || '8IT', it.item_name_snapshot, it.sku_snapshot || null,
             it.hsn_sac_code_snapshot || '996331', Boolean(it.is_kitchen_item_snapshot),
             it.quantity, it.unit_price, it.gross_amount, it.discount_amount || 0, it.taxable_value,
             it.tax_rate_percentage || 0, it.cgst_rate || 0, it.cgst_amount || 0,
