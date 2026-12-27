@@ -2,6 +2,7 @@ package com.eightitcafe.printagent.gateway
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.mindrot.jbcrypt.BCrypt
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.time.Instant
@@ -52,6 +53,20 @@ class GatewaySecurityManager(
                 storedHash.toByteArray(StandardCharsets.UTF_8)
             )
         }
+
+        fun verifyBcryptPassword(password: String, storedHash: String): Boolean {
+            if (password.isEmpty() || storedHash.isBlank()) return false
+            return try {
+                val normalized = when {
+                    storedHash.startsWith("\$2b\$") -> "\$2a\$" + storedHash.substring(4)
+                    storedHash.startsWith("\$2y\$") -> "\$2a\$" + storedHash.substring(4)
+                    else -> storedHash
+                }
+                BCrypt.checkpw(password, normalized)
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 
     fun checkRateLimit(clientKey: String, nowMs: Long = System.currentTimeMillis(), maxAttempts: Int = 10) {
@@ -88,14 +103,14 @@ class GatewaySecurityManager(
         val users = driver.query(
             """
             SELECT user_id, company_id, outlet_id, username, full_name, role_code, token_version,
-                   pin_hash_scoped, max_offline_until, is_revoked
+                   pin_hash_scoped, password_hash, max_offline_until, is_revoked
             FROM staff_offline_auth
             WHERE username = ? AND company_id = ?
             """.trimIndent(),
             arrayOf(username.trim(), targetCompany)
         )
         if (users.isEmpty()) {
-            throw GatewaySecurityException("INVALID_CREDENTIALS", 401, "Invalid username or PIN.")
+            throw GatewaySecurityException("INVALID_CREDENTIALS", 401, "Invalid username or password/PIN.")
         }
         val row = users[0]
         if (((row["is_revoked"] as Number).toInt()) != 0) {
@@ -108,9 +123,12 @@ class GatewaySecurityManager(
         if (now.isAfter(expiry)) {
             throw GatewaySecurityException("OFFLINE_AUTH_EXPIRED", 401, "Offline staff authorization expired. Reconnect to cloud to refresh.")
         }
-        val pinHash = row["pin_hash_scoped"] as String
-        if (!verifyScopedPin(pin, pinHash)) {
-            throw GatewaySecurityException("INVALID_CREDENTIALS", 401, "Invalid username or PIN.")
+        val pinHash = (row["pin_hash_scoped"] as? String).orEmpty()
+        val passwordHash = (row["password_hash"] as? String).orEmpty()
+        val pinMatches = pinHash.isNotBlank() && verifyScopedPin(pin, pinHash)
+        val passwordMatches = passwordHash.isNotBlank() && verifyBcryptPassword(pin, passwordHash)
+        if (!pinMatches && !passwordMatches) {
+            throw GatewaySecurityException("INVALID_CREDENTIALS", 401, "Invalid username or password/PIN.")
         }
 
         val user = GatewayAuthUser(

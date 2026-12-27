@@ -791,6 +791,13 @@ object GatewayMigrations {
                 )
                 """.trimIndent()
             )
+        ),
+        GatewayMigration(
+            version = 5,
+            name = "005_seamless_password_auth",
+            statements = listOf(
+                "ALTER TABLE staff_offline_auth ADD COLUMN password_hash TEXT"
+            )
         )
     )
 

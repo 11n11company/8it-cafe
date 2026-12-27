@@ -2,13 +2,16 @@ package com.eightitcafe.printagent.gateway
 
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.ApplicationCallPipeline
 import io.ktor.server.application.call
 import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.ApplicationEngine
 import io.ktor.server.engine.embeddedServer
+import io.ktor.server.request.httpMethod
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
@@ -106,6 +109,37 @@ class GatewayKtorServer(
         if (engine != null) return
         val srv = embeddedServer(CIO, port = port, host = host) {
             install(WebSockets)
+            intercept(ApplicationCallPipeline.Plugins) {
+                val origin = call.request.headers[HttpHeaders.Origin]
+                if (!origin.isNullOrBlank()) {
+                    val allowed = origin.startsWith("http://localhost") ||
+                        origin.startsWith("http://127.0.0.1") ||
+                        origin.startsWith("http://192.168.") ||
+                        origin.startsWith("https://192.168.") ||
+                        origin.startsWith("http://10.") ||
+                        origin.startsWith("https://10.") ||
+                        origin.startsWith("http://172.") ||
+                        origin.startsWith("https://172.") ||
+                        origin == "https://8it-cafe-frontend.vercel.app" ||
+                        origin.endsWith(".8itcafe.com") ||
+                        origin.endsWith(".8itcafe.local") ||
+                        origin.endsWith(".local")
+                    if (allowed) {
+                        call.response.header(HttpHeaders.AccessControlAllowOrigin, origin)
+                        call.response.header(HttpHeaders.Vary, "Origin")
+                        call.response.header(HttpHeaders.AccessControlAllowMethods, "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+                        call.response.header(
+                            HttpHeaders.AccessControlAllowHeaders,
+                            "Authorization, Content-Type, X-Idempotency-Key, X-Client-Request-Id"
+                        )
+                    }
+                }
+                if (call.request.httpMethod == HttpMethod.Options) {
+                    call.respondText("", status = HttpStatusCode.NoContent)
+                    finish()
+                    return@intercept
+                }
+            }
             routing {
                 get("/api/v1/health") {
                     call.respondText(
@@ -766,6 +800,7 @@ class GatewayKtorServer(
                 put("data", JSONObject().apply {
                     put("token", token)
                     put("offlineMode", true)
+                    put("localGateway", true)
                     put("user", userToJson(user))
                 })
             }

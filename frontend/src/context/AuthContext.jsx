@@ -1,34 +1,49 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { api, getToken, setToken, clearToken } from '../services/api';
+import {
+  getCachedUserProfile,
+  setCachedUserProfile,
+  setLocalGatewayToken,
+  syncLocalGatewaySession
+} from '../services/gatewayRouter';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(null);
+  const [user, setUser] = useState(() => (getToken() ? getCachedUserProfile() : null));
   const [token, setTokenState] = useState(getToken());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  // Fetch current user and session profile from backend
+  // Fetch current user and session profile from backend (with offline/outage preservation)
   const refreshUser = useCallback(async () => {
     const activeToken = getToken();
     if (!activeToken) {
       setUser(null);
+      setCachedUserProfile(null);
       setLoading(false);
       return;
+    }
+
+    const cached = getCachedUserProfile();
+    if (cached) {
+      setUser((prev) => prev || cached);
     }
 
     try {
       const res = await api.auth.getMe();
       if (res && res.data && res.data.user) {
         setUser(res.data.user);
+        setCachedUserProfile(res.data.user);
       }
     } catch (err) {
-      // If token expired or invalid, clear it
+      // Only clear on explicit 401; preserve active session on temporary network/cloud outage
       if (err.statusCode === 401) {
         clearToken();
         setTokenState(null);
         setUser(null);
+      } else if (cached) {
+        setUser((prev) => prev || cached);
       }
     } finally {
       setLoading(false);
@@ -54,10 +69,17 @@ export function AuthProvider({ children }) {
     setError(null);
     try {
       const res = await api.auth.login(username, password, companyId);
-      const { token: newToken, user: userData } = res.data;
+      const { token: newToken, user: userData, localGateway } = res.data;
       setToken(newToken);
       setTokenState(newToken);
+      if (localGateway) {
+        setLocalGatewayToken(newToken);
+      } else {
+        // Silently prime local gateway session in background so offline failover needs zero re-login
+        syncLocalGatewaySession(username, password, userData?.companyId || companyId).catch(() => {});
+      }
       setUser(userData);
+      setCachedUserProfile(userData);
       return userData;
     } catch (err) {
       setError(err.message || 'Login failed');

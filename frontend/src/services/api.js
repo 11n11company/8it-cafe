@@ -3,6 +3,22 @@
  * Manages JWT tokens, standardized envelopes, idempotency keys, and domain endpoints.
  */
 
+import {
+  emitGatewayStatus,
+  getLocalGatewayToken,
+  getPairedLocalGatewayUrl,
+  ingestGatewayPairingFromUrl,
+  isSameOriginGateway,
+  probeLocalGatewayHealth,
+  setCachedUserProfile,
+  setLocalGatewayToken,
+  shouldPreferLocalGateway
+} from './gatewayRouter.js';
+
+if (typeof window !== 'undefined') {
+  ingestGatewayPairingFromUrl();
+}
+
 function resolveApiBase() {
   if (typeof window !== 'undefined' && window.__8IT_GATEWAY_RUNTIME__?.sameOrigin === true) {
     return '/api/v1';
@@ -180,6 +196,8 @@ export function clearToken() {
   try {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(LEGACY_TOKEN_KEY);
+    setLocalGatewayToken(null);
+    setCachedUserProfile(null);
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.clear();
     }
@@ -229,7 +247,7 @@ async function sleepMs(ms) {
 
 const inFlightGetRequests = new Map();
 
-async function executeRequest(endpoint, options = {}, url, config, method) {
+async function executeRequest(endpoint, options = {}, url, config, method, meta = {}) {
   const headers = config.headers;
   const hasIdempotencyKey = Object.keys(headers).some(
     (k) => k.toLowerCase() === 'x-idempotency-key' && Boolean(headers[k])
@@ -248,12 +266,40 @@ async function executeRequest(endpoint, options = {}, url, config, method) {
         continue;
       }
       emitNetworkStatus('online', { endpoint });
+      if (meta.usingLocalGateway) {
+        emitGatewayStatus({ localGatewayReachable: true, activeRoute: 'local_gateway' });
+      } else {
+        emitGatewayStatus({ cloudReachable: true, activeRoute: 'cloud' });
+      }
       break;
     } catch (networkErr) {
       if (canRetry && attempt < maxAttempts) {
         emitNetworkStatus('retrying', { attempt, endpoint });
         await sleepMs(retryDelays[attempt - 1]);
         continue;
+      }
+      // Seamless automatic failover from Cloud to paired Local Android Gateway
+      const pairedOrigin = !meta.usingLocalGateway && !meta.isFailoverRetry ? getPairedLocalGatewayUrl() : '';
+      if (pairedOrigin) {
+        const localAlive = await probeLocalGatewayHealth(1500);
+        if (localAlive) {
+          const localHeaders = { ...headers };
+          const localToken = getLocalGatewayToken();
+          if (localToken) {
+            localHeaders['Authorization'] = `Bearer ${localToken}`;
+          }
+          return executeRequest(
+            endpoint,
+            options,
+            `${pairedOrigin}/api/v1${endpoint}`,
+            { ...config, headers: localHeaders },
+            method,
+            { usingLocalGateway: true, isFailoverRetry: true }
+          );
+        }
+      }
+      if (!meta.usingLocalGateway) {
+        emitGatewayStatus({ cloudReachable: false });
       }
       emitNetworkStatus('offline', { endpoint });
       const err = new Error(networkErr.message || 'Network connection failed. Please check your internet connection.');
@@ -284,7 +330,8 @@ async function executeRequest(endpoint, options = {}, url, config, method) {
     );
 
     if (isExplicitTokenError && !endpoint.includes('/auth/login')) {
-      if (typeof window !== 'undefined') {
+      const isCrossRouteTokenMismatch = meta.usingLocalGateway && !isSameOriginGateway() && !getLocalGatewayToken();
+      if (!isCrossRouteTokenMismatch && typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('cafe_auth_expired', { detail: { endpoint } }));
       }
     }
@@ -310,14 +357,21 @@ async function executeRequest(endpoint, options = {}, url, config, method) {
 }
 
 async function request(endpoint, options = {}) {
-  const url = `${API_BASE}${endpoint}`;
+  const useLocal = !options.forceCloud && shouldPreferLocalGateway(endpoint);
+  const pairedOrigin = getPairedLocalGatewayUrl();
+  const base = useLocal
+    ? (isSameOriginGateway() ? API_BASE : `${pairedOrigin}/api/v1`)
+    : API_BASE;
+  const url = `${base}${endpoint}`;
   const isFormDataBody = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const headers = {
     ...(isFormDataBody ? {} : { 'Content-Type': 'application/json' }),
     ...(options.headers || {})
   };
 
-  const token = getToken();
+  const token = (useLocal && !isSameOriginGateway())
+    ? (getLocalGatewayToken() || getToken())
+    : getToken();
   const hasAuthHeader = Object.keys(headers).some(k => k.toLowerCase() === 'authorization');
   if (token && !hasAuthHeader) {
     headers['Authorization'] = `Bearer ${token}`;
@@ -346,14 +400,14 @@ async function request(endpoint, options = {}) {
     if (existingPromise) {
       return existingPromise;
     }
-    const promise = executeRequest(endpoint, options, url, config, method).finally(() => {
+    const promise = executeRequest(endpoint, options, url, config, method, { usingLocalGateway: useLocal }).finally(() => {
       inFlightGetRequests.delete(dedupKey);
     });
     inFlightGetRequests.set(dedupKey, promise);
     return promise;
   }
 
-  return executeRequest(endpoint, options, url, config, method);
+  return executeRequest(endpoint, options, url, config, method, { usingLocalGateway: useLocal });
 }
 
 // ============================================================================

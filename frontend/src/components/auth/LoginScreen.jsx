@@ -99,9 +99,7 @@ function CafeBrandLogo() {
 }
 
 export function LoginScreen() {
-  const { login, refreshProfile } = useAuth();
-  const isLocalGateway = typeof window !== 'undefined' && window.__8IT_GATEWAY_RUNTIME__?.sameOrigin === true;
-  const [offlinePinMode, setOfflinePinMode] = useState(isLocalGateway);
+  const { login } = useAuth();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -114,7 +112,7 @@ export function LoginScreen() {
     const cleanUser = username.trim();
     const cleanPass = password.trim();
     if (!cleanUser || !cleanPass) {
-      setError(offlinePinMode ? 'Please enter both username and 4-digit PIN.' : 'Please enter both username and password.');
+      setError('Please enter both username and password.');
       return;
     }
 
@@ -122,18 +120,7 @@ export function LoginScreen() {
     setError(null);
 
     try {
-      let userData;
-      if (offlinePinMode) {
-        const res = await api.auth.offlineLogin(cleanUser, cleanPass);
-        if (!res?.data?.token) throw new Error('Offline login failed');
-        setToken(res.data.token);
-        userData = res.data.user;
-        if (typeof refreshProfile === 'function') {
-          await refreshProfile().catch(() => {});
-        }
-      } else {
-        userData = await login(cleanUser, cleanPass);
-      }
+      const userData = await login(cleanUser, cleanPass);
       const roleCode = (userData?.role?.code || userData?.role || '').toUpperCase();
       if (roleCode === 'WAITER') {
         window.history.pushState({}, '', '/waiter/tables');
@@ -144,7 +131,7 @@ export function LoginScreen() {
       }
       window.dispatchEvent(new PopStateEvent('popstate'));
     } catch (err) {
-      setError(err.message || 'Invalid credentials. Please verify your username and password/PIN.');
+      setError(err.message || 'Invalid credentials. Please verify your username and password.');
     } finally {
       setLoading(false);
     }
@@ -160,28 +147,8 @@ export function LoginScreen() {
 
         {/* Heading */}
         <h2 className="cafe-login-heading">
-          {offlinePinMode ? 'Local Gateway PIN Sign In' : 'Sign In to your account'}
+          Sign In to your account
         </h2>
-        {isLocalGateway && (
-          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '12px' }}>
-            <button
-              type="button"
-              onClick={() => { setOfflinePinMode((v) => !v); setError(null); }}
-              style={{
-                fontSize: '12px',
-                fontWeight: 600,
-                padding: '4px 12px',
-                borderRadius: '999px',
-                border: '1px solid #174D38',
-                background: offlinePinMode ? '#174D38' : '#fff',
-                color: offlinePinMode ? '#fff' : '#174D38',
-                cursor: 'pointer'
-              }}
-            >
-              {offlinePinMode ? 'Using Offline PIN Mode (Switch to Password)' : 'Switch to Offline PIN Mode'}
-            </button>
-          </div>
-        )}
 
         {/* Error Alert */}
         {error && (

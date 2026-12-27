@@ -23,7 +23,7 @@
     "frontend:dev": "vite",
     "frontend:build": "vite build",
     "frontend:preview": "vite preview",
-    "frontend:test": "node --test --test-concurrency=1 frontend/tests/frontend.unit.test.js",
+    "frontend:test": "node --test --test-concurrency=1 frontend/tests/frontend.unit.test.js frontend/tests/seamless-hybrid-routing.unit.test.mjs",
     "test": "npm run backend:test && npm run frontend:test"
   },
   "dependencies": {

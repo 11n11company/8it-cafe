@@ -22,6 +22,7 @@ import com.eightitcafe.printagent.data.AppPreferences
 import com.eightitcafe.printagent.data.PrinterDeviceConfig
 import com.eightitcafe.printagent.databinding.ActivityMainBinding
 import com.eightitcafe.printagent.escpos.EscPosBuilder
+import com.eightitcafe.printagent.gateway.GatewayForegroundService
 import com.eightitcafe.printagent.network.ApiClient
 import com.eightitcafe.printagent.network.NetworkConnectivityMonitor
 import com.eightitcafe.printagent.network.PrintTransmissionResult
@@ -88,6 +89,19 @@ class MainActivity : AppCompatActivity() {
 
         val filter = IntentFilter(PrintQueueForegroundService.BROADCAST_LOG)
         ContextCompat.registerReceiver(this, logReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+
+        // Seamless Hybrid Mode: auto-start local gateway on app launch when provisioned
+        if (prefs.isHybridGatewayMode && !GatewayForegroundService.isRunning) {
+            val gwIntent = Intent(this, GatewayForegroundService::class.java).apply {
+                action = GatewayForegroundService.ACTION_START
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(gwIntent)
+            } else {
+                startService(gwIntent)
+            }
+            appendLog("Seamless Hybrid Gateway auto-started.")
+        }
 
         appendLog("App ready. Config loaded.")
     }

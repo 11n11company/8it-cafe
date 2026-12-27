@@ -3,7 +3,7 @@ name: Hybrid Offline POS E2E (PostgreSQL + Android Gateway)
 on:
   workflow_dispatch:
   push:
-    branches: [feat/android-hybrid-offline-gateway]
+    branches: [feat/android-hybrid-offline-gateway, feat/seamless-hybrid-pos]
 
 jobs:
   backend-and-kotlin-postgres-e2e:

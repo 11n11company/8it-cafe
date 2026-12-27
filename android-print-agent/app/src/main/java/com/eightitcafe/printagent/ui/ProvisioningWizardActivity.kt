@@ -1,6 +1,8 @@
 package com.eightitcafe.printagent.ui
 
 import android.content.Context
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.widget.Button
 import android.widget.EditText
@@ -13,6 +15,7 @@ import com.eightitcafe.printagent.gateway.AndroidCloudSyncClient
 import com.eightitcafe.printagent.gateway.AndroidGatewaySqlDriver
 import com.eightitcafe.printagent.gateway.CloudBootstrapImporter
 import com.eightitcafe.printagent.gateway.GatewayCloudCredentials
+import com.eightitcafe.printagent.gateway.GatewayForegroundService
 import com.eightitcafe.printagent.gateway.GatewayMigrations
 import com.eightitcafe.printagent.security.CredentialVault
 import kotlinx.coroutines.Dispatchers
@@ -132,10 +135,18 @@ class ProvisioningWizardActivity : AppCompatActivity() {
                     driver.close()
                 }
                 prefs.gatewayMode = AppPreferences.MODE_HYBRID_GATEWAY
-                runOnUiThread {
-                    tvStatus.text = "Provisioning complete! Gateway $gatewayId is ready."
+                val svcIntent = Intent(this@ProvisioningWizardActivity, GatewayForegroundService::class.java).apply {
+                    action = GatewayForegroundService.ACTION_START
                 }
-                appendStep("Completed successfully. You may now start the Local Server and Open POS.")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(svcIntent)
+                } else {
+                    startService(svcIntent)
+                }
+                runOnUiThread {
+                    tvStatus.text = "Provisioning complete! Local gateway is active."
+                }
+                appendStep("Completed successfully. Local gateway started automatically — you can now open POS.")
             } catch (e: Exception) {
                 runOnUiThread {
                     tvStatus.text = "Provisioning error: ${e.message}"
