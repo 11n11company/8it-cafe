@@ -11,8 +11,8 @@ android {
         applicationId = "com.eightitcafe.printagent"
         minSdk = 29 // Android 10+ (BYJU'S LearnOS tablet compatibility)
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2.0-seamless"
+        versionCode = 4
+        versionName = "1.2.1-seamless"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -54,9 +54,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-service:2.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 
-    // JSON parsing, password verification & WebSocket client
+    // JSON parsing & WebSocket client
     implementation("org.json:json:20231013")
-    implementation("org.mindrot:jbcrypt:0.4")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     // Embedded HTTP & WebSocket server (Phase B Hybrid Android POS Gateway)

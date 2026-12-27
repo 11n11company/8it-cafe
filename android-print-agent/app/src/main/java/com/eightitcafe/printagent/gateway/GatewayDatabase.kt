@@ -798,6 +798,14 @@ object GatewayMigrations {
             statements = listOf(
                 "ALTER TABLE staff_offline_auth ADD COLUMN password_hash TEXT"
             )
+        ),
+        GatewayMigration(
+            version = 6,
+            name = "006_remove_cloud_password_hash",
+            statements = listOf(
+                "UPDATE staff_offline_auth SET password_hash = NULL",
+                "ALTER TABLE staff_offline_auth ADD COLUMN local_verifier_hash TEXT"
+            )
         )
     )
 

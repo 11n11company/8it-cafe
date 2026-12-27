@@ -8,11 +8,12 @@ import {
   getLocalGatewayToken,
   getPairedLocalGatewayUrl,
   ingestGatewayPairingFromUrl,
+  isJwtNotExpired,
   isSameOriginGateway,
   probeLocalGatewayHealth,
   setCachedUserProfile,
   setLocalGatewayToken,
-  shouldPreferLocalGateway
+  shouldRouteToLocalGateway
 } from './gatewayRouter.js';
 
 if (typeof window !== 'undefined') {
@@ -278,8 +279,11 @@ async function executeRequest(endpoint, options = {}, url, config, method, meta 
         await sleepMs(retryDelays[attempt - 1]);
         continue;
       }
-      // Seamless automatic failover from Cloud to paired Local Android Gateway
-      const pairedOrigin = !meta.usingLocalGateway && !meta.isFailoverRetry ? getPairedLocalGatewayUrl() : '';
+      // Only allow fresh /auth/login to fail over from unreachable Cloud to a verified Local Gateway.
+      // Operational mutations/reads MUST NOT fail over from Local Gateway to Cloud (prevents split-brain).
+      const pairedOrigin = !meta.usingLocalGateway && !meta.isFailoverRetry && endpoint === '/auth/login'
+        ? getPairedLocalGatewayUrl()
+        : '';
       if (pairedOrigin) {
         const localAlive = await probeLocalGatewayHealth(1500);
         if (localAlive) {
@@ -298,9 +302,17 @@ async function executeRequest(endpoint, options = {}, url, config, method, meta 
           );
         }
       }
-      if (!meta.usingLocalGateway) {
-        emitGatewayStatus({ cloudReachable: false });
+      if (meta.usingLocalGateway) {
+        emitGatewayStatus({ localGatewayReachable: false });
+        emitNetworkStatus('offline', { endpoint });
+        const err = new Error(
+          'Local POS Gateway is unreachable. Check tablet power or restaurant Wi-Fi — operational writes are blocked to prevent split-brain billing.'
+        );
+        err.code = 'LOCAL_GATEWAY_UNREACHABLE';
+        err.statusCode = 0;
+        throw err;
       }
+      emitGatewayStatus({ cloudReachable: false });
       emitNetworkStatus('offline', { endpoint });
       const err = new Error(networkErr.message || 'Network connection failed. Please check your internet connection.');
       err.code = 'NETWORK_ERROR';
@@ -330,9 +342,23 @@ async function executeRequest(endpoint, options = {}, url, config, method, meta 
     );
 
     if (isExplicitTokenError && !endpoint.includes('/auth/login')) {
-      const isCrossRouteTokenMismatch = meta.usingLocalGateway && !isSameOriginGateway() && !getLocalGatewayToken();
-      if (!isCrossRouteTokenMismatch && typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('cafe_auth_expired', { detail: { endpoint } }));
+      if (meta.usingLocalGateway) {
+        setLocalGatewayToken(null);
+        const cloudStillValid = !isSameOriginGateway() && isJwtNotExpired(getToken());
+        if (!cloudStillValid && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('cafe_auth_expired', { detail: { endpoint, scope: 'local' } }));
+        }
+      } else {
+        try {
+          localStorage.removeItem(TOKEN_KEY);
+          localStorage.removeItem(LEGACY_TOKEN_KEY);
+        } catch {
+          // ignore
+        }
+        const localStillValid = isJwtNotExpired(getLocalGatewayToken());
+        if (!localStillValid && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('cafe_auth_expired', { detail: { endpoint, scope: 'cloud' } }));
+        }
       }
     }
 
@@ -357,7 +383,7 @@ async function executeRequest(endpoint, options = {}, url, config, method, meta 
 }
 
 async function request(endpoint, options = {}) {
-  const useLocal = !options.forceCloud && shouldPreferLocalGateway(endpoint);
+  const useLocal = !options.forceCloud && shouldRouteToLocalGateway(endpoint);
   const pairedOrigin = getPairedLocalGatewayUrl();
   const base = useLocal
     ? (isSameOriginGateway() ? API_BASE : `${pairedOrigin}/api/v1`)

@@ -2,13 +2,15 @@ package com.eightitcafe.printagent.gateway
 
 import org.json.JSONArray
 import org.json.JSONObject
-import org.mindrot.jbcrypt.BCrypt
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Mac
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 data class GatewayAuthUser(
@@ -54,18 +56,40 @@ class GatewaySecurityManager(
             )
         }
 
-        fun verifyBcryptPassword(password: String, storedHash: String): Boolean {
-            if (password.isEmpty() || storedHash.isBlank()) return false
-            return try {
-                val normalized = when {
-                    storedHash.startsWith("\$2b\$") -> "\$2a\$" + storedHash.substring(4)
-                    storedHash.startsWith("\$2y\$") -> "\$2a\$" + storedHash.substring(4)
-                    else -> storedHash
-                }
-                BCrypt.checkpw(password, normalized)
-            } catch (_: Exception) {
-                false
-            }
+        fun hashLocalVerifier(
+            secret: String,
+            gatewayId: String,
+            outletId: String,
+            userId: String,
+            saltHex: String? = null
+        ): String {
+            val salt = saltHex ?: ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+            val spec = PBEKeySpec(
+                secret.toCharArray(),
+                "$gatewayId:$outletId:$userId:$salt".toByteArray(StandardCharsets.UTF_8),
+                10_000,
+                256
+            )
+            val hashBytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+            val hashHex = hashBytes.joinToString("") { "%02x".format(it) }
+            return "$salt:$hashHex"
+        }
+
+        fun verifyLocalVerifier(
+            secret: String,
+            storedHash: String,
+            gatewayId: String,
+            outletId: String,
+            userId: String
+        ): Boolean {
+            if (secret.isEmpty() || storedHash.isBlank()) return false
+            val parts = storedHash.split(':', limit = 2)
+            if (parts.size != 2) return false
+            val expected = hashLocalVerifier(secret, gatewayId, outletId, userId, parts[0])
+            return MessageDigest.isEqual(
+                expected.toByteArray(StandardCharsets.UTF_8),
+                storedHash.toByteArray(StandardCharsets.UTF_8)
+            )
         }
     }
 
@@ -93,6 +117,7 @@ class GatewaySecurityManager(
         if (gwRows.isEmpty()) {
             throw GatewaySecurityException("GATEWAY_NOT_PROVISIONED", 503, "Local gateway is not provisioned.")
         }
+        val gwId = gwRows[0]["gateway_id"] as String
         val gwCompanyId = gwRows[0]["company_id"] as String
         val gwOutletId = gwRows[0]["outlet_id"] as String
         val targetCompany = companyId ?: gwCompanyId
@@ -103,7 +128,7 @@ class GatewaySecurityManager(
         val users = driver.query(
             """
             SELECT user_id, company_id, outlet_id, username, full_name, role_code, token_version,
-                   pin_hash_scoped, password_hash, max_offline_until, is_revoked
+                   pin_hash_scoped, local_verifier_hash, max_offline_until, is_revoked
             FROM staff_offline_auth
             WHERE username = ? AND company_id = ?
             """.trimIndent(),
@@ -123,16 +148,18 @@ class GatewaySecurityManager(
         if (now.isAfter(expiry)) {
             throw GatewaySecurityException("OFFLINE_AUTH_EXPIRED", 401, "Offline staff authorization expired. Reconnect to cloud to refresh.")
         }
+        val userId = row["user_id"] as String
         val pinHash = (row["pin_hash_scoped"] as? String).orEmpty()
-        val passwordHash = (row["password_hash"] as? String).orEmpty()
+        val localVerifierHash = (row["local_verifier_hash"] as? String).orEmpty()
         val pinMatches = pinHash.isNotBlank() && verifyScopedPin(pin, pinHash)
-        val passwordMatches = passwordHash.isNotBlank() && verifyBcryptPassword(pin, passwordHash)
-        if (!pinMatches && !passwordMatches) {
+        val localVerifierMatches = localVerifierHash.isNotBlank() &&
+            verifyLocalVerifier(pin, localVerifierHash, gwId, gwOutletId, userId)
+        if (!pinMatches && !localVerifierMatches) {
             throw GatewaySecurityException("INVALID_CREDENTIALS", 401, "Invalid username or password/PIN.")
         }
 
         val user = GatewayAuthUser(
-            userId = row["user_id"] as String,
+            userId = userId,
             companyId = row["company_id"] as String,
             outletId = row["outlet_id"] as String,
             username = row["username"] as String,
@@ -140,7 +167,84 @@ class GatewaySecurityManager(
             roleCode = row["role_code"] as String,
             tokenVersion = (row["token_version"] as Number).toInt()
         )
-        val token = signJwt(user, now)
+        val remainingSeconds = java.time.Duration.between(now, expiry).seconds.coerceAtLeast(60L)
+        val token = signJwt(user, now, ttlSeconds = minOf(8 * 3600L, remainingSeconds))
+        return token to user
+    }
+
+    /**
+     * Issues a gateway-bound local session after verifying an active cloud JWT against Railway,
+     * and optionally derives a separate gateway-scoped local verifier without replicating cloud hashes.
+     */
+    fun issueSessionFromCloudExchange(
+        cloudToken: String,
+        optionalLocalSecret: String? = null,
+        cloudVerifier: (cloudBaseUrl: String, token: String) -> JSONObject?,
+        clientKey: String = "local",
+        now: Instant = Instant.now()
+    ): Pair<String, GatewayAuthUser> {
+        checkRateLimit(clientKey, now.toEpochMilli(), maxAttempts = 20)
+        val gwRows = driver.query("SELECT gateway_id, company_id, outlet_id, cloud_base_url FROM gateway_state WHERE id = 1")
+        if (gwRows.isEmpty()) {
+            throw GatewaySecurityException("GATEWAY_NOT_PROVISIONED", 503, "Local gateway is not provisioned.")
+        }
+        val gwId = gwRows[0]["gateway_id"] as String
+        val gwCompanyId = gwRows[0]["company_id"] as String
+        val gwOutletId = gwRows[0]["outlet_id"] as String
+        val cloudBaseUrl = (gwRows[0]["cloud_base_url"] as? String).orEmpty()
+
+        val cloudUser = cloudVerifier(cloudBaseUrl, cloudToken)
+            ?: throw GatewaySecurityException("INVALID_CLOUD_SESSION", 401, "Cloud session could not be verified.")
+
+        val cloudUserId = cloudUser.optString("id", "")
+        val cloudCompanyId = cloudUser.optString("companyId", cloudUser.optString("company_id", ""))
+        if (cloudUserId.isBlank() || cloudCompanyId != gwCompanyId) {
+            throw GatewaySecurityException("TENANT_MISMATCH", 403, "Cloud session does not belong to this outlet company.")
+        }
+
+        val rows = driver.query(
+            """
+            SELECT user_id, company_id, outlet_id, username, full_name, role_code, token_version,
+                   max_offline_until, is_revoked
+            FROM staff_offline_auth
+            WHERE user_id = ? AND company_id = ?
+            """.trimIndent(),
+            arrayOf(cloudUserId, gwCompanyId)
+        )
+        if (rows.isEmpty()) {
+            throw GatewaySecurityException("OFFLINE_AUTH_NOT_PROVISIONED", 403, "Staff user is not authorized for this gateway.")
+        }
+        val row = rows[0]
+        if (((row["is_revoked"] as Number).toInt()) != 0) {
+            throw GatewaySecurityException("OFFLINE_AUTH_REVOKED", 401, "Staff offline authorization has been revoked.")
+        }
+        if ((row["outlet_id"] as String) != gwOutletId) {
+            throw GatewaySecurityException("OUTLET_MISMATCH", 403, "Staff not authorized for this outlet.")
+        }
+        val expiry = Instant.parse(row["max_offline_until"] as String)
+        if (now.isAfter(expiry)) {
+            throw GatewaySecurityException("OFFLINE_AUTH_EXPIRED", 401, "Offline staff authorization expired.")
+        }
+
+        if (!optionalLocalSecret.isNullOrBlank()) {
+            val verifier = hashLocalVerifier(optionalLocalSecret, gwId, gwOutletId, cloudUserId)
+            driver.exec(
+                "UPDATE staff_offline_auth SET local_verifier_hash = ?, updated_at = ? WHERE user_id = ?",
+                arrayOf(verifier, now.toString(), cloudUserId)
+            )
+        }
+
+        val user = GatewayAuthUser(
+            userId = cloudUserId,
+            companyId = gwCompanyId,
+            outletId = gwOutletId,
+            username = row["username"] as String,
+            fullName = row["full_name"] as String,
+            roleCode = row["role_code"] as String,
+            tokenVersion = (row["token_version"] as Number).toInt()
+        )
+        val remainingSeconds = java.time.Duration.between(now, expiry).seconds.coerceAtLeast(60L)
+        val token = signJwt(user, now, ttlSeconds = minOf(8 * 3600L, remainingSeconds))
         return token to user
     }
 

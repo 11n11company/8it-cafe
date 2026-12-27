@@ -16,9 +16,8 @@ export function resolveRealtimeWsUrl() {
     return `${wsProtocol}//${window.location.host}/ws`;
   }
 
-  const routerState = getGatewayRouterState();
   const pairedLocal = getPairedLocalGatewayUrl();
-  if (pairedLocal && (routerState.localGatewayReachable || routerState.activeRoute === 'local_gateway')) {
+  if (pairedLocal) {
     try {
       const parsed = new URL(pairedLocal);
       const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';

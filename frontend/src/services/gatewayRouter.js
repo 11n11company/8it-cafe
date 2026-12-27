@@ -1,17 +1,23 @@
 /**
- * 8it Cafe Seamless Hybrid POS — Local-First Gateway Router
+ * 8it Cafe Seamless Hybrid POS — Local-First Gateway Router & Secure Pairing
  *
- * Automatically discovers and routes POS operations to the local Android Ktor
- * gateway when running inside the tablet WebView or paired on restaurant Wi-Fi,
- * falling back seamlessly to Cloud (Railway) or Local Gateway without manual mode
- * toggles or duplicate logins.
+ * Security & Authority Rules:
+ * 1. For an activated hybrid outlet (same-origin WebView or verified outlet-bound gateway),
+ *    ALL operational POS endpoints ALWAYS route to the authoritative Local Android Gateway —
+ *    never falling back to Railway for writes, preventing split-brain billing.
+ * 2. Untrusted `?gateway=<origin>` URL parameters are never blindly trusted; they must pass
+ *    private-LAN/configured-domain validation AND `/api/v1/gateway/identity` verification
+ *    matching the authenticated staff user's company/outlet before activation.
+ * 3. Cloud and Local Gateway tokens are managed independently so an unrelated cloud 401
+ *    never clears a valid local operational session.
  */
 
-const LOCAL_GATEWAY_URL_KEY = '8it_local_gateway_url';
+const LOCAL_GATEWAY_CONFIG_KEY = '8it_verified_local_gateway';
+const PENDING_GATEWAY_KEY = '8it_pending_gateway_candidate';
 const LOCAL_GATEWAY_TOKEN_KEY = 'cafe_local_gateway_token';
 const CACHED_USER_KEY = 'cafe_cached_user_profile';
 
-const LOCAL_FIRST_PREFIXES = [
+const OPERATIONAL_LOCAL_ONLY_PREFIXES = [
   '/tables',
   '/orders',
   '/kots',
@@ -30,8 +36,7 @@ const LOCAL_FIRST_PREFIXES = [
   '/realtime',
   '/gateway',
   '/company',
-  '/auth/switch-cashier',
-  '/auth/me'
+  '/auth/switch-cashier'
 ];
 
 let state = {
@@ -60,14 +65,41 @@ export function normalizeGatewayOrigin(rawUrl) {
   }
 }
 
-export function getPairedLocalGatewayUrl() {
+export function isAllowedGatewayCandidateOrigin(origin) {
+  const normalized = normalizeGatewayOrigin(origin);
+  if (!normalized) return false;
+  try {
+    const { hostname } = new URL(normalized);
+    const configuredLocal =
+      (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_LOCAL_GATEWAY_URL) ||
+      (typeof process !== 'undefined' && process.env && process.env.VITE_LOCAL_GATEWAY_URL) ||
+      '';
+    if (configuredLocal && normalizeGatewayOrigin(configuredLocal) === normalized) {
+      return true;
+    }
+    if (hostname === '127.0.0.1' || hostname === 'localhost') return true;
+    if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(hostname)) return true;
+    if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)) return true;
+    if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(hostname)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function getVerifiedGatewayConfig() {
   if (isSameOriginGateway() && typeof window !== 'undefined' && window.location) {
-    return window.location.origin;
+    return { origin: window.location.origin, sameOrigin: true };
   }
   try {
-    const saved = localStorage.getItem(LOCAL_GATEWAY_URL_KEY);
-    const normalized = normalizeGatewayOrigin(saved);
-    if (normalized) return normalized;
+    const raw = localStorage.getItem(LOCAL_GATEWAY_CONFIG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const origin = normalizeGatewayOrigin(parsed?.origin);
+      if (origin && parsed?.companyId && parsed?.gatewayId && isAllowedGatewayCandidateOrigin(origin)) {
+        return { ...parsed, origin };
+      }
+    }
   } catch {
     // ignore storage errors
   }
@@ -75,42 +107,112 @@ export function getPairedLocalGatewayUrl() {
     (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_LOCAL_GATEWAY_URL) ||
     (typeof process !== 'undefined' && process.env && process.env.VITE_LOCAL_GATEWAY_URL) ||
     '';
-  return normalizeGatewayOrigin(envLocal);
+  const envOrigin = normalizeGatewayOrigin(envLocal);
+  return envOrigin ? { origin: envOrigin, configuredByEnv: true } : null;
 }
 
-export function setPairedLocalGatewayUrl(url) {
+export function getPairedLocalGatewayUrl() {
+  return getVerifiedGatewayConfig()?.origin || '';
+}
+
+export function setVerifiedGatewayConfig(config) {
   try {
-    const normalized = normalizeGatewayOrigin(url);
-    if (normalized) {
-      localStorage.setItem(LOCAL_GATEWAY_URL_KEY, normalized);
-    } else {
-      localStorage.removeItem(LOCAL_GATEWAY_URL_KEY);
+    if (config && config.origin && isAllowedGatewayCandidateOrigin(config.origin)) {
+      const clean = {
+        origin: normalizeGatewayOrigin(config.origin),
+        gatewayId: config.gatewayId,
+        companyId: config.companyId,
+        outletId: config.outletId,
+        gatewayName: config.gatewayName || 'Android POS Gateway',
+        verifiedAt: config.verifiedAt || new Date().toISOString()
+      };
+      localStorage.setItem(LOCAL_GATEWAY_CONFIG_KEY, JSON.stringify(clean));
+      localStorage.removeItem(PENDING_GATEWAY_KEY);
+      emitGatewayStatus({ activeRoute: 'local_gateway' });
+      return clean;
     }
-    emitGatewayStatus();
-    return normalized;
+    localStorage.removeItem(LOCAL_GATEWAY_CONFIG_KEY);
+    emitGatewayStatus({ localGatewayReachable: false, activeRoute: 'cloud' });
+    return null;
   } catch {
-    return '';
+    return null;
   }
 }
 
+/**
+ * Stores an untrusted `?gateway=` query parameter ONLY as a pending candidate
+ * (strictly restricted to private LAN / configured local origins) and strips it from URL.
+ * It is NEVER activated until verified against `/api/v1/gateway/identity` and tenant scope.
+ */
 export function ingestGatewayPairingFromUrl() {
   if (typeof window === 'undefined' || !window.location) return '';
   try {
     const params = new URLSearchParams(window.location.search);
     const gw = params.get('gateway') || params.get('localGateway');
     if (gw) {
-      const normalized = setPairedLocalGatewayUrl(gw);
+      const origin = normalizeGatewayOrigin(gw);
+      const expectedGatewayId = params.get('gatewayId') || '';
+      const expectedCompanyId = params.get('companyId') || '';
+      if (origin && isAllowedGatewayCandidateOrigin(origin)) {
+        localStorage.setItem(
+          PENDING_GATEWAY_KEY,
+          JSON.stringify({ origin, expectedGatewayId, expectedCompanyId })
+        );
+      }
       params.delete('gateway');
       params.delete('localGateway');
+      params.delete('gatewayId');
+      params.delete('companyId');
       const nextSearch = params.toString();
       const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash || ''}`;
       window.history.replaceState({}, '', nextUrl);
-      return normalized;
     }
   } catch {
     // ignore URL parse errors
   }
   return getPairedLocalGatewayUrl();
+}
+
+export function getPendingGatewayCandidate() {
+  try {
+    const raw = localStorage.getItem(PENDING_GATEWAY_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verifies a candidate (or currently configured) gateway's `/api/v1/gateway/identity`
+ * against the authenticated user's companyId before activating local-first routing.
+ */
+export async function verifyAndActivateGateway(candidateOrigin, userCompanyId, expectedGatewayId = '') {
+  const origin = normalizeGatewayOrigin(candidateOrigin);
+  if (!origin || !isAllowedGatewayCandidateOrigin(origin)) {
+    throw new Error('Untrusted gateway origin rejected.');
+  }
+  const res = await fetch(`${origin}/api/v1/gateway/identity`, { method: 'GET' });
+  if (!res.ok) {
+    throw new Error('Gateway identity check failed.');
+  }
+  const json = await res.json();
+  const id = json?.data;
+  if (!id?.gatewayId || !id?.companyId || !id?.outletId) {
+    throw new Error('Gateway is not provisioned.');
+  }
+  if (userCompanyId && id.companyId !== userCompanyId) {
+    throw new Error('Gateway belongs to a different restaurant company.');
+  }
+  if (expectedGatewayId && id.gatewayId !== expectedGatewayId) {
+    throw new Error('Gateway ID mismatch.');
+  }
+  return setVerifiedGatewayConfig({
+    origin,
+    gatewayId: id.gatewayId,
+    companyId: id.companyId,
+    outletId: id.outletId,
+    gatewayName: id.gatewayName
+  });
 }
 
 export function getLocalGatewayToken() {
@@ -130,6 +232,25 @@ export function setLocalGatewayToken(token) {
     }
   } catch {
     // ignore
+  }
+}
+
+export function isJwtNotExpired(token) {
+  if (!token || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return true; // non-JWT opaque token
+  try {
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const jsonStr = typeof atob === 'function'
+      ? atob(b64)
+      : Buffer.from(b64, 'base64').toString('utf8');
+    const payload = JSON.parse(jsonStr);
+    if (typeof payload.exp === 'number') {
+      return payload.exp * 1000 > Date.now();
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -158,7 +279,8 @@ export function getGatewayRouterState() {
   return {
     ...state,
     sameOrigin: isSameOriginGateway(),
-    pairedLocalGatewayUrl: getPairedLocalGatewayUrl()
+    pairedLocalGatewayUrl: getPairedLocalGatewayUrl(),
+    verifiedGateway: getVerifiedGatewayConfig()
   };
 }
 
@@ -169,17 +291,19 @@ export function emitGatewayStatus(patch = {}) {
   }
 }
 
-export function isLocalFirstEndpoint(endpoint) {
+export function isOperationalGatewayEndpoint(endpoint) {
   if (!endpoint || typeof endpoint !== 'string') return false;
-  return LOCAL_FIRST_PREFIXES.some((prefix) => endpoint.startsWith(prefix));
+  return OPERATIONAL_LOCAL_ONLY_PREFIXES.some((prefix) => endpoint.startsWith(prefix));
 }
 
-export function shouldPreferLocalGateway(endpoint) {
+export function shouldRouteToLocalGateway(endpoint) {
   if (isSameOriginGateway()) return true;
-  const paired = getPairedLocalGatewayUrl();
-  if (!paired) return false;
-  if (state.localGatewayReachable && isLocalFirstEndpoint(endpoint)) return true;
-  if (!state.cloudReachable && state.localGatewayReachable) return true;
+  const verified = getVerifiedGatewayConfig();
+  if (!verified?.origin) return false;
+  // True local-first authority: for an activated hybrid outlet, ALL operational endpoints
+  // MUST route exclusively to the authoritative local Android gateway, even when internet is up.
+  if (isOperationalGatewayEndpoint(endpoint)) return true;
+  if (endpoint === '/auth/me' && !state.cloudReachable && getLocalGatewayToken()) return true;
   return false;
 }
 
@@ -197,29 +321,49 @@ export async function probeLocalGatewayHealth(timeoutMs = 1800) {
       signal: controller ? controller.signal : undefined
     });
     if (!res.ok) {
-      emitGatewayStatus({ localGatewayReachable: false, activeRoute: 'cloud' });
+      emitGatewayStatus({ localGatewayReachable: false });
       return false;
     }
     emitGatewayStatus({ localGatewayReachable: true, activeRoute: 'local_gateway' });
     return true;
   } catch {
-    emitGatewayStatus({ localGatewayReachable: false, activeRoute: 'cloud' });
+    emitGatewayStatus({ localGatewayReachable: false });
     return false;
   } finally {
     if (timer) clearTimeout(timer);
   }
 }
 
-export async function syncLocalGatewaySession(username, secret, companyId) {
-  const origin = getPairedLocalGatewayUrl();
-  if (!origin || isSameOriginGateway()) return null;
+/**
+ * Exchanges an authorized Cloud JWT for a gateway-bound local session without
+ * ever replicating cloud password hashes.
+ */
+export async function syncLocalGatewaySession(cloudToken, optionalLocalSecret, userCompanyId) {
+  if (isSameOriginGateway()) return null;
+  let verified = getVerifiedGatewayConfig();
+  if (!verified) {
+    const pending = getPendingGatewayCandidate();
+    if (pending?.origin && (!pending.expectedCompanyId || pending.expectedCompanyId === userCompanyId)) {
+      verified = await verifyAndActivateGateway(
+        pending.origin,
+        userCompanyId,
+        pending.expectedGatewayId || ''
+      ).catch(() => null);
+    }
+  }
+  if (!verified?.origin) return null;
+
   try {
-    const body = { username, password: secret };
-    if (companyId) body.companyId = companyId;
-    const res = await fetch(`${origin}/api/v1/auth/login`, {
+    const res = await fetch(`${verified.origin}/api/v1/auth/session-exchange`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cloudToken}`
+      },
+      body: JSON.stringify({
+        cloudToken,
+        ...(optionalLocalSecret ? { localSecret: optionalLocalSecret } : {})
+      })
     });
     if (!res.ok) return null;
     const json = await res.json();

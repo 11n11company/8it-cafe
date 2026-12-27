@@ -385,34 +385,33 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
             val maxOffline = a.optString("max_offline_until", defaultExpiry)
             val isRevoked = if (a.optBoolean("is_revoked", false) || !a.isNull("revoked_at")) 1 else 0
             val pinHash = a.optString("pin_hash_scoped", "")
-            val passwordHash = a.optString("password_hash", u?.optString("password_hash", "") ?: "")
             driver.exec(
                 """
                 INSERT INTO staff_offline_auth (
                     user_id, company_id, outlet_id, username, full_name, role_code,
                     token_version, pin_hash_scoped, password_hash, max_offline_until, is_revoked, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     role_code = excluded.role_code,
                     token_version = excluded.token_version,
                     max_offline_until = excluded.max_offline_until,
                     is_revoked = excluded.is_revoked,
                     pin_hash_scoped = CASE WHEN excluded.pin_hash_scoped != '' THEN excluded.pin_hash_scoped ELSE staff_offline_auth.pin_hash_scoped END,
-                    password_hash = CASE WHEN excluded.password_hash != '' THEN excluded.password_hash ELSE staff_offline_auth.password_hash END,
+                    password_hash = NULL,
                     updated_at = excluded.updated_at
                 """.trimIndent(),
-                arrayOf(userId, companyId, outletId, username, fullName, roleCode, tokenVersion, pinHash, passwordHash, maxOffline, isRevoked, nowIso)
+                arrayOf(userId, companyId, outletId, username, fullName, roleCode, tokenVersion, pinHash, maxOffline, isRevoked, nowIso)
             )
         }
 
-        // Also ensure every active staff user from snapshot.users can sign in seamlessly with their existing password
+        // Also register active staff identities (without replicating cloud password hashes)
+        // so authorized online session exchange can derive gateway-scoped local credentials.
         for (i in 0 until users.length()) {
             val u = users.getJSONObject(i)
             val userId = u.getString("id")
             if (userId in processedUserIds) continue
             val username = u.optString("username", "")
-            val passwordHash = u.optString("password_hash", "")
-            if (username.isBlank() || passwordHash.isBlank()) continue
+            if (username.isBlank()) continue
             val fullName = u.optString("full_name", username)
             val roleCode = u.optString("role_code", "CASHIER")
             val tokenVersion = u.optInt("token_version", 1)
@@ -421,18 +420,18 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
                 INSERT INTO staff_offline_auth (
                     user_id, company_id, outlet_id, username, full_name, role_code,
                     token_version, pin_hash_scoped, password_hash, max_offline_until, is_revoked, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, 0, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, '', NULL, ?, 0, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     username = excluded.username,
                     full_name = excluded.full_name,
                     role_code = excluded.role_code,
                     token_version = excluded.token_version,
-                    password_hash = CASE WHEN excluded.password_hash != '' THEN excluded.password_hash ELSE staff_offline_auth.password_hash END,
+                    password_hash = NULL,
                     max_offline_until = excluded.max_offline_until,
                     is_revoked = 0,
                     updated_at = excluded.updated_at
                 """.trimIndent(),
-                arrayOf(userId, companyId, outletId, username, fullName, roleCode, tokenVersion, passwordHash, defaultExpiry, nowIso)
+                arrayOf(userId, companyId, outletId, username, fullName, roleCode, tokenVersion, defaultExpiry, nowIso)
             )
         }
     }

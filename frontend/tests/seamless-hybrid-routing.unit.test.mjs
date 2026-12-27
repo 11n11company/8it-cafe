@@ -1,12 +1,13 @@
 /**
- * Seamless Hybrid POS — Frontend Local-First Routing, Failover & Session Tests
+ * Seamless Hybrid POS — Security, Local-First Routing, Pairing & Session Isolation Tests
  * Verifies:
- * 1. Zero manual mode toggle: ?gateway=<origin> auto-pairs & cleans URL.
- * 2. Local-first routing when paired local gateway is reachable.
- * 3. Automatic cloud-to-local failover on WAN/Railway outage without logout.
- * 4. Dual-token handling (cloud JWT vs local gateway JWT).
- * 5. Same-origin WebView runtime isolation & WebSocket URL resolution.
- * 6. Offline cached user profile persistence.
+ * 1. Untrusted `?gateway=` origins (external/malicious) are rejected.
+ * 2. Valid LAN `?gateway=` is held as pending until `/api/v1/gateway/identity` matches companyId.
+ * 3. True local-first routing: verified hybrid outlets route operational calls to Local Gateway
+ *    even when internet is available, and block fallback to Cloud on gateway outage.
+ * 4. Separate cloud vs local 401 handling (cloud 401 never clears a valid local session).
+ * 5. Cached profile alone without a non-expired token is not treated as authenticated.
+ * 6. Same-origin WebView runtime & WebSocket URL resolution.
  */
 
 import { describe, it, beforeEach } from 'node:test';
@@ -22,7 +23,12 @@ function createMemoryStorage() {
   };
 }
 
-// Install minimal browser globals before importing ES modules
+function makeJwt(expOffsetSeconds) {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ sub: 'u1', exp: Math.floor(Date.now() / 1000) + expOffsetSeconds })).toString('base64url');
+  return `${header}.${payload}.sig`;
+}
+
 const memLocal = createMemoryStorage();
 const memSession = createMemoryStorage();
 const dispatchedEvents = [];
@@ -56,10 +62,10 @@ globalThis.window = {
 };
 
 const router = await import('../src/services/gatewayRouter.js');
-const { api, setToken, clearToken } = await import('../src/services/api.js');
+const { api, setToken, getToken, clearToken } = await import('../src/services/api.js');
 const { resolveRealtimeWsUrl } = await import('../src/services/realtime.js');
 
-describe('Seamless Hybrid POS Frontend Routing & Auth Continuity', () => {
+describe('Seamless Hybrid POS Security, Local-First Routing & Session Continuity', () => {
   beforeEach(() => {
     memLocal.clear();
     memSession.clear();
@@ -76,58 +82,103 @@ describe('Seamless Hybrid POS Frontend Routing & Auth Continuity', () => {
     router.resetGatewayTestState();
   });
 
-  it('auto-pairs local gateway from ?gateway= query parameter and strips it from URL', () => {
-    globalThis.window.location.search = '?gateway=http://192.168.1.55:8787/&tab=tables';
-    const paired = router.ingestGatewayPairingFromUrl();
-    assert.equal(paired, 'http://192.168.1.55:8787');
-    assert.equal(router.getPairedLocalGatewayUrl(), 'http://192.168.1.55:8787');
+  it('rejects untrusted external ?gateway= origins and only stages valid LAN candidates as pending', () => {
+    globalThis.window.location.search = '?gateway=https://evil-attacker.example.com';
+    router.ingestGatewayPairingFromUrl();
+    assert.equal(router.getPendingGatewayCandidate(), null);
+    assert.equal(router.getPairedLocalGatewayUrl(), '');
+
+    globalThis.window.location.search = '?gateway=http://192.168.1.55:8787/&gatewayId=gw-1&companyId=comp-1&tab=tables';
+    router.ingestGatewayPairingFromUrl();
+    assert.equal(router.getPairedLocalGatewayUrl(), ''); // NOT activated before identity verification!
+    assert.deepEqual(router.getPendingGatewayCandidate(), {
+      origin: 'http://192.168.1.55:8787',
+      expectedGatewayId: 'gw-1',
+      expectedCompanyId: 'comp-1'
+    });
     assert.equal(globalThis.window.__lastReplacedUrl, '/pos?tab=tables');
   });
 
-  it('automatically fails over from unreachable Cloud to paired Local Android Gateway without logout', async () => {
-    router.setPairedLocalGatewayUrl('http://192.168.1.55:8787');
-    setToken('cloud-jwt-token');
-    router.setLocalGatewayToken('local-gateway-jwt');
-    router.setCachedUserProfile({ id: 'u1', username: 'pilot_cashier', role: 'CASHIER' });
-
-    const calls = [];
-    globalThis.fetch = async (url, opts) => {
-      calls.push({ url, auth: opts?.headers?.Authorization });
-      if (url.startsWith('https://8it-cafe-frontend.vercel.app/api/v1') || url.startsWith('/api/v1')) {
-        throw new TypeError('Failed to fetch');
-      }
-      if (url === 'http://192.168.1.55:8787/api/v1/health') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ success: true, data: { status: 'healthy', mode: 'LOCAL_GATEWAY' } })
-        };
-      }
-      if (url === 'http://192.168.1.55:8787/api/v1/tables') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ success: true, data: [{ id: 't1', tableNumber: 'T1' }] })
-        };
-      }
-      throw new Error(`Unexpected URL: ${url}`);
+  it('activates gateway only after /api/v1/gateway/identity matches companyId and gatewayId', async () => {
+    globalThis.fetch = async (url) => {
+      assert.equal(url, 'http://192.168.1.55:8787/api/v1/gateway/identity');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: { gatewayId: 'gw-1', companyId: 'comp-1', outletId: 'out-1', gatewayName: 'Cashier Tablet' }
+        })
+      };
     };
 
-    const res = await api.tables.list();
-    assert.equal(res.success, true);
-    assert.equal(res.data[0].tableNumber, 'T1');
-    assert.ok(calls.some((c) => c.url === 'http://192.168.1.55:8787/api/v1/tables' && c.auth === 'Bearer local-gateway-jwt'));
+    await assert.rejects(
+      () => router.verifyAndActivateGateway('http://192.168.1.55:8787', 'other-company', 'gw-1'),
+      /different restaurant company/
+    );
+
+    const cfg = await router.verifyAndActivateGateway('http://192.168.1.55:8787', 'comp-1', 'gw-1');
+    assert.equal(cfg.origin, 'http://192.168.1.55:8787');
+    assert.equal(router.getPairedLocalGatewayUrl(), 'http://192.168.1.55:8787');
+  });
+
+  it('enforces true local-first routing and blocks Cloud fallback for operational writes on gateway outage', async () => {
+    router.setVerifiedGatewayConfig({
+      origin: 'http://192.168.1.55:8787',
+      gatewayId: 'gw-1',
+      companyId: 'comp-1',
+      outletId: 'out-1'
+    });
+    router.setLocalGatewayToken(makeJwt(3600));
+
+    const calledUrls = [];
+    globalThis.fetch = async (url) => {
+      calledUrls.push(url);
+      throw new TypeError('Local Wi-Fi unreachable');
+    };
+
+    await assert.rejects(() => api.tables.list(), (err) => err.code === 'LOCAL_GATEWAY_UNREACHABLE');
+    assert.ok(calledUrls.length >= 1);
+    assert.ok(calledUrls.every((u) => u === 'http://192.168.1.55:8787/api/v1/tables'));
+  });
+
+  it('keeps valid local gateway session alive if an unrelated cloud endpoint returns 401', async () => {
+    router.setVerifiedGatewayConfig({
+      origin: 'http://192.168.1.55:8787',
+      gatewayId: 'gw-1',
+      companyId: 'comp-1',
+      outletId: 'out-1'
+    });
+    const localJwt = makeJwt(3600);
+    setToken(makeJwt(3600));
+    router.setLocalGatewayToken(localJwt);
+
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 401,
+      json: async () => ({ success: false, error: { code: 'TOKEN_EXPIRED', message: 'Cloud token expired' } })
+    });
+
+    await assert.rejects(() => api.admin?.listOutlets?.() || api.auth.getMe(), (err) => err.statusCode === 401);
+    assert.equal(getToken(), null);
+    assert.equal(router.getLocalGatewayToken(), localJwt);
     assert.equal(dispatchedEvents.some((e) => e.type === 'cafe_auth_expired'), false);
-    assert.equal(router.getCachedUserProfile().username, 'pilot_cashier');
   });
 
-  it('routes WebSocket URL to paired local gateway when local gateway is active', () => {
-    router.setPairedLocalGatewayUrl('http://192.168.1.55:8787');
-    router.emitGatewayStatus({ localGatewayReachable: true, activeRoute: 'local_gateway' });
+  it('rejects expired JWTs even when cached profile is present', () => {
+    assert.equal(router.isJwtNotExpired(makeJwt(-60)), false);
+    assert.equal(router.isJwtNotExpired(makeJwt(300)), true);
+  });
+
+  it('routes WebSocket URL to verified local gateway and supports same-origin WebView', () => {
+    router.setVerifiedGatewayConfig({
+      origin: 'http://192.168.1.55:8787',
+      gatewayId: 'gw-1',
+      companyId: 'comp-1',
+      outletId: 'out-1'
+    });
     assert.equal(resolveRealtimeWsUrl(), 'ws://192.168.1.55:8787/ws');
-  });
 
-  it('forces same-origin API & WebSocket routing inside Android WebView runtime', () => {
     globalThis.window.__8IT_GATEWAY_RUNTIME__ = { sameOrigin: true, mode: 'LOCAL_GATEWAY' };
     globalThis.window.location = {
       protocol: 'http:',
@@ -137,13 +188,12 @@ describe('Seamless Hybrid POS Frontend Routing & Auth Continuity', () => {
       search: '',
       hash: ''
     };
-    assert.equal(router.shouldPreferLocalGateway('/invoices'), true);
     assert.equal(resolveRealtimeWsUrl(), 'ws://127.0.0.1:8787/ws');
   });
 
   it('clears both cloud and local tokens and cached profile on explicit logout', () => {
-    setToken('cloud-jwt');
-    router.setLocalGatewayToken('local-jwt');
+    setToken(makeJwt(3600));
+    router.setLocalGatewayToken(makeJwt(3600));
     router.setCachedUserProfile({ id: 'u1', username: 'pilot_cashier' });
     clearToken();
     assert.equal(router.getLocalGatewayToken(), null);

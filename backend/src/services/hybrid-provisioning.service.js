@@ -47,7 +47,7 @@ async function buildCloudProvisioningSnapshot({ gateway, schemaVersion = '059' }
     );
     const roles = await client.query(`SELECT * FROM roles`);
     const users = await client.query(
-      `SELECT u.id, u.company_id, u.role_id, r.code AS role_code, u.username, u.password_hash, u.full_name, u.email, u.is_active, u.token_version, u.created_at, u.updated_at
+      `SELECT u.id, u.company_id, u.role_id, r.code AS role_code, u.username, u.full_name, u.email, u.is_active, u.token_version, u.created_at, u.updated_at
        FROM users u
        JOIN roles r ON r.id = u.role_id
        WHERE u.company_id = $1 AND u.is_active = TRUE`,
