@@ -1,0 +1,267 @@
+package com.eightitcafe.printagent.gateway
+
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.net.ServerSocket
+import java.nio.charset.StandardCharsets
+import java.sql.Connection
+import java.sql.DriverManager
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+
+/**
+ * Verifies Phase 1-4 Seamless Hybrid Security & Uninterrupted-Session E2E:
+ * 1. Migration 006 wipes any legacy replicated password_hash values.
+ * 2. Cloud session exchange verifies cloud token, issues gateway-bound local JWT,
+ *    and derives a separate gateway-scoped PBKDF2 local verifier.
+ * 3. Fresh offline login works via derived local verifier or 4-digit PIN (never cloud hash).
+ * 4. Explicit CORS allowlist accepts Vercel & rejects untrusted origins.
+ * 5. Uninterrupted offline Waiter KOT -> Cashier cash settlement -> idempotent retry -> outbox.
+ */
+class SeamlessHybridAuthAndRoutingTest {
+
+    private lateinit var dbFile: File
+    private lateinit var driver: JdbcDriver
+    private lateinit var security: GatewaySecurityManager
+    private lateinit var server: GatewayKtorServer
+    private var port: Int = 0
+    private val http = OkHttpClient()
+
+    private val companyId = "a2eff02d-e619-4177-b513-8acdf307f74e"
+    private val outletId = "c6822537-fa56-4b00-a275-c955676611f5"
+
+    private class JdbcDriver(private val conn: Connection, private val path: String) : GatewaySqlDriver {
+        override fun exec(sql: String, args: Array<Any?>) {
+            conn.prepareStatement(sql).use { st ->
+                args.forEachIndexed { idx, v -> st.setObject(idx + 1, v) }
+                st.executeUpdate()
+            }
+        }
+
+        override fun query(sql: String, args: Array<Any?>): List<Map<String, Any?>> {
+            conn.prepareStatement(sql).use { st ->
+                args.forEachIndexed { idx, v -> st.setObject(idx + 1, v) }
+                st.executeQuery().use { rs ->
+                    val meta = rs.metaData
+                    val out = mutableListOf<Map<String, Any?>>()
+                    while (rs.next()) {
+                        val row = linkedMapOf<String, Any?>()
+                        for (i in 1..meta.columnCount) {
+                            row[meta.getColumnName(i)] = rs.getObject(i)
+                        }
+                        out.add(row)
+                    }
+                    return out
+                }
+            }
+        }
+
+        override fun <T> inImmediateTransaction(block: () -> T): T {
+            val prev = conn.autoCommit
+            conn.autoCommit = false
+            return try {
+                val res = block()
+                conn.commit()
+                res
+            } catch (t: Throwable) {
+                conn.rollback()
+                throw t
+            } finally {
+                conn.autoCommit = prev
+            }
+        }
+
+        override fun checkpointWal() {}
+        override fun databasePath(): String = path
+        override fun close() { conn.close() }
+    }
+
+    @Before
+    fun setUp() {
+        dbFile = File.createTempFile("seamless_hybrid_sec_", ".db")
+        val conn = DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}")
+        driver = JdbcDriver(conn, dbFile.absolutePath)
+        GatewayMigrations.migrateUp(driver)
+
+        val pinHash = GatewaySecurityManager.hashScopedPin("1234", "testsalt")
+        val snapshot = JSONObject().apply {
+            put("company", JSONObject().put("id", companyId).put("legal_name", "8it Pilot Cafe"))
+            put("outlet", JSONObject().put("id", outletId).put("name", "Main Outlet"))
+            put("invoiceSeriesPrefix", "G1")
+            put("stockLocations", JSONArray().put(
+                JSONObject().put("id", "loc-1").put("code", "MAIN").put("name", "Main Store").put("is_default", true)
+            ))
+            put("brands", JSONArray().put(JSONObject().put("id", "b1").put("name", "8it Cafe").put("code", "CAFE")))
+            put("categories", JSONArray().put(JSONObject().put("id", "c1").put("brand_id", "b1").put("name", "Coffee")))
+            put("taxRates", JSONArray().put(JSONObject().put("id", "tax1").put("name", "GST 5%").put("rate_bps", 500)))
+            put("products", JSONArray().put(
+                JSONObject().put("id", "p1").put("brand_id", "b1").put("category_id", "c1").put("tax_rate_id", "tax1")
+                    .put("name", "Cappuccino").put("base_price_paise", 16000)
+            ))
+            put("restaurantTables", JSONArray().put(
+                JSONObject().put("id", "t1").put("table_number", 1).put("name", "Table 1").put("billing_group_count", 1)
+            ))
+            put("tableBillingGroups", JSONArray().put(
+                JSONObject().put("id", "bg1").put("table_id", "t1").put("group_index", 1).put("group_suffix", "A").put("display_label", "Table 1A")
+            ))
+            put("users", JSONArray()
+                .put(JSONObject().put("id", "u-cashier").put("username", "pilot_cashier").put("full_name", "Pilot Cashier").put("role_code", "CASHIER").put("token_version", 1))
+                .put(JSONObject().put("id", "u-waiter").put("username", "pilot_waiter").put("full_name", "Pilot Waiter").put("role_code", "WAITER").put("token_version", 1))
+            )
+            put("staffAuthorizations", JSONArray().put(
+                JSONObject().put("user_id", "u-cashier").put("role_code", "CASHIER")
+                    .put("pin_hash_scoped", pinHash)
+                    .put("max_offline_until", Instant.now().plus(7, ChronoUnit.DAYS).toString())
+            ))
+        }
+        val sha = CloudBootstrapImporter.sha256Hex(CloudBootstrapImporter.stableStringify(snapshot).toByteArray(StandardCharsets.UTF_8))
+        val envelope = JSONObject().apply {
+            put("snapshotSha256", sha)
+            put("configVersion", 1)
+            put("snapshot", snapshot)
+        }
+        CloudBootstrapImporter(driver).importCloudProvisionEnvelope(
+            envelope = envelope,
+            cloudBaseUrl = "https://8it-cafe-android-pilot-staging.up.railway.app",
+            gatewayId = "gw-seamless-test"
+        )
+
+        security = GatewaySecurityManager(driver) { "test-secret-key-32-bytes-minimum!".toByteArray(StandardCharsets.UTF_8) }
+        val assets = object : FrontendAssetProvider {
+            override fun loadAsset(relativePath: String) = "<html><body>8it POS</body></html>".toByteArray() to "text/html"
+        }
+        port = ServerSocket(0).use { it.localPort }
+        server = GatewayKtorServer(
+            driver,
+            security,
+            assets,
+            host = "127.0.0.1",
+            port = port,
+            cloudSessionVerifier = { _, token ->
+                when (token) {
+                    "valid-cloud-cashier-jwt" -> JSONObject().put("id", "u-cashier").put("companyId", companyId)
+                    "valid-cloud-waiter-jwt" -> JSONObject().put("id", "u-waiter").put("companyId", companyId)
+                    else -> null
+                }
+            }
+        )
+        server.start(wait = false)
+        Thread.sleep(300)
+    }
+
+    @After
+    fun tearDown() {
+        server.stop()
+        driver.close()
+        dbFile.delete()
+    }
+
+    private fun postJson(path: String, body: String, token: String? = null, idempKey: String? = null): Pair<Int, String> {
+        val builder = Request.Builder()
+            .url("http://127.0.0.1:$port$path")
+            .post(body.toRequestBody("application/json".toMediaType()))
+        if (token != null) builder.header("Authorization", "Bearer $token")
+        if (idempKey != null) builder.header("X-Idempotency-Key", idempKey)
+        http.newCall(builder.build()).execute().use { resp ->
+            return resp.code to (resp.body?.string() ?: "")
+        }
+    }
+
+    @Test
+    fun noCloudPasswordHashesStoredAndSessionExchangeIssuesDerivedLocalVerifier() {
+        val nonNullCloudHashes = driver.query("SELECT COUNT(*) AS c FROM staff_offline_auth WHERE password_hash IS NOT NULL")[0]["c"] as Number
+        assertEquals(0L, nonNullCloudHashes.toLong())
+
+        val (exCode, exBody) = postJson(
+            "/api/v1/auth/session-exchange",
+            """{"cloudToken":"valid-cloud-cashier-jwt","localSecret":"PilotCashier@2026"}"""
+        )
+        assertEquals(200, exCode)
+        assertTrue(JSONObject(exBody).getJSONObject("data").getString("token").isNotBlank())
+
+        val (loginCode, loginBody) = postJson(
+            "/api/v1/auth/login",
+            """{"username":"pilot_cashier","password":"PilotCashier@2026"}"""
+        )
+        assertEquals(200, loginCode)
+        assertTrue(JSONObject(loginBody).getBoolean("success"))
+
+        val (pinCode, _) = postJson(
+            "/api/v1/auth/login",
+            """{"username":"pilot_cashier","password":"1234"}"""
+        )
+        assertEquals(200, pinCode)
+    }
+
+    @Test
+    fun corsAllowlistPermitsVercelAndRejectsUntrustedOrigins() {
+        val allowedReq = Request.Builder()
+            .url("http://127.0.0.1:$port/api/v1/gateway/identity")
+            .method("OPTIONS", null)
+            .header("Origin", "https://8it-cafe-frontend.vercel.app")
+            .build()
+        http.newCall(allowedReq).execute().use { resp ->
+            assertEquals(204, resp.code)
+            assertEquals("https://8it-cafe-frontend.vercel.app", resp.header("Access-Control-Allow-Origin"))
+        }
+
+        val evilReq = Request.Builder()
+            .url("http://127.0.0.1:$port/api/v1/gateway/identity")
+            .method("OPTIONS", null)
+            .header("Origin", "https://evil-attacker.local")
+            .build()
+        http.newCall(evilReq).execute().use { resp ->
+            assertEquals(204, resp.code)
+            assertNull(resp.header("Access-Control-Allow-Origin"))
+        }
+    }
+
+    @Test
+    fun uninterruptedOfflineWaiterAndCashierCheckoutWithIdempotency() {
+        val (_, waiterEx) = postJson("/api/v1/auth/session-exchange", """{"cloudToken":"valid-cloud-waiter-jwt"}""")
+        val waiterToken = JSONObject(waiterEx).getJSONObject("data").getString("token")
+
+        val (_, cashierEx) = postJson("/api/v1/auth/session-exchange", """{"cloudToken":"valid-cloud-cashier-jwt"}""")
+        val cashierToken = JSONObject(cashierEx).getJSONObject("data").getString("token")
+
+        val (openCode, openBody) = postJson(
+            "/api/v1/tables/t1/open",
+            """{"billingGroupId":"bg1","customerName":"Walk-in Guest"}""",
+            token = waiterToken
+        )
+        assertEquals(200, openCode)
+        val sessionId = JSONObject(openBody).getJSONObject("data").getString("sessionId")
+
+        val (kotCode, kotBody) = postJson(
+            "/api/v1/tables/sessions/$sessionId/send-kot",
+            """{"items":[{"productId":"p1","quantity":1}]}""",
+            token = waiterToken
+        )
+        assertEquals(200, kotCode)
+        assertTrue(JSONObject(kotBody).getJSONObject("data").getString("kotNumber").isNotBlank())
+
+        val checkoutPayload = """{"tableSessionId":"$sessionId","orderType":"DINE_IN","items":[{"productId":"p1","quantity":1}],"tenders":[{"paymentMethod":"CASH","amountPaise":16800,"tenderedAmountPaise":20000}]}"""
+        val (billCode1, billBody1) = postJson("/api/v1/billing/invoices", checkoutPayload, token = cashierToken, idempKey = "idemp-001")
+        assertEquals("Unexpected checkout response: $billBody1", 200, billCode1)
+        val invNum1 = JSONObject(billBody1).getJSONObject("data").getString("invoiceNumber")
+
+        val (billCode2, billBody2) = postJson("/api/v1/billing/invoices", checkoutPayload, token = cashierToken, idempKey = "idemp-001")
+        assertEquals(200, billCode2)
+        val invNum2 = JSONObject(billBody2).getJSONObject("data").getString("invoiceNumber")
+        assertEquals(invNum1, invNum2)
+
+        val outboxCount = driver.query("SELECT COUNT(*) AS c FROM sync_outbox")[0]["c"] as Number
+        assertTrue(outboxCount.toLong() >= 1L)
+    }
+}

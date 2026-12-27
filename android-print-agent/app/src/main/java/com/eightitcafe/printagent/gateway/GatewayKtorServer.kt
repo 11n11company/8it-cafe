@@ -2,19 +2,24 @@ package com.eightitcafe.printagent.gateway
 
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.ApplicationCallPipeline
 import io.ktor.server.application.call
 import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.ApplicationEngine
 import io.ktor.server.engine.embeddedServer
+import io.ktor.server.request.httpMethod
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
+import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
+import io.ktor.server.routing.options
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
@@ -50,7 +55,9 @@ class GatewayKtorServer(
     private val host: String = "0.0.0.0",
     private val port: Int = 8443,
     var printBridge: LocalGatewayPrintBridge? = null,
-    var caCertificatePemProvider: (() -> String?)? = null
+    var caCertificatePemProvider: (() -> String?)? = null,
+    var allowedCorsOrigins: Set<String> = emptySet(),
+    var cloudSessionVerifier: ((cloudBaseUrl: String, token: String) -> JSONObject?)? = null
 ) {
     private var engine: ApplicationEngine? = null
     private val wsSessions = CopyOnWriteArrayList<DefaultWebSocketSession>()
@@ -106,7 +113,43 @@ class GatewayKtorServer(
         if (engine != null) return
         val srv = embeddedServer(CIO, port = port, host = host) {
             install(WebSockets)
+            intercept(ApplicationCallPipeline.Plugins) {
+                val origin = call.request.headers[HttpHeaders.Origin]
+                if (!origin.isNullOrBlank()) {
+                    val ownIps = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                        .flatMap { it.inetAddresses.toList() }
+                        .filterIsInstance<Inet4Address>()
+                        .filter { !it.isLoopbackAddress }
+                        .mapNotNull { it.hostAddress }
+                    val explicitOrigins = mutableSetOf(
+                        "https://8it-cafe-frontend.vercel.app",
+                        "http://localhost:5173",
+                        "http://127.0.0.1:5173",
+                        "http://127.0.0.1:$port",
+                        "https://127.0.0.1:$port",
+                        "http://localhost:$port",
+                        "https://localhost:$port"
+                    )
+                    for (ip in ownIps) {
+                        explicitOrigins.add("http://$ip:$port")
+                        explicitOrigins.add("https://$ip:$port")
+                    }
+                    explicitOrigins.addAll(allowedCorsOrigins)
+                    if (origin in explicitOrigins) {
+                        call.response.header(HttpHeaders.AccessControlAllowOrigin, origin)
+                        call.response.header(HttpHeaders.Vary, "Origin")
+                        call.response.header(HttpHeaders.AccessControlAllowMethods, "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+                        call.response.header(
+                            HttpHeaders.AccessControlAllowHeaders,
+                            "Authorization, Content-Type, X-Idempotency-Key, X-Client-Request-Id"
+                        )
+                    }
+                }
+            }
             routing {
+                options("{...}") {
+                    call.respond(HttpStatusCode.NoContent)
+                }
                 get("/api/v1/health") {
                     call.respondText(
                         """{"success":true,"data":{"status":"healthy","mode":"LOCAL_GATEWAY"}}""",
@@ -135,6 +178,30 @@ class GatewayKtorServer(
                     )
                 }
 
+                get("/api/v1/gateway/identity") {
+                    val gw = driver.query("SELECT gateway_id, company_id, outlet_id, gateway_name, authority_mode FROM gateway_state WHERE id = 1")
+                    if (gw.isEmpty()) {
+                        call.respondText(
+                            """{"success":false,"error":{"code":"GATEWAY_NOT_PROVISIONED","message":"Local gateway is not provisioned."}}""",
+                            ContentType.Application.Json,
+                            HttpStatusCode.ServiceUnavailable
+                        )
+                        return@get
+                    }
+                    val row = gw[0]
+                    val payload = JSONObject().apply {
+                        put("success", true)
+                        put("data", JSONObject().apply {
+                            put("gatewayId", row["gateway_id"])
+                            put("companyId", row["company_id"])
+                            put("outletId", row["outlet_id"])
+                            put("gatewayName", row["gateway_name"])
+                            put("authorityMode", row["authority_mode"])
+                        })
+                    }
+                    call.respondText(payload.toString(), ContentType.Application.Json)
+                }
+
                 get("/gateway-runtime.js") {
                     call.response.header(HttpHeaders.CacheControl, "no-store")
                     call.respondText(
@@ -157,6 +224,9 @@ class GatewayKtorServer(
                 }
                 post("/api/v1/auth/login") {
                     handlePinLogin(call)
+                }
+                post("/api/v1/auth/session-exchange") {
+                    handleSessionExchange(call)
                 }
                 get("/api/v1/auth/me") {
                     withAuthed(call) { user ->
@@ -766,6 +836,7 @@ class GatewayKtorServer(
                 put("data", JSONObject().apply {
                     put("token", token)
                     put("offlineMode", true)
+                    put("localGateway", true)
                     put("user", userToJson(user))
                 })
             }
@@ -779,6 +850,71 @@ class GatewayKtorServer(
                 ContentType.Application.Json,
                 HttpStatusCode.fromValue(e.httpStatus)
             )
+        }
+    }
+
+    private suspend fun handleSessionExchange(call: ApplicationCall) {
+        try {
+            val body = JSONObject(call.receiveText())
+            val cloudToken = body.optString("cloudToken", "").ifBlank {
+                call.request.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ")?.trim().orEmpty()
+            }
+            val localSecret = body.optString("localSecret", "").takeIf { it.isNotBlank() }
+            if (cloudToken.isBlank()) {
+                call.respondText(
+                    """{"success":false,"error":{"code":"VALIDATION_FAILED","message":"cloudToken is required."}}""",
+                    ContentType.Application.Json,
+                    HttpStatusCode.BadRequest
+                )
+                return
+            }
+            val verifier = cloudSessionVerifier ?: { cloudBaseUrl, token ->
+                verifyCloudSessionViaHttp(cloudBaseUrl, token)
+            }
+            val (token, user) = securityManager.issueSessionFromCloudExchange(
+                cloudToken = cloudToken,
+                optionalLocalSecret = localSecret,
+                cloudVerifier = verifier
+            )
+            val resp = JSONObject().apply {
+                put("success", true)
+                put("data", JSONObject().apply {
+                    put("token", token)
+                    put("offlineMode", true)
+                    put("localGateway", true)
+                    put("user", userToJson(user))
+                })
+            }
+            call.respondText(resp.toString(), ContentType.Application.Json)
+        } catch (e: GatewaySecurityException) {
+            call.respondText(
+                JSONObject().apply {
+                    put("success", false)
+                    put("error", JSONObject().apply { put("code", e.code); put("message", e.message) })
+                }.toString(),
+                ContentType.Application.Json,
+                HttpStatusCode.fromValue(e.httpStatus)
+            )
+        }
+    }
+
+    private fun verifyCloudSessionViaHttp(cloudBaseUrl: String, token: String): JSONObject? {
+        if (cloudBaseUrl.isBlank()) return null
+        return try {
+            val client = okhttp3.OkHttpClient()
+            val req = okhttp3.Request.Builder()
+                .url("${cloudBaseUrl.trimEnd('/')}/api/v1/auth/me")
+                .get()
+                .header("Authorization", "Bearer $token")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val json = JSONObject(resp.body?.string() ?: return null)
+                val data = json.optJSONObject("data") ?: return null
+                data.optJSONObject("user") ?: data
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

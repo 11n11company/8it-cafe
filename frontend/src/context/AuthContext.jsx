@@ -1,34 +1,55 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { api, getToken, setToken, clearToken } from '../services/api';
+import {
+  getCachedUserProfile,
+  getLocalGatewayToken,
+  isJwtNotExpired,
+  setCachedUserProfile,
+  setLocalGatewayToken,
+  syncLocalGatewaySession
+} from '../services/gatewayRouter';
 
 const AuthContext = createContext(null);
 
+function hasValidSessionToken() {
+  return isJwtNotExpired(getToken()) || isJwtNotExpired(getLocalGatewayToken());
+}
+
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(null);
+  const [user, setUser] = useState(() => (hasValidSessionToken() ? getCachedUserProfile() : null));
   const [token, setTokenState] = useState(getToken());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  // Fetch current user and session profile from backend
+  // Fetch current user and session profile from backend (with offline/outage preservation)
   const refreshUser = useCallback(async () => {
-    const activeToken = getToken();
-    if (!activeToken) {
+    if (!hasValidSessionToken()) {
+      clearToken();
+      setTokenState(null);
       setUser(null);
       setLoading(false);
       return;
+    }
+
+    const cached = getCachedUserProfile();
+    if (cached) {
+      setUser((prev) => prev || cached);
     }
 
     try {
       const res = await api.auth.getMe();
       if (res && res.data && res.data.user) {
         setUser(res.data.user);
+        setCachedUserProfile(res.data.user);
       }
     } catch (err) {
-      // If token expired or invalid, clear it
-      if (err.statusCode === 401) {
+      // Only clear session if neither cloud nor local gateway session remains valid
+      if (err.statusCode === 401 && !hasValidSessionToken()) {
         clearToken();
         setTokenState(null);
         setUser(null);
+      } else if (cached && hasValidSessionToken()) {
+        setUser((prev) => prev || cached);
       }
     } finally {
       setLoading(false);
@@ -54,10 +75,17 @@ export function AuthProvider({ children }) {
     setError(null);
     try {
       const res = await api.auth.login(username, password, companyId);
-      const { token: newToken, user: userData } = res.data;
+      const { token: newToken, user: userData, localGateway } = res.data;
       setToken(newToken);
       setTokenState(newToken);
+      if (localGateway) {
+        setLocalGatewayToken(newToken);
+      } else {
+        // Exchange cloud JWT with verified local gateway (without replicating cloud password hashes)
+        syncLocalGatewaySession(newToken, password, userData?.companyId || companyId).catch(() => {});
+      }
       setUser(userData);
+      setCachedUserProfile(userData);
       return userData;
     } catch (err) {
       setError(err.message || 'Login failed');

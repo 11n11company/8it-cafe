@@ -1,17 +1,30 @@
 import { api, getBackendBaseUrl } from './api.js';
+import { getGatewayRouterState, getPairedLocalGatewayUrl, isSameOriginGateway } from './gatewayRouter.js';
 
 const MAX_SEEN_IDS = 2000;
 const BASE_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 30000;
 
 /**
- * Resolves the direct WebSocket URL for the Railway backend.
+ * Resolves the direct WebSocket URL for the active operational backend
+ * (Local Android Gateway when paired/same-origin, or Railway Cloud).
  * Never routes persistent WebSocket upgrades through the Vercel /api rewrite.
  */
 export function resolveRealtimeWsUrl() {
-  if (typeof window !== 'undefined' && window.__8IT_GATEWAY_RUNTIME__?.sameOrigin === true && window.location) {
+  if (isSameOriginGateway() && typeof window !== 'undefined' && window.location) {
     const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${wsProtocol}//${window.location.host}/ws`;
+  }
+
+  const pairedLocal = getPairedLocalGatewayUrl();
+  if (pairedLocal) {
+    try {
+      const parsed = new URL(pairedLocal);
+      const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${wsProtocol}//${parsed.host}/ws`;
+    } catch {
+      // ignore invalid URL
+    }
   }
 
   const explicitWsUrl =

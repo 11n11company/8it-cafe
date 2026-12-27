@@ -5,11 +5,11 @@
  * STRICT FINANCIAL & DATA SECURITY RULES:
  * - NEVER cache authenticated API responses (/api/*)
  * - NEVER cache billing transactions, table sessions, or payment information
- * - NEVER intercept non-GET requests (mutations must always hit live backend)
- * - Offline billing is NOT supported or advertised.
+ * - NEVER intercept non-GET requests (mutations must always hit live cloud or local gateway)
+ * - Offline operations route seamlessly to the paired Local Android Gateway
  */
 
-const CACHE_NAME = '8it-cafe-v1.0.0';
+const CACHE_NAME = '8it-cafe-v1.1.0-seamless';
 
 // Essential application shell resources to pre-cache on install
 const PRECACHE_ASSETS = [
