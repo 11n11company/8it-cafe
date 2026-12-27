@@ -44,7 +44,7 @@ class PhaseCFullPosParityTest {
         val driver = JdbcGatewaySqlDriver(dbFile)
         try {
             GatewayMigrations.migrateUp(driver)
-            assertEquals(4L, (driver.query("SELECT COUNT(*) AS c FROM gateway_schema_migrations")[0]["c"] as Number).toLong())
+            assertEquals(GatewayMigrations.ALL.size.toLong(), (driver.query("SELECT COUNT(*) AS c FROM gateway_schema_migrations")[0]["c"] as Number).toLong())
 
             val companyId = UUID.randomUUID().toString()
             val outletId = UUID.randomUUID().toString()

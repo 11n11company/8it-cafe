@@ -199,7 +199,7 @@ class PhaseBGatewaySuiteTest {
             // 5 & 6. Schema initialization + migration rollback safety
             GatewayMigrations.migrateUp(driver)
             val migRows = driver.query("SELECT COUNT(*) AS c FROM gateway_schema_migrations")
-            assertEquals(4L, (migRows[0]["c"] as Number).toLong())
+            assertEquals(GatewayMigrations.ALL.size.toLong(), (migRows[0]["c"] as Number).toLong())
 
             var rolledBack = false
             try {

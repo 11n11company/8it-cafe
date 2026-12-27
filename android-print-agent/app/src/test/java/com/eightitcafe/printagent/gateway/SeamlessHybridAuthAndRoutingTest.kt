@@ -1,5 +1,7 @@
 package com.eightitcafe.printagent.gateway
 
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -182,12 +184,16 @@ class SeamlessHybridAuthAndRoutingTest {
 
     @Test
     fun corsPreflightAllowsVercelAndLanOrigins() {
-        val conn = (URL("http://127.0.0.1:$port/api/v1/auth/login").openConnection() as HttpURLConnection).apply {
-            requestMethod = "OPTIONS"
-            setRequestProperty("Origin", "https://8it-cafe-frontend.vercel.app")
-            setRequestProperty("Access-Control-Request-Method", "POST")
+        val client = OkHttpClient()
+        val req = Request.Builder()
+            .url("http://127.0.0.1:$port/api/v1/auth/login")
+            .method("OPTIONS", null)
+            .header("Origin", "https://8it-cafe-frontend.vercel.app")
+            .header("Access-Control-Request-Method", "POST")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            assertEquals(204, resp.code)
+            assertEquals("https://8it-cafe-frontend.vercel.app", resp.header("Access-Control-Allow-Origin"))
         }
-        assertEquals(204, conn.responseCode)
-        assertEquals("https://8it-cafe-frontend.vercel.app", conn.getHeaderField("Access-Control-Allow-Origin"))
     }
 }

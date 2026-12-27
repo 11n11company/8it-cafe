@@ -14,10 +14,12 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.request.httpMethod
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
+import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
+import io.ktor.server.routing.options
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
@@ -134,13 +136,11 @@ class GatewayKtorServer(
                         )
                     }
                 }
-                if (call.request.httpMethod == HttpMethod.Options) {
-                    call.respondText("", status = HttpStatusCode.NoContent)
-                    finish()
-                    return@intercept
-                }
             }
             routing {
+                options("{...}") {
+                    call.respond(HttpStatusCode.NoContent)
+                }
                 get("/api/v1/health") {
                     call.respondText(
                         """{"success":true,"data":{"status":"healthy","mode":"LOCAL_GATEWAY"}}""",
