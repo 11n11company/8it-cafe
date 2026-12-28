@@ -72,7 +72,7 @@ class GatewayKtorServer(
     val supplierAndExpenseEngine = AndroidSupplierAndExpenseEngine(driver, inventoryEngine)
     val reportsEngine = AndroidReportsEngine(driver)
 
-    private suspend fun withAuthed(call: ApplicationCall, block: suspend (GatewayAuthUser) -> JSONObject) {
+    private suspend fun withAuthed(call: ApplicationCall, block: suspend (GatewayAuthUser) -> Any) {
         val token = call.request.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ")?.trim() ?: ""
         if (token.isEmpty()) {
             call.respondText(
@@ -86,6 +86,33 @@ class GatewayKtorServer(
             val user = securityManager.verifyJwt(token)
             val data = block(user)
             call.respondText(JSONObject().apply { put("success", true); put("data", data) }.toString(), ContentType.Application.Json)
+        } catch (e: GatewaySecurityException) {
+            call.respondText(
+                JSONObject().apply {
+                    put("success", false)
+                    put("error", JSONObject().apply { put("code", e.code); put("message", e.message) })
+                }.toString(),
+                ContentType.Application.Json,
+                HttpStatusCode.fromValue(e.httpStatus)
+            )
+        }
+    }
+
+    private suspend fun withAuthedEnvelope(call: ApplicationCall, block: suspend (GatewayAuthUser) -> JSONObject) {
+        val token = call.request.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ")?.trim() ?: ""
+        if (token.isEmpty()) {
+            call.respondText(
+                """{"success":false,"error":{"code":"UNAUTHORIZED","message":"Authentication required."}}""",
+                ContentType.Application.Json,
+                HttpStatusCode.Unauthorized
+            )
+            return
+        }
+        try {
+            val user = securityManager.verifyJwt(token)
+            val envelope = block(user)
+            envelope.put("success", true)
+            call.respondText(envelope.toString(), ContentType.Application.Json)
         } catch (e: GatewaySecurityException) {
             call.respondText(
                 JSONObject().apply {
@@ -214,7 +241,7 @@ class GatewayKtorServer(
                 get("/sw.js") {
                     call.response.header(HttpHeaders.CacheControl, "no-store")
                     val swCode = """
-                        const CACHE_NAME = '8it-local-gateway-v1';
+                        const CACHE_NAME = '8it-local-gateway-v1-3-2';
                         const SHELL_URLS = ['/', '/index.html', '/manifest.webmanifest', '/gateway-runtime.js', '/icons/icon.svg'];
                         self.addEventListener('install', (e) => {
                           e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(SHELL_URLS).catch(() => {})).then(() => self.skipWaiting()));
@@ -343,65 +370,100 @@ class GatewayKtorServer(
                 get("/api/v1/brands") {
                     withAuthed(call) { user ->
                         val rows = driver.query("SELECT * FROM brands WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
-                        JSONObject().apply {
-                            put("brands", JSONArray().apply {
-                                for (r in rows) {
-                                    put(JSONObject().apply {
-                                        put("id", r["id"])
-                                        put("name", r["name"])
-                                        put("code", r["code"])
-                                    })
-                                }
-                            })
+                        JSONArray().apply {
+                            for (r in rows) {
+                                put(JSONObject().apply {
+                                    put("id", r["id"])
+                                    put("name", r["name"])
+                                    put("code", r["code"])
+                                    put("is_active", true)
+                                })
+                            }
                         }
                     }
                 }
                 get("/api/v1/categories") {
                     withAuthed(call) { user ->
-                        val rows = driver.query("SELECT * FROM categories WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
-                        JSONObject().apply {
-                            put("categories", JSONArray().apply {
-                                for (r in rows) {
-                                    put(JSONObject().apply {
-                                        put("id", r["id"])
-                                        put("brand_id", r["brand_id"])
-                                        put("name", r["name"])
-                                    })
-                                }
-                            })
+                        val brandId = call.request.queryParameters["brandId"] ?: call.request.queryParameters["brand_id"]
+                        val rows = if (!brandId.isNullOrBlank()) {
+                            driver.query("SELECT * FROM categories WHERE company_id = ? AND brand_id = ? AND is_active = 1", arrayOf(user.companyId, brandId))
+                        } else {
+                            driver.query("SELECT * FROM categories WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
+                        }
+                        JSONArray().apply {
+                            for (r in rows) {
+                                put(JSONObject().apply {
+                                    put("id", r["id"])
+                                    put("brand_id", r["brand_id"])
+                                    put("name", r["name"])
+                                    put("is_active", true)
+                                })
+                            }
                         }
                     }
                 }
                 get("/api/v1/products") {
-                    withAuthed(call) { user ->
-                        val rows = driver.query(
+                    withAuthedEnvelope(call) { user ->
+                        val categoryId = call.request.queryParameters["categoryId"] ?: call.request.queryParameters["category_id"]
+                        val brandId = call.request.queryParameters["brandId"] ?: call.request.queryParameters["brand_id"]
+                        val search = (call.request.queryParameters["search"] ?: call.request.queryParameters["q"])?.trim()
+                        val sql = StringBuilder(
                             """
                             SELECT p.*, tr.name AS tax_name, COALESCE(tr.rate_bps, 0) AS rate_bps, COALESCE(tr.is_inclusive, 0) AS is_inclusive
                             FROM products p
                             LEFT JOIN tax_rates tr ON tr.id = p.tax_rate_id
                             WHERE p.company_id = ? AND p.is_active = 1
-                            ORDER BY p.name ASC
-                            """.trimIndent(),
-                            arrayOf(user.companyId)
+                            """.trimIndent()
                         )
+                        val args = mutableListOf<Any?>(user.companyId)
+                        if (!categoryId.isNullOrBlank()) {
+                            sql.append(" AND p.category_id = ?")
+                            args.add(categoryId)
+                        }
+                        if (!brandId.isNullOrBlank()) {
+                            sql.append(" AND p.brand_id = ?")
+                            args.add(brandId)
+                        }
+                        if (!search.isNullOrBlank()) {
+                            sql.append(" AND (LOWER(p.name) LIKE LOWER(?) OR LOWER(COALESCE(p.sku, '')) LIKE LOWER(?))")
+                            args.add("%$search%")
+                            args.add("%$search%")
+                        }
+                        sql.append(" ORDER BY p.name ASC")
+                        val rows = driver.query(sql.toString(), args.toTypedArray())
+                        val products = JSONArray().apply {
+                            for (r in rows) {
+                                val priceStr = AndroidPosSupport.formatPaise((r["base_price_paise"] as Number).toLong())
+                                val isKot = ((r["is_kot_eligible"] as Number).toInt()) != 0
+                                val isInc = ((r["is_inclusive"] as Number).toInt()) != 0
+                                val rateBps = (r["rate_bps"] as Number).toInt()
+                                val ratePct = rateBps / 100.0
+                                put(JSONObject().apply {
+                                    put("id", r["id"])
+                                    put("brand_id", r["brand_id"])
+                                    put("category_id", r["category_id"])
+                                    put("tax_rate_id", r["tax_rate_id"])
+                                    put("sku", r["sku"])
+                                    put("name", r["name"])
+                                    put("basePrice", priceStr)
+                                    put("base_price", priceStr)
+                                    put("selling_price", priceStr)
+                                    put("is_active", true)
+                                    put("is_kot_eligible", isKot)
+                                    put("is_kitchen_item", isKot)
+                                    put("tax_rate_bps", rateBps)
+                                    put("tax_rate_percentage", ratePct)
+                                    put("tax_name", r["tax_name"] ?: "")
+                                    put("is_tax_inclusive", isInc)
+                                })
+                            }
+                        }
                         JSONObject().apply {
-                            put("products", JSONArray().apply {
-                                for (r in rows) {
-                                    val priceStr = AndroidPosSupport.formatPaise((r["base_price_paise"] as Number).toLong())
-                                    put(JSONObject().apply {
-                                        put("id", r["id"])
-                                        put("brand_id", r["brand_id"])
-                                        put("category_id", r["category_id"])
-                                        put("tax_rate_id", r["tax_rate_id"])
-                                        put("sku", r["sku"])
-                                        put("name", r["name"])
-                                        put("basePrice", priceStr)
-                                        put("selling_price", priceStr)
-                                        put("is_kot_eligible", ((r["is_kot_eligible"] as Number).toInt()) != 0)
-                                        put("tax_rate_bps", r["rate_bps"])
-                                        put("is_tax_inclusive", ((r["is_inclusive"] as Number).toInt()) != 0)
-                                    })
-                                }
+                            put("data", products)
+                            put("pagination", JSONObject().apply {
+                                put("total", products.length())
+                                put("page", 1)
+                                put("limit", products.length().coerceAtLeast(50))
                             })
                         }
                     }
@@ -409,17 +471,16 @@ class GatewayKtorServer(
                 get("/api/v1/tax-rates") {
                     withAuthed(call) { user ->
                         val rows = driver.query("SELECT * FROM tax_rates WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
-                        JSONObject().apply {
-                            put("taxRates", JSONArray().apply {
-                                for (r in rows) {
-                                    put(JSONObject().apply {
-                                        put("id", r["id"])
-                                        put("name", r["name"])
-                                        put("rate_bps", r["rate_bps"])
-                                        put("is_inclusive", ((r["is_inclusive"] as Number).toInt()) != 0)
-                                    })
-                                }
-                            })
+                        JSONArray().apply {
+                            for (r in rows) {
+                                put(JSONObject().apply {
+                                    put("id", r["id"])
+                                    put("name", r["name"])
+                                    put("rate_bps", r["rate_bps"])
+                                    put("is_inclusive", ((r["is_inclusive"] as Number).toInt()) != 0)
+                                    put("is_active", true)
+                                })
+                            }
                         }
                     }
                 }
@@ -450,14 +511,21 @@ class GatewayKtorServer(
                     }
                 }
                 get("/api/v1/billing/invoices") {
-                    withAuthed(call) { user ->
+                    withAuthedEnvelope(call) { user ->
                         val limit = (call.request.queryParameters["limit"]?.toIntOrNull() ?: 50).coerceIn(1, 200)
                         val page = (call.request.queryParameters["page"]?.toIntOrNull() ?: 1).coerceAtLeast(1)
                         val status = call.request.queryParameters["status"]
                         val from = call.request.queryParameters["from"]
                         val to = call.request.queryParameters["to"]
+                        val offset = (page - 1) * limit
+                        val invoices = billingEngine.listInvoices(user.companyId, limit, offset, status, from, to)
                         JSONObject().apply {
-                            put("invoices", billingEngine.listInvoices(user.companyId, limit, (page - 1) * limit, status, from, to))
+                            put("data", invoices)
+                            put("pagination", JSONObject().apply {
+                                put("total", invoices.length())
+                                put("limit", limit)
+                                put("offset", offset)
+                            })
                         }
                     }
                 }
@@ -553,15 +621,18 @@ class GatewayKtorServer(
                     }
                 }
                 get("/api/v1/billing/cashier/reconciliations") {
-                    withAuthed(call) { user -> JSONObject().apply { put("shifts", billingEngine.listReconciliations(user.companyId)) } }
+                    withAuthed(call) { user -> billingEngine.listReconciliations(user.companyId) }
                 }
 
                 // --- Tables, KOT & Parcel ---
                 get("/api/v1/tables") {
-                    withAuthed(call) { user -> JSONObject().apply { put("tables", tableAndKotEngine.listTables(user.companyId)) } }
+                    withAuthed(call) { user -> tableAndKotEngine.listTables(user.companyId) }
                 }
                 get("/api/v1/tables/{id}") {
-                    withAuthed(call) { user -> tableAndKotEngine.getTable(user.companyId, call.parameters["id"]!!) }
+                    withAuthed(call) { user ->
+                        val bgId = call.request.queryParameters["billingGroupId"] ?: call.request.queryParameters["groupId"]
+                        tableAndKotEngine.getTable(user.companyId, call.parameters["id"]!!, bgId)
+                    }
                 }
                 post("/api/v1/tables/{id}/open") {
                     withAuthed(call) { user ->
@@ -683,7 +754,7 @@ class GatewayKtorServer(
                             "SELECT * FROM kots WHERE company_id = ? AND table_session_id = ? ORDER BY created_at DESC",
                             arrayOf(user.companyId, sessionId)
                         )
-                        JSONObject().apply { put("kots", JSONArray(rows)) }
+                        JSONArray(rows)
                     }
                 }
                 post("/api/v1/tables/combined-checkout") {
@@ -711,7 +782,7 @@ class GatewayKtorServer(
                     }
                 }
                 get("/api/v1/kot") {
-                    withAuthed(call) { user -> JSONObject().apply { put("kots", tableAndKotEngine.listKots(user.companyId)) } }
+                    withAuthed(call) { user -> tableAndKotEngine.listKots(user.companyId) }
                 }
                 post("/api/v1/kot/parcel") {
                     withAuthed(call) { user ->
@@ -731,7 +802,7 @@ class GatewayKtorServer(
                     withAuthed(call) { JSONObject().apply { put("verified", true) } }
                 }
                 get("/api/v1/parcel-orders") {
-                    withAuthed(call) { user -> JSONObject().apply { put("orders", tableAndKotEngine.listParcelOrders(user.companyId)) } }
+                    withAuthed(call) { user -> tableAndKotEngine.listParcelOrders(user.companyId) }
                 }
                 post("/api/v1/tables/sessions/{id}/cancel") {
                     withAuthed(call) { user ->
@@ -778,16 +849,16 @@ class GatewayKtorServer(
                     }
                 }
                 get("/api/v1/tables/ops/combined-bill/requests") {
-                    withAuthed(call) { JSONObject().apply { put("requests", JSONArray()) } }
+                    withAuthed(call) { JSONArray() }
                 }
                 get("/api/v1/tables/ops/history") {
-                    withAuthed(call) { JSONObject().apply { put("history", JSONArray()) } }
+                    withAuthed(call) { JSONArray() }
                 }
                 get("/api/v1/digital-menu/orders") {
-                    withAuthed(call) { JSONObject().apply { put("orders", JSONArray()) } }
+                    withAuthed(call) { JSONArray() }
                 }
                 get("/api/v1/digital-menu/service-calls") {
-                    withAuthed(call) { JSONObject().apply { put("serviceCalls", JSONArray()) } }
+                    withAuthed(call) { JSONArray() }
                 }
 
                 // --- Inventory, Suppliers, Expenses & Reports ---
@@ -804,11 +875,11 @@ class GatewayKtorServer(
                             """.trimIndent(),
                             arrayOf(user.companyId)
                         )
-                        JSONObject().apply { put("items", JSONArray(rows)) }
+                        JSONArray(rows)
                     }
                 }
                 get("/api/v1/inventory/alerts/low-stock") {
-                    withAuthed(call) { user -> JSONObject().apply { put("alerts", inventoryEngine.getLowStockAlerts(user.companyId)) } }
+                    withAuthed(call) { user -> inventoryEngine.getLowStockAlerts(user.companyId) }
                 }
                 post("/api/v1/inventory/movements") {
                     withAuthed(call) { user ->
@@ -829,17 +900,17 @@ class GatewayKtorServer(
                 get("/api/v1/inventory/suppliers") {
                     withAuthed(call) { user ->
                         val rows = driver.query("SELECT * FROM suppliers WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
-                        JSONObject().apply { put("suppliers", JSONArray(rows)) }
+                        JSONArray(rows)
                     }
                 }
                 get("/api/v1/inventory/locations") {
                     withAuthed(call) { user ->
                         val rows = driver.query("SELECT * FROM stock_locations WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
-                        JSONObject().apply { put("locations", JSONArray(rows)) }
+                        JSONArray(rows)
                     }
                 }
                 get("/api/v1/inventory/reports/current-stock") {
-                    withAuthed(call) { user ->
+                    withAuthedEnvelope(call) { user ->
                         val rows = driver.query(
                             """
                             SELECT ii.id, ii.sku, ii.name, ii.item_type, ii.current_cost_micros, ii.minimum_stock_millis,
@@ -851,7 +922,10 @@ class GatewayKtorServer(
                             """.trimIndent(),
                             arrayOf(user.companyId)
                         )
-                        JSONObject().apply { put("items", JSONArray(rows)) }
+                        JSONObject().apply {
+                            put("data", JSONArray(rows))
+                            put("summary", JSONObject().apply { put("totalItems", rows.size) })
+                        }
                     }
                 }
                 get("/api/v1/inventory/cashier/context") {
@@ -906,13 +980,13 @@ class GatewayKtorServer(
                 get("/api/v1/expenses/categories") {
                     withAuthed(call) { user ->
                         val rows = driver.query("SELECT * FROM expense_categories WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
-                        JSONObject().apply { put("categories", JSONArray(rows)) }
+                        JSONArray(rows)
                     }
                 }
                 get("/api/v1/expenses") {
                     withAuthed(call) { user ->
                         val rows = driver.query("SELECT * FROM expenses WHERE company_id = ? ORDER BY created_at DESC LIMIT 100", arrayOf(user.companyId))
-                        JSONObject().apply { put("expenses", JSONArray(rows)) }
+                        JSONArray(rows)
                     }
                 }
                 get("/api/v1/expenses/dashboard") {
@@ -956,7 +1030,7 @@ class GatewayKtorServer(
                 get("/api/v1/printers") {
                     withAuthed(call) { user ->
                         val rows = driver.query("SELECT * FROM printers WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
-                        JSONObject().apply { put("printers", JSONArray(rows)) }
+                        JSONArray(rows)
                     }
                 }
                 get("/api/v1/printers/alerts") {
@@ -965,7 +1039,7 @@ class GatewayKtorServer(
                             "SELECT * FROM print_jobs WHERE company_id = ? AND status IN ('FAILED','RETRY_REQUIRED') ORDER BY created_at DESC LIMIT 20",
                             arrayOf(user.companyId)
                         )
-                        JSONObject().apply { put("alerts", JSONArray(rows)) }
+                        JSONArray(rows)
                     }
                 }
                 get("/api/v1/printers/monitoring") {
@@ -992,7 +1066,7 @@ class GatewayKtorServer(
                 get("/api/v1/print-jobs") {
                     withAuthed(call) { user ->
                         val rows = driver.query("SELECT * FROM print_jobs WHERE company_id = ? ORDER BY created_at DESC LIMIT 50", arrayOf(user.companyId))
-                        JSONObject().apply { put("jobs", JSONArray(rows)) }
+                        JSONArray(rows)
                     }
                 }
                 post("/api/v1/print-jobs/{id}/reprint") {

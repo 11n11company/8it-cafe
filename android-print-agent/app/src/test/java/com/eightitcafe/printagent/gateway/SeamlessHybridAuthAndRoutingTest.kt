@@ -537,4 +537,42 @@ class SeamlessHybridAuthAndRoutingTest {
         assertEquals(200, wOfflineCode)
         assertEquals("WAITER", JSONObject(wOfflineBody).getJSONObject("data").getJSONObject("user").getString("role"))
     }
+
+    @Test
+    fun listEndpointsReturnArraysDirectlyInDataMatchingNodeApiContracts() {
+        val (_, exBody) = postJson("/api/v1/auth/session-exchange", """{"cloudToken":"valid-cloud-cashier-jwt"}""")
+        val cashierToken = JSONObject(exBody).getJSONObject("data").getString("token")
+
+        val listEndpoints = listOf(
+            "/api/v1/brands",
+            "/api/v1/categories",
+            "/api/v1/products",
+            "/api/v1/tax-rates",
+            "/api/v1/tables",
+            "/api/v1/kot",
+            "/api/v1/parcel-orders",
+            "/api/v1/billing/invoices",
+            "/api/v1/inventory/items",
+            "/api/v1/inventory/locations",
+            "/api/v1/inventory/suppliers",
+            "/api/v1/expenses/categories",
+            "/api/v1/expenses",
+            "/api/v1/printers",
+            "/api/v1/print-jobs"
+        )
+        for (ep in listEndpoints) {
+            val req = Request.Builder()
+                .url("http://127.0.0.1:$port$ep")
+                .get()
+                .header("Authorization", "Bearer $cashierToken")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                assertEquals("Expected 200 for $ep", 200, resp.code)
+                val parsed = JSONObject(resp.body!!.string())
+                assertTrue("Expected success=true for $ep", parsed.getBoolean("success"))
+                val dataVal = parsed.get("data")
+                assertTrue("Expected JSONArray in data for $ep, got ${dataVal::class.java.simpleName}", dataVal is JSONArray)
+            }
+        }
+    }
 }
