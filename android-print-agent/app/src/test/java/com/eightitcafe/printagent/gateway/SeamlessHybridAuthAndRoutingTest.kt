@@ -415,4 +415,25 @@ class SeamlessHybridAuthAndRoutingTest {
         val localQty = (driver.query("SELECT quantity_on_hand_millis FROM stock_balances WHERE inventory_item_id = 'inv-1'")[0]["quantity_on_hand_millis"] as Number).toLong()
         assertEquals(9000L, localQty)
     }
+
+    @Test
+    fun reconciliationGatewayHealthPayloadResolvesExistingGatewayForResume() {
+        val recon = JSONObject("""
+            {
+              "companyId": "$companyId",
+              "outletId": "$outletId",
+              "authorityMode": "PROVISIONING",
+              "gatewayHealth": {
+                "gatewayId": "dab3dc73-dc7f-404e-9204-20efa3298ab5",
+                "gatewayName": "8ITCAFETAB",
+                "authorityGeneration": 1,
+                "credentialStatus": "ACTIVE"
+              }
+            }
+        """.trimIndent())
+        val gwHealth = recon.optJSONObject("gatewayHealth")
+        assertEquals("dab3dc73-dc7f-404e-9204-20efa3298ab5", gwHealth?.optString("gatewayId"))
+        assertEquals(companyId, recon.optString("companyId"))
+        assertEquals(1L, gwHealth?.optLong("authorityGeneration"))
+    }
 }

@@ -108,19 +108,26 @@ class ProvisioningWizardActivity : AppCompatActivity() {
                     try {
                         val existingCred = CredentialVault.decrypt(existingEncCred)
                         val recon = runCatching { client.fetchCloudReconciliation(baseUrl, jwt, outletId) }.getOrNull()
+                        val gwHealth = recon?.optJSONObject("gatewayHealth")
                         val serverGw = recon?.optJSONObject("gateway")
                         val candidateGwId = savedGwId?.takeIf { it.isNotBlank() }
+                            ?: gwHealth?.optString("gatewayId")?.takeIf { it.isNotBlank() }
                             ?: serverGw?.optString("id")?.takeIf { it.isNotBlank() }
                         val candidateCompanyId = savedCompanyId?.takeIf { it.isNotBlank() }
+                            ?: recon?.optString("companyId")?.takeIf { it.isNotBlank() }
                             ?: outlets.getJSONObject(0).optString("company_id").takeIf { it.isNotBlank() }
                             ?: serverGw?.optString("company_id")?.takeIf { it.isNotBlank() }
-                        val candidateOutletId = savedOutletId?.takeIf { it.isNotBlank() } ?: outletId
+                        val candidateOutletId = savedOutletId?.takeIf { it.isNotBlank() }
+                            ?: recon?.optString("outletId")?.takeIf { it.isNotBlank() }
+                            ?: outletId
                         if (!existingCred.isNullOrBlank() && !candidateGwId.isNullOrBlank() && !candidateCompanyId.isNullOrBlank()) {
                             appendStep("4/6 Resuming existing gateway registration $candidateGwId...")
                             val candidateCreds = GatewayCloudCredentials(baseUrl, candidateGwId, existingCred, candidateCompanyId, candidateOutletId)
                             val env = client.fetchProvisioningSnapshot(candidateCreds)
                             resumedCreds = candidateCreds
-                            resumedAuthGen = serverGw?.optLong("authority_generation", savedAuthGen) ?: savedAuthGen
+                            resumedAuthGen = gwHealth?.optLong("authorityGeneration", savedAuthGen)
+                                ?: serverGw?.optLong("authority_generation", savedAuthGen)
+                                ?: savedAuthGen
                             resumedEnvelope = env
                             sp.edit()
                                 .putString("gateway_id", candidateGwId)
