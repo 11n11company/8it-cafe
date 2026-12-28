@@ -397,34 +397,33 @@ class ProvisioningSnapshotImporter(private val driver: GatewaySqlDriver) {
         val staff = snapshotObj.optJSONArray("staffOfflineAuth") ?: JSONArray()
         val tables = snapshotObj.optJSONArray("tables") ?: JSONArray()
 
+        val gwId = gw.getString("gatewayId")
+        val gwName = gw.optString("gatewayName", "Android POS Gateway")
+        val gwSeries = gw.optString("gatewaySeries", "G1")
+        val cloudBaseUrl = gw.getString("cloudBaseUrl")
+        val authGen = gw.optInt("authorityGeneration", 1)
+        val cfgVer = gw.optInt("configVersion", 1)
+        val authMode = gw.optString("authorityMode", "HYBRID_ACTIVE")
+
         driver.inImmediateTransaction {
-            driver.exec(
-                """
-                INSERT INTO gateway_state (
-                    id, gateway_id, company_id, outlet_id, gateway_name, gateway_series,
-                    cloud_base_url, authority_generation, config_version, authority_mode, updated_at
-                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-                ON CONFLICT(id) DO UPDATE SET
-                    gateway_id = excluded.gateway_id,
-                    company_id = excluded.company_id,
-                    outlet_id = excluded.outlet_id,
-                    gateway_name = excluded.gateway_name,
-                    authority_generation = excluded.authority_generation,
-                    config_version = excluded.config_version,
-                    authority_mode = excluded.authority_mode,
-                    updated_at = datetime('now')
+            driver.upsert(
+                table = "gateway_state",
+                whereClause = "id = 1",
+                whereArgs = emptyArray(),
+                insertSql = """
+                    INSERT INTO gateway_state (
+                        id, gateway_id, company_id, outlet_id, gateway_name, gateway_series,
+                        cloud_base_url, authority_generation, config_version, authority_mode, updated_at
+                    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
                 """.trimIndent(),
-                arrayOf(
-                    gw.getString("gatewayId"),
-                    companyId,
-                    outletId,
-                    gw.optString("gatewayName", "Android POS Gateway"),
-                    gw.optString("gatewaySeries", "G1"),
-                    gw.getString("cloudBaseUrl"),
-                    gw.optInt("authorityGeneration", 1),
-                    gw.optInt("configVersion", 1),
-                    gw.optString("authorityMode", "HYBRID_ACTIVE")
-                )
+                insertArgs = arrayOf(gwId, companyId, outletId, gwName, gwSeries, cloudBaseUrl, authGen, cfgVer, authMode),
+                updateSql = """
+                    UPDATE gateway_state SET
+                        gateway_id = ?, company_id = ?, outlet_id = ?, gateway_name = ?,
+                        authority_generation = ?, config_version = ?, authority_mode = ?, updated_at = datetime('now')
+                    WHERE id = 1
+                """.trimIndent(),
+                updateArgs = arrayOf(gwId, companyId, outletId, gwName, authGen, cfgVer, authMode)
             )
 
             for (i in 0 until staff.length()) {
@@ -432,50 +431,49 @@ class ProvisioningSnapshotImporter(private val driver: GatewaySqlDriver) {
                 if (s.getString("companyId") != companyId || s.getString("outletId") != outletId) {
                     throw GatewaySecurityException("TENANT_ISOLATION_VIOLATION", 403, "Cross-tenant staff record in snapshot.")
                 }
-                driver.exec(
-                    """
-                    INSERT INTO staff_offline_auth (
-                        user_id, company_id, outlet_id, username, full_name, role_code,
-                        token_version, pin_hash_scoped, max_offline_until, is_revoked, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-                    ON CONFLICT(user_id) DO UPDATE SET
-                        role_code = excluded.role_code,
-                        token_version = excluded.token_version,
-                        pin_hash_scoped = excluded.pin_hash_scoped,
-                        max_offline_until = excluded.max_offline_until,
-                        is_revoked = excluded.is_revoked,
-                        updated_at = datetime('now')
+                val userId = s.getString("userId")
+                val username = s.getString("username")
+                val fullName = s.getString("fullName")
+                val roleCode = s.getString("roleCode")
+                val tokenVer = s.optInt("tokenVersion", 1)
+                val pinHash = s.getString("pinHashScoped")
+                val maxOffline = s.getString("maxOfflineUntil")
+                val isRevoked = if (s.optBoolean("isRevoked", false)) 1 else 0
+                driver.upsert(
+                    table = "staff_offline_auth",
+                    whereClause = "user_id = ?",
+                    whereArgs = arrayOf(userId),
+                    insertSql = """
+                        INSERT INTO staff_offline_auth (
+                            user_id, company_id, outlet_id, username, full_name, role_code,
+                            token_version, pin_hash_scoped, max_offline_until, is_revoked, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
                     """.trimIndent(),
-                    arrayOf(
-                        s.getString("userId"),
-                        companyId,
-                        outletId,
-                        s.getString("username"),
-                        s.getString("fullName"),
-                        s.getString("roleCode"),
-                        s.optInt("tokenVersion", 1),
-                        s.getString("pinHashScoped"),
-                        s.getString("maxOfflineUntil"),
-                        if (s.optBoolean("isRevoked", false)) 1 else 0
-                    )
+                    insertArgs = arrayOf(userId, companyId, outletId, username, fullName, roleCode, tokenVer, pinHash, maxOffline, isRevoked),
+                    updateSql = """
+                        UPDATE staff_offline_auth SET
+                            role_code = ?, token_version = ?, pin_hash_scoped = ?,
+                            max_offline_until = ?, is_revoked = ?, updated_at = datetime('now')
+                        WHERE user_id = ?
+                    """.trimIndent(),
+                    updateArgs = arrayOf(roleCode, tokenVer, pinHash, maxOffline, isRevoked, userId)
                 )
             }
 
             for (i in 0 until tables.length()) {
                 val t = tables.getJSONObject(i)
-                driver.exec(
-                    """
-                    INSERT INTO restaurant_tables (id, company_id, table_number, name, billing_group_count, is_active)
-                    VALUES (?, ?, ?, ?, ?, 1)
-                    ON CONFLICT(id) DO UPDATE SET name = excluded.name, billing_group_count = excluded.billing_group_count
-                    """.trimIndent(),
-                    arrayOf(
-                        t.getString("id"),
-                        companyId,
-                        t.getInt("tableNumber"),
-                        t.optString("name", "Table ${t.getInt("tableNumber")}"),
-                        t.optInt("billingGroupCount", 1)
-                    )
+                val tId = t.getString("id")
+                val tNum = t.getInt("tableNumber")
+                val tName = t.optString("name", "Table $tNum")
+                val bgCount = t.optInt("billingGroupCount", 1)
+                driver.upsert(
+                    table = "restaurant_tables",
+                    whereClause = "id = ?",
+                    whereArgs = arrayOf(tId),
+                    insertSql = "INSERT INTO restaurant_tables (id, company_id, table_number, name, billing_group_count, is_active) VALUES (?, ?, ?, ?, ?, 1)",
+                    insertArgs = arrayOf(tId, companyId, tNum, tName, bgCount),
+                    updateSql = "UPDATE restaurant_tables SET name = ?, billing_group_count = ? WHERE id = ?",
+                    updateArgs = arrayOf(tName, bgCount, tId)
                 )
             }
         }

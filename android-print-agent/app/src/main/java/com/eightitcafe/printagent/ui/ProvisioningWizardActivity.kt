@@ -92,44 +92,105 @@ class ProvisioningWizardActivity : AppCompatActivity() {
                     ?: throw RuntimeException("No outlets returned by server.")
                 val outletId = outlets.getJSONObject(0).getString("id")
 
-                appendStep("4/6 Creating one-time enrollment token for outlet $outletId...")
-                val enrollTokenResp = client.createEnrollmentToken(baseUrl, jwt, outletId, gwName)
-                val token = enrollTokenResp.getString("enrollmentToken")
-
-                appendStep("5/6 Enrolling Android gateway & storing encrypted credential...")
-                val enrollCompanyId = enrollTokenResp.optString("companyId").takeIf { it.isNotBlank() }
-                val enrolled = client.enrollGateway(
-                    cloudBaseUrl = baseUrl,
-                    enrollmentToken = token,
-                    gatewayName = gwName,
-                    deviceFingerprint = "android-${UUID.randomUUID()}",
-                    companyId = enrollCompanyId,
-                    outletId = outletId
-                )
-                val gwObj = enrolled.optJSONObject("gateway")
-                val gatewayId = gwObj?.optString("id")?.takeIf { it.isNotBlank() } ?: enrolled.getString("gatewayId")
-                val credential = enrolled.getString("credential")
-                val companyId = gwObj?.optString("companyId")?.takeIf { it.isNotBlank() }
-                    ?: enrolled.optString("companyId").takeIf { it.isNotBlank() }
-                    ?: enrollCompanyId
-                    ?: throw RuntimeException("Missing companyId from gateway enrollment response")
-                val authGen = gwObj?.optLong("authorityGeneration", 1L) ?: enrolled.optLong("authorityGeneration", 1L)
-
                 val sp = getSharedPreferences("gateway_secrets", Context.MODE_PRIVATE)
-                sp.edit().putString("gateway_cloud_credential_enc", CredentialVault.encrypt(credential)).apply()
+                val existingEncCred = sp.getString("gateway_cloud_credential_enc", null)
+                val savedGwId = sp.getString("gateway_id", null)
+                val savedCompanyId = sp.getString("gateway_company_id", null)
+                val savedOutletId = sp.getString("gateway_outlet_id", null)
+                val savedAuthGen = sp.getLong("gateway_auth_gen", 1L)
 
-                appendStep("6/6 Downloading & verifying SHA-256 provisioning snapshot...")
-                val creds = GatewayCloudCredentials(baseUrl, gatewayId, credential, companyId, outletId)
-                val envelope = client.fetchProvisioningSnapshot(creds)
+                var resumedCreds: GatewayCloudCredentials? = null
+                var resumedAuthGen = savedAuthGen
+                var resumedEnvelope: org.json.JSONObject? = null
+
+                // Resume partial enrollment safely if encrypted credential already exists on this tablet
+                if (!existingEncCred.isNullOrBlank()) {
+                    try {
+                        val existingCred = CredentialVault.decrypt(existingEncCred)
+                        val recon = runCatching { client.fetchCloudReconciliation(baseUrl, jwt, outletId) }.getOrNull()
+                        val serverGw = recon?.optJSONObject("gateway")
+                        val candidateGwId = savedGwId?.takeIf { it.isNotBlank() }
+                            ?: serverGw?.optString("id")?.takeIf { it.isNotBlank() }
+                        val candidateCompanyId = savedCompanyId?.takeIf { it.isNotBlank() }
+                            ?: outlets.getJSONObject(0).optString("company_id").takeIf { it.isNotBlank() }
+                            ?: serverGw?.optString("company_id")?.takeIf { it.isNotBlank() }
+                        val candidateOutletId = savedOutletId?.takeIf { it.isNotBlank() } ?: outletId
+                        if (!existingCred.isNullOrBlank() && !candidateGwId.isNullOrBlank() && !candidateCompanyId.isNullOrBlank()) {
+                            appendStep("4/6 Resuming existing gateway registration $candidateGwId...")
+                            val candidateCreds = GatewayCloudCredentials(baseUrl, candidateGwId, existingCred, candidateCompanyId, candidateOutletId)
+                            val env = client.fetchProvisioningSnapshot(candidateCreds)
+                            resumedCreds = candidateCreds
+                            resumedAuthGen = serverGw?.optLong("authority_generation", savedAuthGen) ?: savedAuthGen
+                            resumedEnvelope = env
+                            sp.edit()
+                                .putString("gateway_id", candidateGwId)
+                                .putString("gateway_company_id", candidateCompanyId)
+                                .putString("gateway_outlet_id", candidateOutletId)
+                                .putLong("gateway_auth_gen", resumedAuthGen)
+                                .apply()
+                        }
+                    } catch (_: Exception) {
+                        resumedCreds = null
+                        resumedEnvelope = null
+                    }
+                }
+
+                val creds: GatewayCloudCredentials
+                val authGen: Long
+                val envelope: org.json.JSONObject
+                if (resumedCreds != null && resumedEnvelope != null) {
+                    creds = resumedCreds
+                    authGen = resumedAuthGen
+                    envelope = resumedEnvelope
+                    appendStep("5/6 Existing gateway credential verified — skipping duplicate enrollment.")
+                } else {
+                    appendStep("4/6 Creating one-time enrollment token for outlet $outletId...")
+                    val enrollTokenResp = client.createEnrollmentToken(baseUrl, jwt, outletId, gwName)
+                    val token = enrollTokenResp.getString("enrollmentToken")
+
+                    appendStep("5/6 Enrolling Android gateway & storing encrypted credential...")
+                    val enrollCompanyId = enrollTokenResp.optString("companyId").takeIf { it.isNotBlank() }
+                    val enrolled = client.enrollGateway(
+                        cloudBaseUrl = baseUrl,
+                        enrollmentToken = token,
+                        gatewayName = gwName,
+                        deviceFingerprint = "android-${UUID.randomUUID()}",
+                        companyId = enrollCompanyId,
+                        outletId = outletId
+                    )
+                    val gwObj = enrolled.optJSONObject("gateway")
+                    val gatewayId = gwObj?.optString("id")?.takeIf { it.isNotBlank() } ?: enrolled.getString("gatewayId")
+                    val credential = enrolled.getString("credential")
+                    val companyId = gwObj?.optString("companyId")?.takeIf { it.isNotBlank() }
+                        ?: enrolled.optString("companyId").takeIf { it.isNotBlank() }
+                        ?: enrollCompanyId
+                        ?: throw RuntimeException("Missing companyId from gateway enrollment response")
+                    authGen = gwObj?.optLong("authorityGeneration", 1L) ?: enrolled.optLong("authorityGeneration", 1L)
+
+                    sp.edit()
+                        .putString("gateway_cloud_credential_enc", CredentialVault.encrypt(credential))
+                        .putString("gateway_id", gatewayId)
+                        .putString("gateway_company_id", companyId)
+                        .putString("gateway_outlet_id", outletId)
+                        .putLong("gateway_auth_gen", authGen)
+                        .apply()
+
+                    creds = GatewayCloudCredentials(baseUrl, gatewayId, credential, companyId, outletId)
+                    appendStep("6/6 Downloading & verifying SHA-256 provisioning snapshot...")
+                    envelope = client.fetchProvisioningSnapshot(creds)
+                }
+
+                val snapHybridCfg = envelope.optJSONObject("snapshot")?.optJSONObject("hybridConfig")
+                val serverAuthorityMode = snapHybridCfg?.optString("authority_mode", "PROVISIONING")?.ifBlank { "PROVISIONING" } ?: "PROVISIONING"
                 val driver = AndroidGatewaySqlDriver(this@ProvisioningWizardActivity)
                 try {
                     GatewayMigrations.migrateUp(driver)
                     CloudBootstrapImporter(driver).importCloudProvisionEnvelope(
                         envelope = envelope,
                         cloudBaseUrl = baseUrl,
-                        gatewayId = gatewayId,
+                        gatewayId = creds.gatewayId,
                         authorityGeneration = authGen,
-                        authorityMode = "HYBRID_ACTIVE"
+                        authorityMode = serverAuthorityMode
                     )
                 } finally {
                     driver.close()

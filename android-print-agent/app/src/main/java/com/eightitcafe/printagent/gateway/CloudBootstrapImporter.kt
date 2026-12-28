@@ -12,6 +12,9 @@ import java.time.temporal.ChronoUnit
  * Validates and atomically imports cloud provisioning snapshots (/api/v1/sync/provision)
  * and incremental config pulls (/api/v1/sync/pull) into SQLite without ever overwriting
  * unsynchronized local transactions or issued historical invoices.
+ *
+ * Uses SQLite 3.22-compatible (Android 10 / API 29) transactional `upsert` helper
+ * rather than `ON CONFLICT ... DO UPDATE` (which requires SQLite 3.24.0+).
  */
 class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
 
@@ -83,31 +86,35 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
         }
 
         val nowIso = Instant.now().toString()
+        val outletName = outlet.optString("name", "Android POS Gateway")
+        val seriesPrefix = snapshot.optString("invoiceSeriesPrefix", gatewaySeries).ifBlank { gatewaySeries }
+        val cleanCloudUrl = cloudBaseUrl.trimEnd('/')
+
         driver.inImmediateTransaction {
-            driver.exec(
-                """
-                INSERT INTO gateway_state (
-                    id, gateway_id, company_id, outlet_id, gateway_name, gateway_series,
-                    cloud_base_url, authority_generation, config_version, authority_mode, updated_at
-                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    gateway_id = excluded.gateway_id,
-                    company_id = excluded.company_id,
-                    outlet_id = excluded.outlet_id,
-                    gateway_name = excluded.gateway_name,
-                    gateway_series = excluded.gateway_series,
-                    cloud_base_url = excluded.cloud_base_url,
-                    authority_generation = excluded.authority_generation,
-                    config_version = excluded.config_version,
-                    authority_mode = excluded.authority_mode,
-                    updated_at = excluded.updated_at
+            driver.upsert(
+                table = "gateway_state",
+                whereClause = "id = 1",
+                whereArgs = emptyArray(),
+                insertSql = """
+                    INSERT INTO gateway_state (
+                        id, gateway_id, company_id, outlet_id, gateway_name, gateway_series,
+                        cloud_base_url, authority_generation, config_version, authority_mode, updated_at
+                    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """.trimIndent(),
-                arrayOf(
-                    gatewayId, companyId, outletId,
-                    outlet.optString("name", "Android POS Gateway"),
-                    snapshot.optString("invoiceSeriesPrefix", gatewaySeries).ifBlank { gatewaySeries },
-                    cloudBaseUrl.trimEnd('/'),
-                    authorityGeneration, configVersion, authorityMode, nowIso
+                insertArgs = arrayOf(
+                    gatewayId, companyId, outletId, outletName, seriesPrefix,
+                    cleanCloudUrl, authorityGeneration, configVersion, authorityMode, nowIso
+                ),
+                updateSql = """
+                    UPDATE gateway_state SET
+                        gateway_id = ?, company_id = ?, outlet_id = ?, gateway_name = ?,
+                        gateway_series = ?, cloud_base_url = ?, authority_generation = ?,
+                        config_version = ?, authority_mode = ?, updated_at = ?
+                    WHERE id = 1
+                """.trimIndent(),
+                updateArgs = arrayOf(
+                    gatewayId, companyId, outletId, outletName, seriesPrefix,
+                    cleanCloudUrl, authorityGeneration, configVersion, authorityMode, nowIso
                 )
             )
 
@@ -116,15 +123,14 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
 
             val cp = snapshot.optJSONObject("syncCheckpoint")
             val lastSeq = cp?.optLong("last_contiguous_seq", 0L) ?: 0L
-            driver.exec(
-                """
-                INSERT INTO sync_checkpoints (gateway_id, last_acknowledged_seq, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(gateway_id) DO UPDATE SET
-                    last_acknowledged_seq = MAX(sync_checkpoints.last_acknowledged_seq, excluded.last_acknowledged_seq),
-                    updated_at = excluded.updated_at
-                """.trimIndent(),
-                arrayOf(gatewayId, lastSeq, nowIso)
+            driver.upsert(
+                table = "sync_checkpoints",
+                whereClause = "gateway_id = ?",
+                whereArgs = arrayOf(gatewayId),
+                insertSql = "INSERT INTO sync_checkpoints (gateway_id, last_acknowledged_seq, updated_at) VALUES (?, ?, ?)",
+                insertArgs = arrayOf(gatewayId, lastSeq, nowIso),
+                updateSql = "UPDATE sync_checkpoints SET last_acknowledged_seq = MAX(last_acknowledged_seq, ?), updated_at = ? WHERE gateway_id = ?",
+                updateArgs = arrayOf(lastSeq, nowIso, gatewayId)
             )
         }
     }
@@ -150,214 +156,289 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
         val brands = snapshot.optJSONArray("brands") ?: JSONArray()
         for (i in 0 until brands.length()) {
             val b = brands.getJSONObject(i)
-            driver.exec(
-                """
-                INSERT INTO brands (id, company_id, name, code, is_active) VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET name = excluded.name, code = excluded.code, is_active = excluded.is_active
-                """.trimIndent(),
-                arrayOf(b.getString("id"), companyId, b.getString("name"), b.optString("code", "BR"), if (b.optBoolean("is_active", true)) 1 else 0)
+            val id = b.getString("id")
+            val name = b.getString("name")
+            val code = b.optString("code", "BR")
+            val active = if (b.optBoolean("is_active", true)) 1 else 0
+            driver.upsert(
+                table = "brands",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = "INSERT INTO brands (id, company_id, name, code, is_active) VALUES (?, ?, ?, ?, ?)",
+                insertArgs = arrayOf(id, companyId, name, code, active),
+                updateSql = "UPDATE brands SET name = ?, code = ?, is_active = ? WHERE id = ?",
+                updateArgs = arrayOf(name, code, active, id)
             )
         }
 
         val cats = snapshot.optJSONArray("categories") ?: JSONArray()
         for (i in 0 until cats.length()) {
             val c = cats.getJSONObject(i)
+            val id = c.getString("id")
             val brandId = c.optString("brand_id", if (brands.length() > 0) brands.getJSONObject(0).getString("id") else "default-brand")
-            driver.exec(
-                """
-                INSERT INTO categories (id, company_id, brand_id, name, is_active) VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET name = excluded.name, is_active = excluded.is_active
-                """.trimIndent(),
-                arrayOf(c.getString("id"), companyId, brandId, c.getString("name"), if (c.optBoolean("is_active", true)) 1 else 0)
+            val name = c.getString("name")
+            val active = if (c.optBoolean("is_active", true)) 1 else 0
+            driver.upsert(
+                table = "categories",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = "INSERT INTO categories (id, company_id, brand_id, name, is_active) VALUES (?, ?, ?, ?, ?)",
+                insertArgs = arrayOf(id, companyId, brandId, name, active),
+                updateSql = "UPDATE categories SET name = ?, is_active = ? WHERE id = ?",
+                updateArgs = arrayOf(name, active, id)
             )
         }
 
         val taxes = snapshot.optJSONArray("taxRates") ?: JSONArray()
         for (i in 0 until taxes.length()) {
             val t = taxes.getJSONObject(i)
+            val id = t.getString("id")
+            val name = t.getString("name")
             val rateBps = if (t.has("rate_bps")) t.getInt("rate_bps")
             else (BigDecimal(t.optString("rate_percentage", "0")).multiply(BigDecimal(100))).toInt()
-            driver.exec(
-                """
-                INSERT INTO tax_rates (id, company_id, name, rate_bps, is_inclusive, is_active) VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET name = excluded.name, rate_bps = excluded.rate_bps, is_inclusive = excluded.is_inclusive, is_active = excluded.is_active
-                """.trimIndent(),
-                arrayOf(t.getString("id"), companyId, t.getString("name"), rateBps, if (t.optBoolean("is_inclusive", false)) 1 else 0, if (t.optBoolean("is_active", true)) 1 else 0)
+            val inclusive = if (t.optBoolean("is_inclusive", false)) 1 else 0
+            val active = if (t.optBoolean("is_active", true)) 1 else 0
+            driver.upsert(
+                table = "tax_rates",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = "INSERT INTO tax_rates (id, company_id, name, rate_bps, is_inclusive, is_active) VALUES (?, ?, ?, ?, ?, ?)",
+                insertArgs = arrayOf(id, companyId, name, rateBps, inclusive, active),
+                updateSql = "UPDATE tax_rates SET name = ?, rate_bps = ?, is_inclusive = ?, is_active = ? WHERE id = ?",
+                updateArgs = arrayOf(name, rateBps, inclusive, active, id)
             )
         }
 
         val products = snapshot.optJSONArray("products") ?: JSONArray()
         for (i in 0 until products.length()) {
             val p = products.getJSONObject(i)
+            val id = p.getString("id")
             val pricePaise = if (p.has("base_price_paise")) p.getLong("base_price_paise")
             else BigDecimal(p.optString("base_price", p.optString("selling_price", "0"))).multiply(BigDecimal(100)).toLong()
             val brandId = p.optString("brand_id", if (brands.length() > 0) brands.getJSONObject(0).getString("id") else "default-brand")
             val catId = p.optString("category_id", if (cats.length() > 0) cats.getJSONObject(0).getString("id") else "default-cat")
             val taxId = if (p.has("tax_rate_id") && !p.isNull("tax_rate_id")) p.getString("tax_rate_id") else null
-            driver.exec(
-                """
-                INSERT INTO products (id, company_id, brand_id, category_id, tax_rate_id, sku, name, base_price_paise, is_kot_eligible, is_active)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    name = excluded.name,
-                    base_price_paise = excluded.base_price_paise,
-                    tax_rate_id = COALESCE(excluded.tax_rate_id, products.tax_rate_id),
-                    is_active = excluded.is_active
+            val sku = p.optString("sku", "")
+            val name = p.getString("name")
+            val kotEligible = if (p.optBoolean("is_kitchen_item", p.optBoolean("is_kot_eligible", true))) 1 else 0
+            val active = if (p.optBoolean("is_active", true)) 1 else 0
+            driver.upsert(
+                table = "products",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = """
+                    INSERT INTO products (id, company_id, brand_id, category_id, tax_rate_id, sku, name, base_price_paise, is_kot_eligible, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """.trimIndent(),
-                arrayOf(
-                    p.getString("id"), companyId, brandId, catId, taxId,
-                    p.optString("sku", ""), p.getString("name"), pricePaise,
-                    if (p.optBoolean("is_kitchen_item", p.optBoolean("is_kot_eligible", true))) 1 else 0,
-                    if (p.optBoolean("is_active", true)) 1 else 0
-                )
+                insertArgs = arrayOf(id, companyId, brandId, catId, taxId, sku, name, pricePaise, kotEligible, active),
+                updateSql = """
+                    UPDATE products SET
+                        name = ?, base_price_paise = ?,
+                        tax_rate_id = COALESCE(?, tax_rate_id),
+                        is_active = ?
+                    WHERE id = ?
+                """.trimIndent(),
+                updateArgs = arrayOf(name, pricePaise, taxId, active, id)
             )
         }
 
         val tables = snapshot.optJSONArray("restaurantTables") ?: snapshot.optJSONArray("tables") ?: JSONArray()
         for (i in 0 until tables.length()) {
             val rt = tables.getJSONObject(i)
-            driver.exec(
-                """
-                INSERT INTO restaurant_tables (id, company_id, table_number, name, billing_group_count, is_active)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET name = excluded.name, billing_group_count = excluded.billing_group_count, is_active = excluded.is_active
-                """.trimIndent(),
-                arrayOf(rt.getString("id"), companyId, rt.getInt("table_number"), rt.optString("name", "Table ${rt.getInt("table_number")}"), rt.optInt("billing_group_count", 1), if (rt.optBoolean("is_active", true)) 1 else 0)
+            val id = rt.getString("id")
+            val tNum = rt.getInt("table_number")
+            val name = rt.optString("name", "Table $tNum")
+            val bgCount = rt.optInt("billing_group_count", 1)
+            val active = if (rt.optBoolean("is_active", true)) 1 else 0
+            driver.upsert(
+                table = "restaurant_tables",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = "INSERT INTO restaurant_tables (id, company_id, table_number, name, billing_group_count, is_active) VALUES (?, ?, ?, ?, ?, ?)",
+                insertArgs = arrayOf(id, companyId, tNum, name, bgCount, active),
+                updateSql = "UPDATE restaurant_tables SET name = ?, billing_group_count = ?, is_active = ? WHERE id = ?",
+                updateArgs = arrayOf(name, bgCount, active, id)
             )
         }
 
         val bgs = snapshot.optJSONArray("tableBillingGroups") ?: JSONArray()
         for (i in 0 until bgs.length()) {
             val bg = bgs.getJSONObject(i)
-            driver.exec(
-                """
-                INSERT INTO table_billing_groups (id, company_id, table_id, group_index, group_suffix, display_label, is_active)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET display_label = excluded.display_label, is_active = excluded.is_active
-                """.trimIndent(),
-                arrayOf(bg.getString("id"), companyId, bg.getString("table_id"), bg.getInt("group_index"), bg.optString("group_suffix", ""), bg.getString("display_label"), if (bg.optBoolean("is_active", true)) 1 else 0)
+            val id = bg.getString("id")
+            val tableId = bg.getString("table_id")
+            val groupIdx = bg.getInt("group_index")
+            val suffix = bg.optString("group_suffix", "")
+            val label = bg.getString("display_label")
+            val active = if (bg.optBoolean("is_active", true)) 1 else 0
+            driver.upsert(
+                table = "table_billing_groups",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = "INSERT INTO table_billing_groups (id, company_id, table_id, group_index, group_suffix, display_label, is_active) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                insertArgs = arrayOf(id, companyId, tableId, groupIdx, suffix, label, active),
+                updateSql = "UPDATE table_billing_groups SET display_label = ?, is_active = ? WHERE id = ?",
+                updateArgs = arrayOf(label, active, id)
             )
         }
 
         val printers = snapshot.optJSONArray("printers") ?: JSONArray()
         for (i in 0 until printers.length()) {
             val pr = printers.getJSONObject(i)
-            driver.exec(
-                """
-                INSERT INTO printers (id, company_id, printer_code, printer_name, printer_role, connection_type, ip_address, port, is_active)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET printer_name = excluded.printer_name, ip_address = excluded.ip_address, port = excluded.port, is_active = excluded.is_active
-                """.trimIndent(),
-                arrayOf(pr.getString("id"), companyId, pr.getString("printer_code"), pr.getString("printer_name"), pr.getString("printer_role"), pr.optString("connection_type", "TCP_IP"), pr.getString("ip_address"), pr.optInt("port", 9100), if (pr.optBoolean("is_active", true)) 1 else 0)
+            val id = pr.getString("id")
+            val code = pr.getString("printer_code")
+            val name = pr.getString("printer_name")
+            val role = pr.getString("printer_role")
+            val connType = pr.optString("connection_type", "TCP_IP")
+            val ip = pr.getString("ip_address")
+            val port = pr.optInt("port", 9100)
+            val active = if (pr.optBoolean("is_active", true)) 1 else 0
+            driver.upsert(
+                table = "printers",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = "INSERT INTO printers (id, company_id, printer_code, printer_name, printer_role, connection_type, ip_address, port, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                insertArgs = arrayOf(id, companyId, code, name, role, connType, ip, port, active),
+                updateSql = "UPDATE printers SET printer_name = ?, ip_address = ?, port = ?, is_active = ? WHERE id = ?",
+                updateArgs = arrayOf(name, ip, port, active, id)
             )
         }
 
         val expCats = snapshot.optJSONArray("expenseCategories") ?: JSONArray()
         for (i in 0 until expCats.length()) {
             val ec = expCats.getJSONObject(i)
-            driver.exec(
-                """
-                INSERT INTO expense_categories (id, company_id, code, name, expense_class, is_active)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET name = excluded.name, is_active = excluded.is_active
-                """.trimIndent(),
-                arrayOf(ec.getString("id"), companyId, ec.optString("code", "EXP"), ec.getString("name"), ec.optString("expense_class", "OPERATING"), if (ec.optBoolean("is_active", true)) 1 else 0)
+            val id = ec.getString("id")
+            val code = ec.optString("code", "EXP")
+            val name = ec.getString("name")
+            val expClass = ec.optString("expense_class", "OPERATING")
+            val active = if (ec.optBoolean("is_active", true)) 1 else 0
+            driver.upsert(
+                table = "expense_categories",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = "INSERT INTO expense_categories (id, company_id, code, name, expense_class, is_active) VALUES (?, ?, ?, ?, ?, ?)",
+                insertArgs = arrayOf(id, companyId, code, name, expClass, active),
+                updateSql = "UPDATE expense_categories SET name = ?, is_active = ? WHERE id = ?",
+                updateArgs = arrayOf(name, active, id)
             )
         }
 
         val sups = snapshot.optJSONArray("suppliers") ?: JSONArray()
         for (i in 0 until sups.length()) {
             val s = sups.getJSONObject(i)
-            driver.exec(
-                """
-                INSERT INTO suppliers (id, company_id, code, name, is_active)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET code = excluded.code, name = excluded.name, is_active = excluded.is_active
-                """.trimIndent(),
-                arrayOf(
-                    s.getString("id"),
-                    companyId,
-                    s.optString("code", "SUP"),
-                    s.getString("name"),
-                    if (s.optBoolean("is_active", true)) 1 else 0
-                )
+            val id = s.getString("id")
+            val code = s.optString("code", "SUP")
+            val name = s.getString("name")
+            val active = if (s.optBoolean("is_active", true)) 1 else 0
+            driver.upsert(
+                table = "suppliers",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = "INSERT INTO suppliers (id, company_id, code, name, is_active) VALUES (?, ?, ?, ?, ?)",
+                insertArgs = arrayOf(id, companyId, code, name, active),
+                updateSql = "UPDATE suppliers SET code = ?, name = ?, is_active = ? WHERE id = ?",
+                updateArgs = arrayOf(code, name, active, id)
             )
         }
 
         val locs = snapshot.optJSONArray("stockLocations") ?: JSONArray()
         for (i in 0 until locs.length()) {
             val loc = locs.getJSONObject(i)
-            driver.exec(
-                """
-                INSERT INTO stock_locations (id, company_id, outlet_id, code, name, is_default, is_active)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET name = excluded.name, is_default = excluded.is_default, is_active = excluded.is_active
-                """.trimIndent(),
-                arrayOf(loc.getString("id"), companyId, loc.optString("outlet_id", ""), loc.optString("code", "LOC"), loc.getString("name"), if (loc.optBoolean("is_default", false)) 1 else 0, if (loc.optBoolean("is_active", true)) 1 else 0)
+            val id = loc.getString("id")
+            val outletId = loc.optString("outlet_id", "")
+            val code = loc.optString("code", "LOC")
+            val name = loc.getString("name")
+            val isDefault = if (loc.optBoolean("is_default", false)) 1 else 0
+            val active = if (loc.optBoolean("is_active", true)) 1 else 0
+            driver.upsert(
+                table = "stock_locations",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = "INSERT INTO stock_locations (id, company_id, outlet_id, code, name, is_default, is_active) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                insertArgs = arrayOf(id, companyId, outletId, code, name, isDefault, active),
+                updateSql = "UPDATE stock_locations SET name = ?, is_default = ?, is_active = ? WHERE id = ?",
+                updateArgs = arrayOf(name, isDefault, active, id)
             )
         }
 
         val invItems = snapshot.optJSONArray("inventoryItems") ?: JSONArray()
         for (i in 0 until invItems.length()) {
             val ii = invItems.getJSONObject(i)
+            val id = ii.getString("id")
+            val sku = ii.optString("sku", "INV")
+            val name = ii.getString("name")
+            val itemType = ii.optString("item_type", "RAW_INGREDIENT")
             val costMicros = if (ii.has("current_cost_micros")) ii.getLong("current_cost_micros")
             else BigDecimal(ii.optString("current_cost", "0")).multiply(BigDecimal(10000)).toLong()
             val minMillis = if (ii.has("minimum_stock_millis")) ii.getLong("minimum_stock_millis")
             else BigDecimal(ii.optString("minimum_stock_level", "0")).multiply(BigDecimal(1000)).toLong()
-            driver.exec(
-                """
-                INSERT INTO inventory_items (id, company_id, sku, name, item_type, current_cost_micros, minimum_stock_millis, is_active)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET name = excluded.name, current_cost_micros = excluded.current_cost_micros, is_active = excluded.is_active
-                """.trimIndent(),
-                arrayOf(ii.getString("id"), companyId, ii.optString("sku", "INV"), ii.getString("name"), ii.optString("item_type", "RAW_INGREDIENT"), costMicros, minMillis, if (ii.optBoolean("is_active", true)) 1 else 0)
+            val active = if (ii.optBoolean("is_active", true)) 1 else 0
+            driver.upsert(
+                table = "inventory_items",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = "INSERT INTO inventory_items (id, company_id, sku, name, item_type, current_cost_micros, minimum_stock_millis, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                insertArgs = arrayOf(id, companyId, sku, name, itemType, costMicros, minMillis, active),
+                updateSql = "UPDATE inventory_items SET name = ?, current_cost_micros = ?, is_active = ? WHERE id = ?",
+                updateArgs = arrayOf(name, costMicros, active, id)
             )
         }
 
         val recs = snapshot.optJSONArray("productRecipes") ?: snapshot.optJSONArray("recipes") ?: JSONArray()
         for (i in 0 until recs.length()) {
             val r = recs.getJSONObject(i)
-            driver.exec(
-                """
-                INSERT INTO product_recipes (id, company_id, product_id, version, is_active)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET is_active = excluded.is_active
-                """.trimIndent(),
-                arrayOf(r.getString("id"), companyId, r.getString("product_id"), r.optInt("version", 1), if (r.optBoolean("is_active", true)) 1 else 0)
+            val id = r.getString("id")
+            val productId = r.getString("product_id")
+            val ver = r.optInt("version", 1)
+            val active = if (r.optBoolean("is_active", true)) 1 else 0
+            driver.upsert(
+                table = "product_recipes",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = "INSERT INTO product_recipes (id, company_id, product_id, version, is_active) VALUES (?, ?, ?, ?, ?)",
+                insertArgs = arrayOf(id, companyId, productId, ver, active),
+                updateSql = "UPDATE product_recipes SET is_active = ? WHERE id = ?",
+                updateArgs = arrayOf(active, id)
             )
         }
 
         val rComps = snapshot.optJSONArray("recipeComponents") ?: JSONArray()
         for (i in 0 until rComps.length()) {
             val rc = rComps.getJSONObject(i)
+            val id = rc.getString("id")
+            val recipeId = rc.getString("recipe_id")
+            val invId = rc.getString("inventory_item_id")
             val qtyMillis = if (rc.has("quantity_millis")) rc.getLong("quantity_millis")
             else BigDecimal(rc.optString("quantity_base", "0")).multiply(BigDecimal(1000)).toLong()
-            driver.exec(
-                """
-                INSERT INTO recipe_components (id, recipe_id, inventory_item_id, quantity_millis)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET quantity_millis = excluded.quantity_millis
-                """.trimIndent(),
-                arrayOf(rc.getString("id"), rc.getString("recipe_id"), rc.getString("inventory_item_id"), qtyMillis)
+            driver.upsert(
+                table = "recipe_components",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = "INSERT INTO recipe_components (id, recipe_id, inventory_item_id, quantity_millis) VALUES (?, ?, ?, ?)",
+                insertArgs = arrayOf(id, recipeId, invId, qtyMillis),
+                updateSql = "UPDATE recipe_components SET quantity_millis = ? WHERE id = ?",
+                updateArgs = arrayOf(qtyMillis, id)
             )
         }
 
         val balances = snapshot.optJSONArray("stockBalances") ?: JSONArray()
         for (i in 0 until balances.length()) {
             val sb = balances.getJSONObject(i)
+            val id = sb.getString("id")
+            val invId = sb.getString("inventory_item_id")
+            val locId = sb.getString("location_id")
             val onHandMillis = if (sb.has("quantity_on_hand_millis")) sb.getLong("quantity_on_hand_millis")
             else BigDecimal(sb.optString("quantity_on_hand", "0")).multiply(BigDecimal(1000)).toLong()
             val resMillis = if (sb.has("reserved_quantity_millis")) sb.getLong("reserved_quantity_millis")
             else BigDecimal(sb.optString("reserved_quantity", "0")).multiply(BigDecimal(1000)).toLong()
             val avgCost = if (sb.has("average_cost_micros")) sb.getLong("average_cost_micros")
             else BigDecimal(sb.optString("average_cost", "0")).multiply(BigDecimal(10000)).toLong()
-            driver.exec(
-                """
-                INSERT INTO stock_balances (id, company_id, inventory_item_id, location_id, quantity_on_hand_millis, reserved_quantity_millis, average_cost_micros, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(company_id, inventory_item_id, location_id) DO NOTHING
-                """.trimIndent(),
-                arrayOf(sb.getString("id"), companyId, sb.getString("inventory_item_id"), sb.getString("location_id"), onHandMillis, resMillis, avgCost, nowIso)
+            driver.upsert(
+                table = "stock_balances",
+                whereClause = "company_id = ? AND inventory_item_id = ? AND location_id = ?",
+                whereArgs = arrayOf(companyId, invId, locId),
+                insertSql = "INSERT INTO stock_balances (id, company_id, inventory_item_id, location_id, quantity_on_hand_millis, reserved_quantity_millis, average_cost_micros, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                insertArgs = arrayOf(id, companyId, invId, locId, onHandMillis, resMillis, avgCost, nowIso),
+                updateSql = null
             )
         }
     }
@@ -387,25 +468,26 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
             val isRevoked = if (userInactive || a.optBoolean("is_revoked", false) || !a.isNull("revoked_at")) 1 else 0
             val pinHash = a.optString("pin_hash_scoped", "")
             val permsJson = (u?.optJSONArray("permissions") ?: a.optJSONArray("permissions") ?: JSONArray()).toString()
-            driver.exec(
-                """
-                INSERT INTO staff_offline_auth (
-                    user_id, company_id, outlet_id, username, full_name, role_code,
-                    token_version, pin_hash_scoped, password_hash, permissions_json, max_offline_until, is_revoked, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
-                ON CONFLICT(user_id) DO UPDATE SET
-                    username = excluded.username,
-                    full_name = excluded.full_name,
-                    role_code = excluded.role_code,
-                    token_version = excluded.token_version,
-                    permissions_json = excluded.permissions_json,
-                    max_offline_until = excluded.max_offline_until,
-                    is_revoked = excluded.is_revoked,
-                    pin_hash_scoped = CASE WHEN excluded.pin_hash_scoped != '' THEN excluded.pin_hash_scoped ELSE staff_offline_auth.pin_hash_scoped END,
-                    password_hash = NULL,
-                    updated_at = excluded.updated_at
+            driver.upsert(
+                table = "staff_offline_auth",
+                whereClause = "user_id = ?",
+                whereArgs = arrayOf(userId),
+                insertSql = """
+                    INSERT INTO staff_offline_auth (
+                        user_id, company_id, outlet_id, username, full_name, role_code,
+                        token_version, pin_hash_scoped, password_hash, permissions_json, max_offline_until, is_revoked, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
                 """.trimIndent(),
-                arrayOf(userId, companyId, outletId, username, fullName, roleCode, tokenVersion, pinHash, permsJson, maxOffline, isRevoked, nowIso)
+                insertArgs = arrayOf(userId, companyId, outletId, username, fullName, roleCode, tokenVersion, pinHash, permsJson, maxOffline, isRevoked, nowIso),
+                updateSql = """
+                    UPDATE staff_offline_auth SET
+                        username = ?, full_name = ?, role_code = ?, token_version = ?,
+                        permissions_json = ?, max_offline_until = ?, is_revoked = ?,
+                        pin_hash_scoped = CASE WHEN ? != '' THEN ? ELSE pin_hash_scoped END,
+                        password_hash = NULL, updated_at = ?
+                    WHERE user_id = ?
+                """.trimIndent(),
+                updateArgs = arrayOf(username, fullName, roleCode, tokenVersion, permsJson, maxOffline, isRevoked, pinHash, pinHash, nowIso, userId)
             )
         }
 
@@ -421,24 +503,25 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
             val tokenVersion = u.optInt("token_version", 1)
             val isRevoked = if (u.optBoolean("is_active", true)) 0 else 1
             val permsJson = (u.optJSONArray("permissions") ?: JSONArray()).toString()
-            driver.exec(
-                """
-                INSERT INTO staff_offline_auth (
-                    user_id, company_id, outlet_id, username, full_name, role_code,
-                    token_version, pin_hash_scoped, password_hash, permissions_json, max_offline_until, is_revoked, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, '', NULL, ?, ?, ?, ?)
-                ON CONFLICT(user_id) DO UPDATE SET
-                    username = excluded.username,
-                    full_name = excluded.full_name,
-                    role_code = excluded.role_code,
-                    token_version = excluded.token_version,
-                    permissions_json = excluded.permissions_json,
-                    password_hash = NULL,
-                    max_offline_until = excluded.max_offline_until,
-                    is_revoked = excluded.is_revoked,
-                    updated_at = excluded.updated_at
+            driver.upsert(
+                table = "staff_offline_auth",
+                whereClause = "user_id = ?",
+                whereArgs = arrayOf(userId),
+                insertSql = """
+                    INSERT INTO staff_offline_auth (
+                        user_id, company_id, outlet_id, username, full_name, role_code,
+                        token_version, pin_hash_scoped, password_hash, permissions_json, max_offline_until, is_revoked, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, '', NULL, ?, ?, ?, ?)
                 """.trimIndent(),
-                arrayOf(userId, companyId, outletId, username, fullName, roleCode, tokenVersion, permsJson, defaultExpiry, isRevoked, nowIso)
+                insertArgs = arrayOf(userId, companyId, outletId, username, fullName, roleCode, tokenVersion, permsJson, defaultExpiry, isRevoked, nowIso),
+                updateSql = """
+                    UPDATE staff_offline_auth SET
+                        username = ?, full_name = ?, role_code = ?, token_version = ?,
+                        permissions_json = ?, password_hash = NULL,
+                        max_offline_until = ?, is_revoked = ?, updated_at = ?
+                    WHERE user_id = ?
+                """.trimIndent(),
+                updateArgs = arrayOf(username, fullName, roleCode, tokenVersion, permsJson, defaultExpiry, isRevoked, nowIso, userId)
             )
         }
     }

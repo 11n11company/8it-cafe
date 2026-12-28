@@ -108,15 +108,14 @@ class AndroidSyncWorker(
                         }
                     }
                     if (ackSeq > 0L) {
-                        driver.exec(
-                            """
-                            INSERT INTO sync_checkpoints (gateway_id, last_acknowledged_seq, updated_at)
-                            VALUES (?, ?, ?)
-                            ON CONFLICT(gateway_id) DO UPDATE SET
-                                last_acknowledged_seq = MAX(sync_checkpoints.last_acknowledged_seq, excluded.last_acknowledged_seq),
-                                updated_at = excluded.updated_at
-                            """.trimIndent(),
-                            arrayOf(creds.gatewayId, ackSeq, nowIso)
+                        driver.upsert(
+                            table = "sync_checkpoints",
+                            whereClause = "gateway_id = ?",
+                            whereArgs = arrayOf(creds.gatewayId),
+                            insertSql = "INSERT INTO sync_checkpoints (gateway_id, last_acknowledged_seq, updated_at) VALUES (?, ?, ?)",
+                            insertArgs = arrayOf(creds.gatewayId, ackSeq, nowIso),
+                            updateSql = "UPDATE sync_checkpoints SET last_acknowledged_seq = MAX(last_acknowledged_seq, ?), updated_at = ? WHERE gateway_id = ?",
+                            updateArgs = arrayOf(ackSeq, nowIso, creds.gatewayId)
                         )
                     }
                     driver.exec("UPDATE gateway_state SET last_sync_at = ?, updated_at = ? WHERE id = 1", arrayOf(nowIso, nowIso))

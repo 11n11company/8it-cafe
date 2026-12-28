@@ -21,6 +21,30 @@ interface GatewaySqlDriver {
     fun close()
 }
 
+/**
+ * SQLite 3.22-compatible (Android 10 / API 29) transactional upsert helper.
+ * Avoids `ON CONFLICT ... DO UPDATE` (added in SQLite 3.24.0) and avoids
+ * `INSERT OR REPLACE` (which deletes rows and breaks ON DELETE RESTRICT FKs).
+ */
+fun GatewaySqlDriver.upsert(
+    table: String,
+    whereClause: String,
+    whereArgs: Array<Any?>,
+    insertSql: String,
+    insertArgs: Array<Any?>,
+    updateSql: String? = null,
+    updateArgs: Array<Any?> = emptyArray()
+) {
+    val exists = query("SELECT 1 FROM $table WHERE $whereClause LIMIT 1", whereArgs).isNotEmpty()
+    if (exists) {
+        if (updateSql != null) {
+            exec(updateSql, updateArgs)
+        }
+    } else {
+        exec(insertSql, insertArgs)
+    }
+}
+
 class AndroidGatewaySqlDriver(context: Context, dbName: String = "eightit_gateway.db") :
     SQLiteOpenHelper(context, dbName, null, 1), GatewaySqlDriver {
 

@@ -42,7 +42,17 @@ class SeamlessHybridAuthAndRoutingTest {
     private val outletId = "c6822537-fa56-4b00-a275-c955676611f5"
 
     private class JdbcDriver(private val conn: Connection, private val path: String) : GatewaySqlDriver {
+        private fun assertSqlite322Compatible(sql: String) {
+            val upper = sql.uppercase()
+            if (upper.contains("ON CONFLICT") || upper.contains("DO UPDATE") || upper.contains("DO NOTHING") ||
+                upper.contains("RETURNING ") || upper.contains("DROP COLUMN")
+            ) {
+                throw java.sql.SQLException("""[SQLITE_ERROR] near "ON": syntax error (blocked pre-3.24 SQLite syntax in: $sql)""")
+            }
+        }
+
         override fun exec(sql: String, args: Array<Any?>) {
+            assertSqlite322Compatible(sql)
             conn.prepareStatement(sql).use { st ->
                 args.forEachIndexed { idx, v -> st.setObject(idx + 1, v) }
                 st.executeUpdate()
@@ -50,6 +60,7 @@ class SeamlessHybridAuthAndRoutingTest {
         }
 
         override fun query(sql: String, args: Array<Any?>): List<Map<String, Any?>> {
+            assertSqlite322Compatible(sql)
             conn.prepareStatement(sql).use { st ->
                 args.forEachIndexed { idx, v -> st.setObject(idx + 1, v) }
                 st.executeQuery().use { rs ->
@@ -354,5 +365,54 @@ class SeamlessHybridAuthAndRoutingTest {
             """{"username":"new_cashier_1","password":"NewCashier@2026"}"""
         )
         assertEquals(401, revokedLoginCode)
+    }
+
+    @Test
+    fun repeatedProvisioningImportPreservesExistingStockBalancesAndForeignKeysUnderSqlite322Guard() {
+        // Seed local stock_balance row to ensure re-import does NOT overwrite or delete it
+        driver.exec(
+            "INSERT INTO inventory_items (id, company_id, sku, name, item_type, current_cost_micros, minimum_stock_millis, is_active) VALUES ('inv-1', ?, 'BEAN', 'Coffee Beans', 'RAW_INGREDIENT', 50000, 1000, 1)",
+            arrayOf(companyId)
+        )
+        driver.exec(
+            "INSERT INTO stock_balances (id, company_id, inventory_item_id, location_id, quantity_on_hand_millis, reserved_quantity_millis, average_cost_micros, updated_at) VALUES ('sb-local', ?, 'inv-1', 'loc-1', 9000, 1000, 50000, datetime('now'))",
+            arrayOf(companyId)
+        )
+
+        val snapshot = JSONObject().apply {
+            put("company", JSONObject().put("id", companyId).put("legal_name", "8it Pilot Cafe"))
+            put("outlet", JSONObject().put("id", outletId).put("name", "Main Outlet"))
+            put("brands", JSONArray().put(JSONObject().put("id", "b1").put("name", "8it Cafe Updated").put("code", "CAFE")))
+            put("categories", JSONArray().put(JSONObject().put("id", "c1").put("brand_id", "b1").put("name", "Coffee")))
+            put("products", JSONArray().put(
+                JSONObject().put("id", "p1").put("brand_id", "b1").put("category_id", "c1").put("tax_rate_id", "tax1")
+                    .put("name", "Cappuccino").put("base_price_paise", 16000)
+            ))
+            put("inventoryItems", JSONArray().put(
+                JSONObject().put("id", "inv-1").put("sku", "BEAN").put("name", "Coffee Beans").put("current_cost_micros", 55000)
+            ))
+            put("stockBalances", JSONArray().put(
+                JSONObject().put("id", "sb-cloud").put("inventory_item_id", "inv-1").put("location_id", "loc-1")
+                    .put("quantity_on_hand_millis", 5000).put("reserved_quantity_millis", 0).put("average_cost_micros", 55000)
+            ))
+        }
+        val sha = CloudBootstrapImporter.sha256Hex(CloudBootstrapImporter.stableStringify(snapshot).toByteArray(StandardCharsets.UTF_8))
+        val envelope = JSONObject().apply {
+            put("snapshotSha256", sha)
+            put("configVersion", 2)
+            put("snapshot", snapshot)
+        }
+
+        CloudBootstrapImporter(driver).importCloudProvisionEnvelope(
+            envelope = envelope,
+            cloudBaseUrl = "https://8it-cafe-production.up.railway.app",
+            gatewayId = "gw-seamless-test",
+            authorityMode = "PROVISIONING"
+        )
+
+        val brandName = driver.query("SELECT name FROM brands WHERE id = 'b1'")[0]["name"] as String
+        assertEquals("8it Cafe Updated", brandName)
+        val localQty = (driver.query("SELECT quantity_on_hand_millis FROM stock_balances WHERE inventory_item_id = 'inv-1'")[0]["quantity_on_hand_millis"] as Number).toLong()
+        assertEquals(9000L, localQty)
     }
 }
