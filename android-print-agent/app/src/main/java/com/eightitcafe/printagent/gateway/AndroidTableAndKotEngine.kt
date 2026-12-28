@@ -117,6 +117,102 @@ class AndroidTableAndKotEngine(
         }
     }
 
+    suspend fun sendPendingKotForSession(
+        user: GatewayAuthUser,
+        sessionId: String,
+        kitchenPrinterId: String? = null
+    ): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "WAITER", "CASHIER"))
+        val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                val sessRows = driver.query("SELECT * FROM table_sessions WHERE id = ? AND company_id = ? AND closed_at IS NULL", arrayOf(sessionId, user.companyId))
+                if (sessRows.isEmpty()) throw GatewaySecurityException("SESSION_NOT_FOUND", 404, "Active table session not found.")
+                val pendingRows = driver.query(
+                    "SELECT id, product_id, product_name, quantity, sent_quantity, cancelled_quantity, notes FROM table_session_items WHERE session_id = ? AND (quantity - sent_quantity - cancelled_quantity) > 0",
+                    arrayOf(sessionId)
+                )
+                if (pendingRows.isEmpty()) throw GatewaySecurityException("EMPTY_ITEMS", 400, "No pending items to send to kitchen.")
+
+                val nowIso = Instant.now().toString()
+                val kotId = UUID.randomUUID().toString()
+                val kotNumber = "KOT-${ctx.gatewaySeries}-${System.currentTimeMillis()}"
+                driver.exec(
+                    "INSERT INTO kots (id, company_id, kot_number, cashier_id, table_session_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    arrayOf(kotId, user.companyId, kotNumber, user.userId, sessionId, nowIso)
+                )
+                val kotItemsArr = JSONArray()
+                for (row in pendingRows) {
+                    val itemId = row["id"] as String
+                    val productId = row["product_id"] as String
+                    val prodName = row["product_name"] as String
+                    val qty = (row["quantity"] as Number).toInt()
+                    val sent = (row["sent_quantity"] as Number).toInt()
+                    val cancelled = (row["cancelled_quantity"] as Number).toInt()
+                    val delta = qty - sent - cancelled
+                    val notes = row["notes"] as? String
+                    val brandId = (driver.query("SELECT brand_id FROM products WHERE id = ?", arrayOf(productId)).firstOrNull()?.get("brand_id") as? String) ?: "default-brand"
+                    driver.exec(
+                        "UPDATE table_session_items SET sent_quantity = ?, updated_at = ? WHERE id = ?",
+                        arrayOf(qty - cancelled, nowIso, itemId)
+                    )
+                    val kiId = UUID.randomUUID().toString()
+                    driver.exec(
+                        """
+                        INSERT INTO kot_items (id, kot_id, brand_id, brand_name_snapshot, item_name_snapshot, quantity, preparation_notes)
+                        VALUES (?, ?, ?, '8it Cafe', ?, ?, ?)
+                        """.trimIndent(),
+                        arrayOf(kiId, kotId, brandId, prodName, delta, notes)
+                    )
+                    kotItemsArr.put(JSONObject().apply {
+                        put("id", kiId)
+                        put("brand_id", brandId)
+                        put("brand_name_snapshot", "8it Cafe")
+                        put("item_name_snapshot", prodName)
+                        put("quantity", delta)
+                        put("preparation_notes", notes)
+                    })
+                }
+                AndroidPosSupport.enqueueOutbox(driver, ctx, "KOT", kotId, "KOT_SYNC", JSONObject().apply {
+                    put("kot", JSONObject().apply {
+                        put("id", kotId)
+                        put("kot_number", kotNumber)
+                        put("cashier_id", user.userId)
+                        put("table_session_id", sessionId)
+                        put("created_at", nowIso)
+                    })
+                    put("items", kotItemsArr)
+                })
+                val resolvedPrinterId = kitchenPrinterId ?: (driver.query(
+                    "SELECT id FROM printers WHERE company_id = ? AND printer_role = 'KITCHEN_KOT' AND is_active = 1 LIMIT 1",
+                    arrayOf(user.companyId)
+                ).firstOrNull()?.get("id") as? String)
+                var printJobId: String? = null
+                if (resolvedPrinterId != null) {
+                    printJobId = UUID.randomUUID().toString()
+                    driver.exec(
+                        """
+                        INSERT INTO print_jobs (id, company_id, kot_id, printer_id, payload_json, status, ownership_mode, local_status, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, 'PENDING', 'LOCAL_GATEWAY', 'PENDING', ?, ?)
+                        """.trimIndent(),
+                        arrayOf(printJobId, user.companyId, kotId, resolvedPrinterId, JSONObject().apply {
+                            put("type", "KOT")
+                            put("kotNumber", kotNumber)
+                            put("items", kotItemsArr)
+                        }.toString(), nowIso, nowIso)
+                    )
+                }
+                JSONObject().apply {
+                    put("kotId", kotId)
+                    put("kotNumber", kotNumber)
+                    put("sessionId", sessionId)
+                    if (printJobId != null) put("printJobId", printJobId)
+                    put("items", kotItemsArr)
+                }
+            }
+        }
+    }
+
     suspend fun addOrderItemsAndSendKot(
         user: GatewayAuthUser,
         sessionId: String,

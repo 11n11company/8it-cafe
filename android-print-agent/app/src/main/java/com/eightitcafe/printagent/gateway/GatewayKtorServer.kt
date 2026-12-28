@@ -413,6 +413,18 @@ class GatewayKtorServer(
                         )
                     }
                 }
+                post("/api/v1/tax-rates/calculate-preview") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        val items = parseLineItems(body.optJSONArray("items") ?: JSONArray())
+                        billingEngine.calculateCartPreview(
+                            user.companyId, items,
+                            body.optLong("discountPaise", 0L),
+                            body.optLong("packagingChargePaise", 0L),
+                            body.optBoolean("isInterstate", false)
+                        )
+                    }
+                }
                 get("/api/v1/billing/invoices") {
                     withAuthed(call) { user ->
                         val limit = (call.request.queryParameters["limit"]?.toIntOrNull() ?: 50).coerceIn(1, 200)
@@ -593,6 +605,16 @@ class GatewayKtorServer(
                         data
                     }
                 }
+                post("/api/v1/tables/ops/merge") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        val arr = body.getJSONArray("tableIds")
+                        val ids = (0 until arr.length()).map { arr.getString(it) }
+                        val data = tableAndKotEngine.mergeTables(user, ids, body.optBoolean("confirmMergeIfOccupied", false))
+                        publishCommittedEvent(user.companyId, "table.merged", data)
+                        data
+                    }
+                }
                 post("/api/v1/tables/unmerge") {
                     withAuthed(call) { user ->
                         val body = JSONObject(call.receiveText())
@@ -610,7 +632,49 @@ class GatewayKtorServer(
                         data
                     }
                 }
+                post("/api/v1/tables/ops/sessions/{id}/transfer") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        val data = tableAndKotEngine.transferTableSession(user, call.parameters["id"]!!, body.getString("targetTableId"), if (body.has("printerId")) body.optString("printerId") else null)
+                        drainPrints(user.companyId)
+                        publishCommittedEvent(user.companyId, "table.transferred", data)
+                        data
+                    }
+                }
+                post("/api/v1/tables/sessions/{id}/checkout") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        val tenders = parseTenders(body.getJSONArray("tenders"))
+                        val sessionId = call.parameters["id"]!!
+                        val data = tableAndKotEngine.checkoutCombinedSessions(user, listOf(sessionId), tenders, body.optString("customerName", "Table Bill"), call.request.headers["X-Idempotency-Key"])
+                        drainPrints(user.companyId)
+                        publishCommittedEvent(user.companyId, "invoice.created", data)
+                        data
+                    }
+                }
+                get("/api/v1/tables/sessions/{id}/kots") {
+                    withAuthed(call) { user ->
+                        val sessionId = call.parameters["id"]!!
+                        val rows = driver.query(
+                            "SELECT * FROM kots WHERE company_id = ? AND table_session_id = ? ORDER BY created_at DESC",
+                            arrayOf(user.companyId, sessionId)
+                        )
+                        JSONObject().apply { put("kots", JSONArray(rows)) }
+                    }
+                }
                 post("/api/v1/tables/combined-checkout") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        val sArr = body.getJSONArray("sessionIds")
+                        val sIds = (0 until sArr.length()).map { sArr.getString(it) }
+                        val tenders = parseTenders(body.getJSONArray("tenders"))
+                        val data = tableAndKotEngine.checkoutCombinedSessions(user, sIds, tenders, body.optString("consolidatedLabel", "Combined"), call.request.headers["X-Idempotency-Key"])
+                        drainPrints(user.companyId)
+                        publishCommittedEvent(user.companyId, "invoice.created", data)
+                        data
+                    }
+                }
+                post("/api/v1/tables/ops/combined-bill/checkout") {
                     withAuthed(call) { user ->
                         val body = JSONObject(call.receiveText())
                         val sArr = body.getJSONArray("sessionIds")
@@ -737,6 +801,36 @@ class GatewayKtorServer(
                     withAuthed(call) { user ->
                         val rows = driver.query("SELECT * FROM printers WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
                         JSONObject().apply { put("printers", JSONArray(rows)) }
+                    }
+                }
+                get("/api/v1/printers/alerts") {
+                    withAuthed(call) { user ->
+                        val rows = driver.query(
+                            "SELECT * FROM print_jobs WHERE company_id = ? AND status IN ('FAILED','RETRY_REQUIRED') ORDER BY created_at DESC LIMIT 20",
+                            arrayOf(user.companyId)
+                        )
+                        JSONObject().apply { put("alerts", JSONArray(rows)) }
+                    }
+                }
+                get("/api/v1/printers/monitoring") {
+                    withAuthed(call) { user ->
+                        val printers = driver.query("SELECT * FROM printers WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
+                        val pending = ((driver.query("SELECT COUNT(*) AS c FROM print_jobs WHERE company_id = ? AND status IN ('PENDING','RETRY_REQUIRED')", arrayOf(user.companyId)).firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+                        val failed = ((driver.query("SELECT COUNT(*) AS c FROM print_jobs WHERE company_id = ? AND status = 'FAILED'", arrayOf(user.companyId)).firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+                        JSONObject().apply {
+                            put("printers", JSONArray(printers))
+                            put("pendingCount", pending)
+                            put("failedCount", failed)
+                        }
+                    }
+                }
+                get("/api/v1/realtime/metrics") {
+                    withAuthed(call) {
+                        JSONObject().apply {
+                            put("activeConnections", wsSessions.size)
+                            put("eventSeq", eventSeq.get())
+                            put("mode", "LOCAL_GATEWAY")
+                        }
                     }
                 }
                 get("/api/v1/print-jobs") {
@@ -919,9 +1013,15 @@ class GatewayKtorServer(
     }
 
     private suspend fun handleSendKot(call: ApplicationCall, user: GatewayAuthUser): JSONObject {
-        val body = JSONObject(call.receiveText())
-        val items = parseLineItems(body.getJSONArray("items"))
-        val data = tableAndKotEngine.addOrderItemsAndSendKot(user, call.parameters["id"]!!, items, if (body.has("printerId")) body.optString("printerId") else null)
+        val raw = call.receiveText().trim()
+        val body = if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
+        val printerId = if (body.has("printerId")) body.optString("printerId") else null
+        val itemsArr = body.optJSONArray("items")
+        val data = if (itemsArr != null && itemsArr.length() > 0) {
+            tableAndKotEngine.addOrderItemsAndSendKot(user, call.parameters["id"]!!, parseLineItems(itemsArr), printerId)
+        } else {
+            tableAndKotEngine.sendPendingKotForSession(user, call.parameters["id"]!!, printerId)
+        }
         drainPrints(user.companyId)
         publishCommittedEvent(user.companyId, "kot.created", JSONObject().apply {
             put("kotNumber", data.getString("kotNumber"))

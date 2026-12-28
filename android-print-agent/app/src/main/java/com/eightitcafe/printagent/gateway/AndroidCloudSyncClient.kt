@@ -156,6 +156,14 @@ class AndroidCloudSyncClient(
         return getJson("${cloudBaseUrl.trimEnd('/')}/api/v1/hybrid/outlets/$outletId/reconciliation", bearer = adminJwt)
     }
 
+    fun rotateGatewayCredential(cloudBaseUrl: String, adminJwt: String, outletId: String, gatewayId: String): JSONObject {
+        return postJson(
+            "${cloudBaseUrl.trimEnd('/')}/api/v1/hybrid/outlets/$outletId/gateways/$gatewayId/rotate",
+            JSONObject(),
+            bearer = adminJwt
+        )
+    }
+
     private fun getJson(url: String, bearer: String? = null): JSONObject {
         val req = Request.Builder().url(url).get().apply {
             if (!bearer.isNullOrBlank()) header("Authorization", "Bearer $bearer")

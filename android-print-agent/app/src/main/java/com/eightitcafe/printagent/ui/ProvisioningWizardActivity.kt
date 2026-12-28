@@ -103,42 +103,56 @@ class ProvisioningWizardActivity : AppCompatActivity() {
                 var resumedAuthGen = savedAuthGen
                 var resumedEnvelope: org.json.JSONObject? = null
 
-                // Resume partial enrollment safely if encrypted credential already exists on this tablet
-                if (!existingEncCred.isNullOrBlank()) {
-                    try {
-                        val existingCred = CredentialVault.decrypt(existingEncCred)
-                        val recon = runCatching { client.fetchCloudReconciliation(baseUrl, jwt, outletId) }.getOrNull()
-                        val gwHealth = recon?.optJSONObject("gatewayHealth")
-                        val serverGw = recon?.optJSONObject("gateway")
-                        val candidateGwId = savedGwId?.takeIf { it.isNotBlank() }
-                            ?: gwHealth?.optString("gatewayId")?.takeIf { it.isNotBlank() }
-                            ?: serverGw?.optString("id")?.takeIf { it.isNotBlank() }
-                        val candidateCompanyId = savedCompanyId?.takeIf { it.isNotBlank() }
-                            ?: recon?.optString("companyId")?.takeIf { it.isNotBlank() }
-                            ?: outlets.getJSONObject(0).optString("company_id").takeIf { it.isNotBlank() }
-                            ?: serverGw?.optString("company_id")?.takeIf { it.isNotBlank() }
-                        val candidateOutletId = savedOutletId?.takeIf { it.isNotBlank() }
-                            ?: recon?.optString("outletId")?.takeIf { it.isNotBlank() }
-                            ?: outletId
-                        if (!existingCred.isNullOrBlank() && !candidateGwId.isNullOrBlank() && !candidateCompanyId.isNullOrBlank()) {
-                            appendStep("4/6 Resuming existing gateway registration $candidateGwId...")
-                            val candidateCreds = GatewayCloudCredentials(baseUrl, candidateGwId, existingCred, candidateCompanyId, candidateOutletId)
+                val recon = runCatching { client.fetchCloudReconciliation(baseUrl, jwt, outletId) }.getOrNull()
+                val gwHealth = recon?.optJSONObject("gatewayHealth")
+                val serverGw = recon?.optJSONObject("gateway")
+                val reconAuthorityMode = recon?.optString("authorityMode", "CLOUD_ONLY").orEmpty()
+                val existingGwId = savedGwId?.takeIf { it.isNotBlank() }
+                    ?: gwHealth?.optString("gatewayId")?.takeIf { it.isNotBlank() }
+                    ?: serverGw?.optString("id")?.takeIf { it.isNotBlank() }
+                val resolvedCompanyId = savedCompanyId?.takeIf { it.isNotBlank() }
+                    ?: recon?.optString("companyId")?.takeIf { it.isNotBlank() }
+                    ?: outlets.getJSONObject(0).optString("company_id").takeIf { it.isNotBlank() }
+                    ?: serverGw?.optString("company_id")?.takeIf { it.isNotBlank() }
+                val resolvedOutletId = savedOutletId?.takeIf { it.isNotBlank() }
+                    ?: recon?.optString("outletId")?.takeIf { it.isNotBlank() }
+                    ?: outletId
+
+                if (!existingGwId.isNullOrBlank() && !resolvedCompanyId.isNullOrBlank()) {
+                    // 1. Try existing encrypted credential first
+                    val existingCred = existingEncCred?.let { CredentialVault.decrypt(it) }
+                    if (!existingCred.isNullOrBlank()) {
+                        try {
+                            appendStep("4/6 Resuming existing gateway $existingGwId with stored credential...")
+                            val candidateCreds = GatewayCloudCredentials(baseUrl, existingGwId, existingCred, resolvedCompanyId, resolvedOutletId)
                             val env = client.fetchProvisioningSnapshot(candidateCreds)
                             resumedCreds = candidateCreds
                             resumedAuthGen = gwHealth?.optLong("authorityGeneration", savedAuthGen)
                                 ?: serverGw?.optLong("authority_generation", savedAuthGen)
                                 ?: savedAuthGen
                             resumedEnvelope = env
-                            sp.edit()
-                                .putString("gateway_id", candidateGwId)
-                                .putString("gateway_company_id", candidateCompanyId)
-                                .putString("gateway_outlet_id", candidateOutletId)
-                                .putLong("gateway_auth_gen", resumedAuthGen)
-                                .apply()
+                        } catch (e: Exception) {
+                            appendStep("Stored credential rejected (${e.message}); checking safe recovery...")
                         }
-                    } catch (_: Exception) {
-                        resumedCreds = null
-                        resumedEnvelope = null
+                    } else {
+                        appendStep("No local encrypted credential found for existing gateway $existingGwId.")
+                    }
+
+                    // 2. If still in PROVISIONING mode (not HYBRID_ACTIVE), rotate credential on the SAME gateway
+                    if (resumedCreds == null && reconAuthorityMode == "PROVISIONING") {
+                        appendStep("4/6 Recovering existing gateway $existingGwId in PROVISIONING mode...")
+                        val rotated = client.rotateGatewayCredential(baseUrl, jwt, resolvedOutletId, existingGwId)
+                        val newCred = rotated.getString("credential")
+                        sp.edit()
+                            .putString("gateway_cloud_credential_enc", CredentialVault.encrypt(newCred))
+                            .putString("gateway_id", existingGwId)
+                            .putString("gateway_company_id", resolvedCompanyId)
+                            .putString("gateway_outlet_id", resolvedOutletId)
+                            .apply()
+                        val recoveredCreds = GatewayCloudCredentials(baseUrl, existingGwId, newCred, resolvedCompanyId, resolvedOutletId)
+                        resumedEnvelope = client.fetchProvisioningSnapshot(recoveredCreds)
+                        resumedCreds = recoveredCreds
+                        resumedAuthGen = gwHealth?.optLong("authorityGeneration", savedAuthGen) ?: savedAuthGen
                     }
                 }
 
