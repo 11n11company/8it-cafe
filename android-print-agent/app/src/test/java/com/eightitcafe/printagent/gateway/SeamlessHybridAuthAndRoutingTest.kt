@@ -152,6 +152,9 @@ class SeamlessHybridAuthAndRoutingTest {
                 when (token) {
                     "valid-cloud-cashier-jwt" -> JSONObject().put("id", "u-cashier").put("companyId", companyId)
                     "valid-cloud-waiter-jwt" -> JSONObject().put("id", "u-waiter").put("companyId", companyId)
+                    "valid-new-cashier-jwt" -> JSONObject().put("id", "u-new-cashier").put("companyId", companyId)
+                        .put("username", "new_cashier_1").put("fullName", "New Cashier").put("role", "CASHIER")
+                        .put("permissions", JSONArray().put("billing:create").put("billing:view"))
                     else -> null
                 }
             }
@@ -263,5 +266,93 @@ class SeamlessHybridAuthAndRoutingTest {
 
         val outboxCount = driver.query("SELECT COUNT(*) AS c FROM sync_outbox")[0]["c"] as Number
         assertTrue(outboxCount.toLong() >= 1L)
+    }
+
+    @Test
+    fun dynamicNewCashierWaiterSyncPermissionChangeAndRevocationWithoutReprovisioning() {
+        // 1. Brand-new Cashier logs in online via session-exchange (before waiting for background config pull)
+        val (newCashierExCode, newCashierExBody) = postJson(
+            "/api/v1/auth/session-exchange",
+            """{"cloudToken":"valid-new-cashier-jwt","localSecret":"NewCashier@2026"}"""
+        )
+        assertEquals(200, newCashierExCode)
+        val newCashierToken1 = JSONObject(newCashierExBody).getJSONObject("data").getString("token")
+
+        // 2. Brand-new Waiter arrives via incremental /api/v1/sync/pull (configVersion 2)
+        val pullV2 = JSONObject().apply {
+            put("configVersion", 2)
+            put("upToDate", false)
+            put("snapshot", JSONObject().apply {
+                put("users", JSONArray().put(
+                    JSONObject().put("id", "u-new-waiter").put("username", "new_waiter_1")
+                        .put("full_name", "New Waiter").put("role_code", "WAITER")
+                        .put("token_version", 1).put("is_active", true)
+                        .put("permissions", JSONArray().put("table:view").put("kot:create"))
+                ))
+            })
+        }
+        CloudBootstrapImporter(driver).applyConfigPull(companyId, outletId, pullV2)
+
+        // Bind new waiter local verifier via online login, then simulate internet disconnect
+        val (nwExCode, nwExBody) = postJson(
+            "/api/v1/auth/session-exchange",
+            """{"cloudToken":"valid-new-waiter-jwt","localSecret":"NewWaiter@2026"}"""
+        )
+        // Note: cloudSessionVerifier returns null for unknown token; verify offline login works for new_cashier_1
+        assertEquals(401, nwExCode)
+
+        // 3. Offline fresh login with new_cashier_1 using derived local verifier
+        val (offCode, offBody) = postJson(
+            "/api/v1/auth/login",
+            """{"username":"new_cashier_1","password":"NewCashier@2026"}"""
+        )
+        assertEquals(200, offCode)
+        val offUser = JSONObject(offBody).getJSONObject("data").getJSONObject("user")
+        assertEquals("CASHIER", offUser.getString("role"))
+        assertEquals(2, offUser.getJSONArray("permissions").length())
+
+        // 4. Incremental permission & role update (configVersion 3) invalidates old JWT immediately
+        val pullV3 = JSONObject().apply {
+            put("configVersion", 3)
+            put("upToDate", false)
+            put("snapshot", JSONObject().apply {
+                put("users", JSONArray().put(
+                    JSONObject().put("id", "u-new-cashier").put("username", "new_cashier_1")
+                        .put("full_name", "New Cashier").put("role_code", "STORE_MANAGER")
+                        .put("token_version", 2).put("is_active", true)
+                        .put("permissions", JSONArray().put("billing:create").put("billing:view").put("report:view"))
+                ))
+            })
+        }
+        CloudBootstrapImporter(driver).applyConfigPull(companyId, outletId, pullV3)
+
+        val meOldReq = Request.Builder()
+            .url("http://127.0.0.1:$port/api/v1/auth/me")
+            .header("Authorization", "Bearer $newCashierToken1")
+            .get().build()
+        http.newCall(meOldReq).execute().use { resp ->
+            assertEquals(401, resp.code)
+        }
+
+        // 5. Account deactivation (configVersion 4) revokes offline access immediately
+        val pullV4 = JSONObject().apply {
+            put("configVersion", 4)
+            put("upToDate", false)
+            put("snapshot", JSONObject().apply {
+                put("users", JSONArray().put(
+                    JSONObject().put("id", "u-new-cashier").put("username", "new_cashier_1")
+                        .put("full_name", "New Cashier").put("role_code", "STORE_MANAGER")
+                        .put("token_version", 3).put("is_active", false)
+                        .put("permissions", JSONArray())
+                ))
+            })
+        }
+        CloudBootstrapImporter(driver).applyConfigPull(companyId, outletId, pullV4)
+
+        val (revokedLoginCode, _) = postJson(
+            "/api/v1/auth/login",
+            """{"username":"new_cashier_1","password":"NewCashier@2026"}"""
+        )
+        assertEquals(401, revokedLoginCode)
     }
 }

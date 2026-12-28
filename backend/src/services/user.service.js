@@ -9,6 +9,33 @@ const { hashPassword } = require('../utils/password');
 const { hashPin, assertValidPinFormat } = require('../utils/pin');
 const { recordAuditEventTx } = require('./audit.service');
 
+/**
+ * Bumps hybrid outlet config_version (and revokes offline auth when a user is deactivated/deleted)
+ * inside the active transaction so gateways pull incremental staff/RBAC changes automatically.
+ */
+async function notifyHybridStaffConfigChangedTx(client, companyId, { revokeUserId = null } = {}) {
+  try {
+    await client.query('SAVEPOINT sp_hybrid_staff_sync');
+    await client.query(
+      `UPDATE outlet_hybrid_configs
+       SET config_version = config_version + 1, updated_at = clock_timestamp()
+       WHERE company_id = $1`,
+      [companyId]
+    );
+    if (revokeUserId) {
+      await client.query(
+        `UPDATE offline_staff_authorizations
+         SET is_revoked = TRUE, revoked_at = clock_timestamp(), updated_at = clock_timestamp()
+         WHERE company_id = $1 AND user_id = $2`,
+        [companyId, revokeUserId]
+      );
+    }
+    await client.query('RELEASE SAVEPOINT sp_hybrid_staff_sync');
+  } catch {
+    await client.query('ROLLBACK TO SAVEPOINT sp_hybrid_staff_sync').catch(() => {});
+  }
+}
+
 // Hook for test synchronization barriers
 let testBeforeMutationHook = null;
 
@@ -216,6 +243,7 @@ async function createUser(companyId, userData = {}, requestingUserId, clientCont
       userAgent
     });
 
+    await notifyHybridStaffConfigChangedTx(client, companyId);
     await client.query('COMMIT;');
     return mapUserRowToDto(created);
 
@@ -319,6 +347,7 @@ async function updateUser(companyId, userId, updateData = {}, requestingUserId, 
       userAgent
     });
 
+    await notifyHybridStaffConfigChangedTx(client, companyId);
     await client.query('COMMIT;');
     return mapUserRowToDto(updated);
 
@@ -459,6 +488,7 @@ async function updateUserRole(companyId, targetUserId, newRoleId, requestingUser
       userAgent
     });
 
+    await notifyHybridStaffConfigChangedTx(client, companyId);
     await client.query('COMMIT;');
     return mapUserRowToDto(updated);
 
@@ -581,6 +611,9 @@ async function updateUserStatus(companyId, targetUserId, isActive, requestingUse
       userAgent
     });
 
+    await notifyHybridStaffConfigChangedTx(client, companyId, {
+      revokeUserId: isActive ? null : targetUserId
+    });
     await client.query('COMMIT;');
     return mapUserRowToDto(updated);
 
@@ -653,6 +686,7 @@ async function resetUserPassword(companyId, targetUserId, newPassword, requestin
       userAgent
     });
 
+    await notifyHybridStaffConfigChangedTx(client, companyId);
     await client.query('COMMIT;');
     return mapUserRowToDto(updated);
 
@@ -745,6 +779,7 @@ async function resetUserPin(companyId, targetUserId, newPin, requestingUserId, c
       userAgent
     });
 
+    await notifyHybridStaffConfigChangedTx(client, companyId);
     await client.query('COMMIT;');
     return {
       message: hashedPin ? 'User PIN reset successfully' : 'User PIN cleared and lockout reset successfully',
@@ -844,6 +879,7 @@ async function deleteUser(companyId, targetUserId, requestingUserId, auditMetada
       userAgent
     });
 
+    await notifyHybridStaffConfigChangedTx(client, companyId, { revokeUserId: targetUserId });
     await client.query('COMMIT;');
     return { id: targetUserId, deleted: true };
   } catch (err) {

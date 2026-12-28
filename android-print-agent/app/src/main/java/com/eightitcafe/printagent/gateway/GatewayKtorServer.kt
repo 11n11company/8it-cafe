@@ -949,6 +949,7 @@ class GatewayKtorServer(
         put("role", user.roleCode)
         put("companyId", user.companyId)
         put("outletId", user.outletId)
+        put("permissions", JSONArray(user.permissions))
     }
 
     suspend fun publishCommittedEvent(companyId: String, type: String, payload: JSONObject) {
