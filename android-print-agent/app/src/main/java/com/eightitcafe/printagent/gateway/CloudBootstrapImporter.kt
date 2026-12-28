@@ -380,32 +380,36 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
             val u = usersById[userId]
             val username = a.optString("username", u?.optString("username", userId) ?: userId)
             val fullName = a.optString("full_name", u?.optString("full_name", username) ?: username)
-            val roleCode = a.optString("role_code", u?.optString("role_code", "CASHIER") ?: "CASHIER")
-            val tokenVersion = a.optInt("token_version", u?.optInt("token_version", 1) ?: 1)
+            val roleCode = u?.optString("role_code", a.optString("role_code", "CASHIER")) ?: a.optString("role_code", "CASHIER")
+            val tokenVersion = u?.optInt("token_version", a.optInt("token_version", 1)) ?: a.optInt("token_version", 1)
             val maxOffline = a.optString("max_offline_until", defaultExpiry)
-            val isRevoked = if (a.optBoolean("is_revoked", false) || !a.isNull("revoked_at")) 1 else 0
+            val userInactive = u != null && !u.optBoolean("is_active", true)
+            val isRevoked = if (userInactive || a.optBoolean("is_revoked", false) || !a.isNull("revoked_at")) 1 else 0
             val pinHash = a.optString("pin_hash_scoped", "")
+            val permsJson = (u?.optJSONArray("permissions") ?: a.optJSONArray("permissions") ?: JSONArray()).toString()
             driver.exec(
                 """
                 INSERT INTO staff_offline_auth (
                     user_id, company_id, outlet_id, username, full_name, role_code,
-                    token_version, pin_hash_scoped, password_hash, max_offline_until, is_revoked, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+                    token_version, pin_hash_scoped, password_hash, permissions_json, max_offline_until, is_revoked, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
+                    username = excluded.username,
+                    full_name = excluded.full_name,
                     role_code = excluded.role_code,
                     token_version = excluded.token_version,
+                    permissions_json = excluded.permissions_json,
                     max_offline_until = excluded.max_offline_until,
                     is_revoked = excluded.is_revoked,
                     pin_hash_scoped = CASE WHEN excluded.pin_hash_scoped != '' THEN excluded.pin_hash_scoped ELSE staff_offline_auth.pin_hash_scoped END,
                     password_hash = NULL,
                     updated_at = excluded.updated_at
                 """.trimIndent(),
-                arrayOf(userId, companyId, outletId, username, fullName, roleCode, tokenVersion, pinHash, maxOffline, isRevoked, nowIso)
+                arrayOf(userId, companyId, outletId, username, fullName, roleCode, tokenVersion, pinHash, permsJson, maxOffline, isRevoked, nowIso)
             )
         }
 
-        // Also register active staff identities (without replicating cloud password hashes)
-        // so authorized online session exchange can derive gateway-scoped local credentials.
+        // Dynamically sync all active and deactivated staff identities & RBAC permissions
         for (i in 0 until users.length()) {
             val u = users.getJSONObject(i)
             val userId = u.getString("id")
@@ -415,23 +419,26 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
             val fullName = u.optString("full_name", username)
             val roleCode = u.optString("role_code", "CASHIER")
             val tokenVersion = u.optInt("token_version", 1)
+            val isRevoked = if (u.optBoolean("is_active", true)) 0 else 1
+            val permsJson = (u.optJSONArray("permissions") ?: JSONArray()).toString()
             driver.exec(
                 """
                 INSERT INTO staff_offline_auth (
                     user_id, company_id, outlet_id, username, full_name, role_code,
-                    token_version, pin_hash_scoped, password_hash, max_offline_until, is_revoked, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, '', NULL, ?, 0, ?)
+                    token_version, pin_hash_scoped, password_hash, permissions_json, max_offline_until, is_revoked, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, '', NULL, ?, ?, ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     username = excluded.username,
                     full_name = excluded.full_name,
                     role_code = excluded.role_code,
                     token_version = excluded.token_version,
+                    permissions_json = excluded.permissions_json,
                     password_hash = NULL,
                     max_offline_until = excluded.max_offline_until,
-                    is_revoked = 0,
+                    is_revoked = excluded.is_revoked,
                     updated_at = excluded.updated_at
                 """.trimIndent(),
-                arrayOf(userId, companyId, outletId, username, fullName, roleCode, tokenVersion, defaultExpiry, nowIso)
+                arrayOf(userId, companyId, outletId, username, fullName, roleCode, tokenVersion, permsJson, defaultExpiry, isRevoked, nowIso)
             )
         }
     }

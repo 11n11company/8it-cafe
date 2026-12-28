@@ -20,7 +20,8 @@ data class GatewayAuthUser(
     val username: String,
     val fullName: String,
     val roleCode: String,
-    val tokenVersion: Int
+    val tokenVersion: Int,
+    val permissions: List<String> = emptyList()
 )
 
 class GatewaySecurityException(
@@ -128,7 +129,7 @@ class GatewaySecurityManager(
         val users = driver.query(
             """
             SELECT user_id, company_id, outlet_id, username, full_name, role_code, token_version,
-                   pin_hash_scoped, local_verifier_hash, max_offline_until, is_revoked
+                   pin_hash_scoped, local_verifier_hash, permissions_json, max_offline_until, is_revoked
             FROM staff_offline_auth
             WHERE username = ? AND company_id = ?
             """.trimIndent(),
@@ -165,7 +166,8 @@ class GatewaySecurityManager(
             username = row["username"] as String,
             fullName = row["full_name"] as String,
             roleCode = row["role_code"] as String,
-            tokenVersion = (row["token_version"] as Number).toInt()
+            tokenVersion = (row["token_version"] as Number).toInt(),
+            permissions = parsePermissionsJson(row["permissions_json"] as? String)
         )
         val remainingSeconds = java.time.Duration.between(now, expiry).seconds.coerceAtLeast(60L)
         val token = signJwt(user, now, ttlSeconds = minOf(8 * 3600L, remainingSeconds))
@@ -205,25 +207,57 @@ class GatewaySecurityManager(
         val rows = driver.query(
             """
             SELECT user_id, company_id, outlet_id, username, full_name, role_code, token_version,
-                   max_offline_until, is_revoked
+                   permissions_json, max_offline_until, is_revoked
             FROM staff_offline_auth
             WHERE user_id = ? AND company_id = ?
             """.trimIndent(),
             arrayOf(cloudUserId, gwCompanyId)
         )
+        val expiry: Instant
+        val username: String
+        val fullName: String
+        val roleCode: String
+        val tokenVersion: Int
+        val permissions: List<String>
+
         if (rows.isEmpty()) {
-            throw GatewaySecurityException("OFFLINE_AUTH_NOT_PROVISIONED", 403, "Staff user is not authorized for this gateway.")
-        }
-        val row = rows[0]
-        if (((row["is_revoked"] as Number).toInt()) != 0) {
-            throw GatewaySecurityException("OFFLINE_AUTH_REVOKED", 401, "Staff offline authorization has been revoked.")
-        }
-        if ((row["outlet_id"] as String) != gwOutletId) {
-            throw GatewaySecurityException("OUTLET_MISMATCH", 403, "Staff not authorized for this outlet.")
-        }
-        val expiry = Instant.parse(row["max_offline_until"] as String)
-        if (now.isAfter(expiry)) {
-            throw GatewaySecurityException("OFFLINE_AUTH_EXPIRED", 401, "Offline staff authorization expired.")
+            // Dynamic onboarding: auto-register verified active staff member on first online login
+            val cloudRole = cloudUser.optJSONObject("role")?.optString("code", "")
+                ?.ifBlank { cloudUser.optString("role", "CASHIER") }
+                ?: cloudUser.optString("role", "CASHIER")
+            username = cloudUser.optString("username", cloudUserId)
+            fullName = cloudUser.optString("fullName", cloudUser.optString("full_name", username))
+            roleCode = cloudRole.uppercase()
+            tokenVersion = cloudUser.optInt("tokenVersion", cloudUser.optInt("token_version", 1))
+            val permsArr = cloudUser.optJSONArray("permissions") ?: JSONArray()
+            permissions = (0 until permsArr.length()).mapNotNull { idx -> permsArr.optString(idx).takeIf { it.isNotBlank() } }
+            expiry = now.plus(7, java.time.temporal.ChronoUnit.DAYS)
+            driver.exec(
+                """
+                INSERT INTO staff_offline_auth (
+                    user_id, company_id, outlet_id, username, full_name, role_code,
+                    token_version, pin_hash_scoped, password_hash, permissions_json, max_offline_until, is_revoked, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, '', NULL, ?, ?, 0, ?)
+                """.trimIndent(),
+                arrayOf(cloudUserId, gwCompanyId, gwOutletId, username, fullName, roleCode, tokenVersion, permsArr.toString(), expiry.toString(), now.toString())
+            )
+        } else {
+            val row = rows[0]
+            if (((row["is_revoked"] as Number).toInt()) != 0) {
+                throw GatewaySecurityException("OFFLINE_AUTH_REVOKED", 401, "Staff offline authorization has been revoked.")
+            }
+            if ((row["outlet_id"] as String) != gwOutletId) {
+                throw GatewaySecurityException("OUTLET_MISMATCH", 403, "Staff not authorized for this outlet.")
+            }
+            expiry = Instant.parse(row["max_offline_until"] as String)
+            if (now.isAfter(expiry)) {
+                throw GatewaySecurityException("OFFLINE_AUTH_EXPIRED", 401, "Offline staff authorization expired.")
+            }
+            username = row["username"] as String
+            fullName = row["full_name"] as String
+            roleCode = row["role_code"] as String
+            tokenVersion = (row["token_version"] as Number).toInt()
+            permissions = parsePermissionsJson(row["permissions_json"] as? String)
         }
 
         if (!optionalLocalSecret.isNullOrBlank()) {
@@ -238,10 +272,11 @@ class GatewaySecurityManager(
             userId = cloudUserId,
             companyId = gwCompanyId,
             outletId = gwOutletId,
-            username = row["username"] as String,
-            fullName = row["full_name"] as String,
-            roleCode = row["role_code"] as String,
-            tokenVersion = (row["token_version"] as Number).toInt()
+            username = username,
+            fullName = fullName,
+            roleCode = roleCode,
+            tokenVersion = tokenVersion,
+            permissions = permissions
         )
         val remainingSeconds = java.time.Duration.between(now, expiry).seconds.coerceAtLeast(60L)
         val token = signJwt(user, now, ttlSeconds = minOf(8 * 3600L, remainingSeconds))
@@ -289,15 +324,44 @@ class GatewaySecurityManager(
         if (now.epochSecond > exp) {
             throw GatewaySecurityException("TOKEN_EXPIRED", 401, "Session token expired.")
         }
+        val userId = payload.getString("sub")
+        val tokenVer = payload.optInt("tokenVersion", 1)
+        val authRows = driver.query(
+            "SELECT is_revoked, token_version, role_code, permissions_json FROM staff_offline_auth WHERE user_id = ?",
+            arrayOf(userId)
+        )
+        if (authRows.isNotEmpty()) {
+            val row = authRows[0]
+            if (((row["is_revoked"] as Number).toInt()) != 0) {
+                throw GatewaySecurityException("OFFLINE_AUTH_REVOKED", 401, "Staff access has been revoked.")
+            }
+            if ((row["token_version"] as Number).toInt() != tokenVer) {
+                throw GatewaySecurityException("TOKEN_REVOKED", 401, "Session invalidated by role or credential update.")
+            }
+        }
+        val perms = if (authRows.isNotEmpty()) {
+            parsePermissionsJson(authRows[0]["permissions_json"] as? String)
+        } else emptyList()
         return GatewayAuthUser(
-            userId = payload.getString("sub"),
+            userId = userId,
             companyId = payload.getString("companyId"),
             outletId = payload.getString("outletId"),
             username = payload.getString("username"),
             fullName = payload.optString("fullName", payload.getString("username")),
             roleCode = payload.getString("role"),
-            tokenVersion = payload.optInt("tokenVersion", 1)
+            tokenVersion = tokenVer,
+            permissions = perms
         )
+    }
+
+    private fun parsePermissionsJson(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     private fun hmacSha256(data: String): String {

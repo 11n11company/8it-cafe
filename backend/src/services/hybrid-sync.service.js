@@ -1341,6 +1341,18 @@ async function pullSyncConfiguration({ gateway, sinceConfigVersion = 0 }, dbPool
     const tables = await client.query(`SELECT * FROM restaurant_tables WHERE company_id = $1`, [gateway.companyId]);
     const expenseCategories = await client.query(`SELECT * FROM expense_categories WHERE company_id = $1`, [gateway.companyId]);
     const printers = await client.query(`SELECT id, printer_code, printer_name, ip_address, port, printer_role, is_active FROM printers WHERE company_id = $1`, [gateway.companyId]);
+    const users = await client.query(
+      `SELECT u.id, u.company_id, u.role_id, r.code AS role_code, u.username, u.full_name,
+              u.is_active, u.token_version,
+              COALESCE(ARRAY_AGG(DISTINCT p.code) FILTER (WHERE p.code IS NOT NULL), '{}') AS permissions
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       LEFT JOIN role_permissions rp ON rp.role_id = r.id
+       LEFT JOIN permissions p ON p.id = rp.permission_id
+       WHERE u.company_id = $1
+       GROUP BY u.id, u.company_id, u.role_id, r.code, u.username, u.full_name, u.is_active, u.token_version`,
+      [gateway.companyId]
+    );
     const staffAuths = await client.query(
       `SELECT user_id, role_code, token_version, max_offline_until, is_revoked, revoked_at
        FROM offline_staff_authorizations
@@ -1361,6 +1373,7 @@ async function pullSyncConfiguration({ gateway, sinceConfigVersion = 0 }, dbPool
         tables: tables.rows,
         expenseCategories: expenseCategories.rows,
         printers: printers.rows,
+        users: users.rows,
         staffAuthorizations: staffAuths.rows
       }
     };

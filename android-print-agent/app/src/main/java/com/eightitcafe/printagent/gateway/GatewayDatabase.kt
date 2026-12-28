@@ -806,6 +806,13 @@ object GatewayMigrations {
                 "UPDATE staff_offline_auth SET password_hash = NULL",
                 "ALTER TABLE staff_offline_auth ADD COLUMN local_verifier_hash TEXT"
             )
+        ),
+        GatewayMigration(
+            version = 7,
+            name = "007_dynamic_staff_rbac",
+            statements = listOf(
+                "ALTER TABLE staff_offline_auth ADD COLUMN permissions_json TEXT NOT NULL DEFAULT '[]'"
+            )
         )
     )
 
