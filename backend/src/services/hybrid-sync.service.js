@@ -1361,9 +1361,14 @@ async function pullSyncConfiguration({ gateway, sinceConfigVersion = 0 }, dbPool
     );
 
     await client.query('COMMIT');
+    const cfg = cfgRes.rows[0] || {};
     return {
       configVersion: currentVersion,
       upToDate: requestedVersion === currentVersion,
+      authorityMode: cfg.authority_mode || 'CLOUD_ONLY',
+      authorityGeneration: Number(cfg.active_authority_generation || 1),
+      activeGatewayId: cfg.active_gateway_id || null,
+      hybridModeEnabled: Boolean(cfg.hybrid_mode_enabled),
       snapshot: {
         products: products.rows,
         categories: categories.rows,

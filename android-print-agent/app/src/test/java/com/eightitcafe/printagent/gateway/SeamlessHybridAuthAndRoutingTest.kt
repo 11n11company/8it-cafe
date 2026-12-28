@@ -575,4 +575,66 @@ class SeamlessHybridAuthAndRoutingTest {
             }
         }
     }
+
+    @Test
+    fun authoritySyncPersistsAuthorizedActivationAndRejectsStaleOrConflictingAuthority() {
+        val importer = CloudBootstrapImporter(driver)
+
+        // Initial state from setUp() is PROVISIONING (gen 1)
+        // 1. Authorized activation to HYBRID_ACTIVE (gen 2) succeeds
+        val ok = importer.applyAuthoritySync(
+            gatewayId = "gw-seamless-test",
+            companyId = companyId,
+            outletId = outletId,
+            pullData = JSONObject()
+                .put("authorityMode", "HYBRID_ACTIVE")
+                .put("authorityGeneration", 2L)
+                .put("activeGatewayId", "gw-seamless-test")
+                .put("upToDate", true)
+        )
+        assertTrue(ok)
+        val row1 = driver.query("SELECT authority_mode, authority_generation FROM gateway_state WHERE id = 1")[0]
+        assertEquals("HYBRID_ACTIVE", row1["authority_mode"])
+        assertEquals(2L, (row1["authority_generation"] as Number).toLong())
+
+        // 2. Stale authority generation (gen 1 < local gen 2) is safely rejected without downgrading
+        val staleRejected = importer.applyAuthoritySync(
+            gatewayId = "gw-seamless-test",
+            companyId = companyId,
+            outletId = outletId,
+            pullData = JSONObject()
+                .put("authorityMode", "PROVISIONING")
+                .put("authorityGeneration", 1L)
+                .put("activeGatewayId", "gw-seamless-test")
+        )
+        assertEquals(false, staleRejected)
+        val row2 = driver.query("SELECT authority_mode, authority_generation FROM gateway_state WHERE id = 1")[0]
+        assertEquals("HYBRID_ACTIVE", row2["authority_mode"])
+        assertEquals(2L, (row2["authority_generation"] as Number).toLong())
+
+        // 3. Invalid authorityMode is safely rejected
+        val invalidRejected = importer.applyAuthoritySync(
+            gatewayId = "gw-seamless-test",
+            companyId = companyId,
+            outletId = outletId,
+            pullData = JSONObject()
+                .put("authorityMode", "BOGUS_MODE")
+                .put("authorityGeneration", 3L)
+        )
+        assertEquals(false, invalidRejected)
+
+        // 4. Conflicting activeGatewayId fences local gateway to CLOUD_ONLY
+        val fenced = importer.applyAuthoritySync(
+            gatewayId = "gw-seamless-test",
+            companyId = companyId,
+            outletId = outletId,
+            pullData = JSONObject()
+                .put("authorityMode", "HYBRID_ACTIVE")
+                .put("authorityGeneration", 3L)
+                .put("activeGatewayId", "gw-other-replacement")
+        )
+        assertEquals(false, fenced)
+        val row3 = driver.query("SELECT authority_mode FROM gateway_state WHERE id = 1")[0]
+        assertEquals("CLOUD_ONLY", row3["authority_mode"])
+    }
 }

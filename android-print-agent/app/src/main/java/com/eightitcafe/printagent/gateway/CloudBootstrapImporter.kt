@@ -135,8 +135,63 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
         }
     }
 
+    fun applyAuthoritySync(
+        gatewayId: String,
+        companyId: String,
+        outletId: String,
+        pullData: JSONObject
+    ): Boolean {
+        val cloudMode = pullData.optString("authorityMode", "").trim()
+        if (cloudMode.isBlank()) return false
+        val validModes = setOf("CLOUD_ONLY", "PROVISIONING", "HYBRID_ACTIVE", "RECOVERY_REQUIRED", "SUSPENDED")
+        if (cloudMode !in validModes) {
+            return false
+        }
+        val activeGatewayId = pullData.optString("activeGatewayId", "").trim()
+        val cloudGen = pullData.optLong("authorityGeneration", -1L)
+        val nowIso = Instant.now().toString()
+
+        val rows = driver.query(
+            "SELECT gateway_id, company_id, outlet_id, authority_generation, authority_mode FROM gateway_state WHERE id = 1"
+        )
+        if (rows.isEmpty()) return false
+        val row = rows[0]
+        val localGwId = row["gateway_id"] as String
+        val localCompId = row["company_id"] as String
+        val localOutletId = row["outlet_id"] as String
+        val localGen = (row["authority_generation"] as Number).toLong()
+
+        if (localGwId != gatewayId || localCompId != companyId || localOutletId != outletId) {
+            return false
+        }
+        // Reject stale authority generation
+        if (cloudGen > 0 && cloudGen < localGen) {
+            return false
+        }
+        // Fence local gateway if cloud transferred active authority to a different gateway
+        if (activeGatewayId.isNotBlank() && activeGatewayId != localGwId) {
+            driver.exec(
+                "UPDATE gateway_state SET authority_mode = 'CLOUD_ONLY', updated_at = ? WHERE id = 1",
+                arrayOf(nowIso)
+            )
+            return false
+        }
+
+        val nextGen = if (cloudGen > localGen) cloudGen else localGen
+        driver.exec(
+            "UPDATE gateway_state SET authority_mode = ?, authority_generation = ?, updated_at = ? WHERE id = 1",
+            arrayOf(cloudMode, nextGen, nowIso)
+        )
+        return true
+    }
+
     fun applyConfigPull(companyId: String, outletId: String, pullData: JSONObject): Long {
         val newVersion = pullData.optLong("configVersion", 1L)
+        val gwRow = driver.query("SELECT gateway_id FROM gateway_state WHERE id = 1").firstOrNull()
+        val gwId = gwRow?.get("gateway_id") as? String
+        if (!gwId.isNullOrBlank()) {
+            applyAuthoritySync(gwId, companyId, outletId, pullData)
+        }
         if (pullData.optBoolean("upToDate", false)) return newVersion
         val snapshot = pullData.optJSONObject("snapshot") ?: return newVersion
         val nowIso = Instant.now().toString()

@@ -200,9 +200,10 @@ class AndroidSyncWorker(
             }
         }
 
-        // 3. Pull cloud configuration updates safely
+        // 3. Pull cloud configuration & authority updates safely
         try {
             val pullData = cloudClient.pullConfigUpdates(creds, configVersion)
+            importer.applyAuthoritySync(creds.gatewayId, creds.companyId, creds.outletId, pullData)
             if (!pullData.optBoolean("upToDate", true)) {
                 val newVer = importer.applyConfigPull(creds.companyId, creds.outletId, pullData)
                 configVersion = newVer
