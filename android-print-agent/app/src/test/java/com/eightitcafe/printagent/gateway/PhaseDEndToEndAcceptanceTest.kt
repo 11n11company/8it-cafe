@@ -215,7 +215,7 @@ class PhaseDEndToEndAcceptanceTest {
 
             val (swCode, swBody) = get("/sw.js")
             assertEquals(200, swCode)
-            assertTrue(swBody.contains("unregister()"))
+            assertTrue(swBody.contains("8it-local-gateway-v1") && swBody.contains("startsWith('/api/')"))
 
             val (qrCode, qrBody) = get("/api/v1/public/menu/tbl-token-1")
             assertEquals(501, qrCode)

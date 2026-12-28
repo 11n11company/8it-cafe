@@ -104,6 +104,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         appendLog("App ready. Config loaded.")
+
+        // Launch directly into the operational Cashier POS interface when provisioned
+        if (prefs.isHybridGatewayMode && !intent.getBooleanExtra("open_gateway_settings", false)) {
+            startActivity(Intent(this, PosWebViewActivity::class.java))
+        }
     }
 
     private fun checkNotificationPermission() {

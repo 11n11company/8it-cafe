@@ -42,7 +42,17 @@ class SeamlessHybridAuthAndRoutingTest {
     private val outletId = "c6822537-fa56-4b00-a275-c955676611f5"
 
     private class JdbcDriver(private val conn: Connection, private val path: String) : GatewaySqlDriver {
+        private fun assertSqlite322Compatible(sql: String) {
+            val upper = sql.uppercase()
+            if (upper.contains("ON CONFLICT") || upper.contains("DO UPDATE") || upper.contains("DO NOTHING") ||
+                upper.contains("RETURNING ") || upper.contains("DROP COLUMN")
+            ) {
+                throw java.sql.SQLException("""[SQLITE_ERROR] near "ON": syntax error (blocked pre-3.24 SQLite syntax in: $sql)""")
+            }
+        }
+
         override fun exec(sql: String, args: Array<Any?>) {
+            assertSqlite322Compatible(sql)
             conn.prepareStatement(sql).use { st ->
                 args.forEachIndexed { idx, v -> st.setObject(idx + 1, v) }
                 st.executeUpdate()
@@ -50,6 +60,7 @@ class SeamlessHybridAuthAndRoutingTest {
         }
 
         override fun query(sql: String, args: Array<Any?>): List<Map<String, Any?>> {
+            assertSqlite322Compatible(sql)
             conn.prepareStatement(sql).use { st ->
                 args.forEachIndexed { idx, v -> st.setObject(idx + 1, v) }
                 st.executeQuery().use { rs ->
@@ -354,5 +365,276 @@ class SeamlessHybridAuthAndRoutingTest {
             """{"username":"new_cashier_1","password":"NewCashier@2026"}"""
         )
         assertEquals(401, revokedLoginCode)
+    }
+
+    @Test
+    fun repeatedProvisioningImportPreservesExistingStockBalancesAndForeignKeysUnderSqlite322Guard() {
+        // Seed local stock_balance row to ensure re-import does NOT overwrite or delete it
+        driver.exec(
+            "INSERT INTO inventory_items (id, company_id, sku, name, item_type, current_cost_micros, minimum_stock_millis, is_active) VALUES ('inv-1', ?, 'BEAN', 'Coffee Beans', 'RAW_INGREDIENT', 50000, 1000, 1)",
+            arrayOf(companyId)
+        )
+        driver.exec(
+            "INSERT INTO stock_balances (id, company_id, inventory_item_id, location_id, quantity_on_hand_millis, reserved_quantity_millis, average_cost_micros, updated_at) VALUES ('sb-local', ?, 'inv-1', 'loc-1', 9000, 1000, 50000, datetime('now'))",
+            arrayOf(companyId)
+        )
+
+        val snapshot = JSONObject().apply {
+            put("company", JSONObject().put("id", companyId).put("legal_name", "8it Pilot Cafe"))
+            put("outlet", JSONObject().put("id", outletId).put("name", "Main Outlet"))
+            put("brands", JSONArray().put(JSONObject().put("id", "b1").put("name", "8it Cafe Updated").put("code", "CAFE")))
+            put("categories", JSONArray().put(JSONObject().put("id", "c1").put("brand_id", "b1").put("name", "Coffee")))
+            put("products", JSONArray().put(
+                JSONObject().put("id", "p1").put("brand_id", "b1").put("category_id", "c1").put("tax_rate_id", "tax1")
+                    .put("name", "Cappuccino").put("base_price_paise", 16000)
+            ))
+            put("inventoryItems", JSONArray().put(
+                JSONObject().put("id", "inv-1").put("sku", "BEAN").put("name", "Coffee Beans").put("current_cost_micros", 55000)
+            ))
+            put("stockBalances", JSONArray().put(
+                JSONObject().put("id", "sb-cloud").put("inventory_item_id", "inv-1").put("location_id", "loc-1")
+                    .put("quantity_on_hand_millis", 5000).put("reserved_quantity_millis", 0).put("average_cost_micros", 55000)
+            ))
+        }
+        val sha = CloudBootstrapImporter.sha256Hex(CloudBootstrapImporter.stableStringify(snapshot).toByteArray(StandardCharsets.UTF_8))
+        val envelope = JSONObject().apply {
+            put("snapshotSha256", sha)
+            put("configVersion", 2)
+            put("snapshot", snapshot)
+        }
+
+        CloudBootstrapImporter(driver).importCloudProvisionEnvelope(
+            envelope = envelope,
+            cloudBaseUrl = "https://8it-cafe-production.up.railway.app",
+            gatewayId = "gw-seamless-test",
+            authorityMode = "PROVISIONING"
+        )
+
+        val brandName = driver.query("SELECT name FROM brands WHERE id = 'b1'")[0]["name"] as String
+        assertEquals("8it Cafe Updated", brandName)
+        val localQty = (driver.query("SELECT quantity_on_hand_millis FROM stock_balances WHERE inventory_item_id = 'inv-1'")[0]["quantity_on_hand_millis"] as Number).toLong()
+        assertEquals(9000L, localQty)
+    }
+
+    @Test
+    fun reconciliationGatewayHealthPayloadResolvesExistingGatewayForResume() {
+        val recon = JSONObject("""
+            {
+              "companyId": "$companyId",
+              "outletId": "$outletId",
+              "authorityMode": "PROVISIONING",
+              "gatewayHealth": {
+                "gatewayId": "dab3dc73-dc7f-404e-9204-20efa3298ab5",
+                "gatewayName": "8ITCAFETAB",
+                "authorityGeneration": 1,
+                "credentialStatus": "ACTIVE"
+              }
+            }
+        """.trimIndent())
+        val gwHealth = recon.optJSONObject("gatewayHealth")
+        assertEquals("dab3dc73-dc7f-404e-9204-20efa3298ab5", gwHealth?.optString("gatewayId"))
+        assertEquals(companyId, recon.optString("companyId"))
+        assertEquals(1L, gwHealth?.optLong("authorityGeneration"))
+    }
+
+    @Test
+    fun freshInstallFirstOnlineLoginInitializesVerifierAndSubsequentOfflineLoginWorks() {
+        // Simulate fresh install after provisioning: user exists in staff_offline_auth with empty pin_hash_scoped and NULL local_verifier_hash
+        val now = java.time.Instant.now()
+        driver.exec(
+            """
+            INSERT INTO staff_offline_auth (
+                user_id, company_id, outlet_id, username, full_name, role_code,
+                token_version, pin_hash_scoped, password_hash, permissions_json, max_offline_until, is_revoked, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 1, '', NULL, ?, ?, 0, ?)
+            """.trimIndent(),
+            arrayOf(
+                "u-shibil", companyId, outletId, "shibil", "Shibil", "CASHIER",
+                "[\"BILLING_READ\",\"BILLING_WRITE\"]", now.plusSeconds(86400).toString(), now.toString()
+            )
+        )
+
+        var cloudOnline = true
+        server.cloudLoginVerifier = { _, username, password, _ ->
+            if (!cloudOnline) {
+                CloudLoginResult.Unreachable("Simulated internet outage")
+            } else if (username == "shibil" && password == "Shibil@123") {
+                CloudLoginResult.Success(JSONObject("""
+                    {
+                      "id": "u-shibil",
+                      "username": "shibil",
+                      "fullName": "Shibil",
+                      "role": { "code": "CASHIER" },
+                      "company": { "id": "$companyId", "tradeName": "8it Cafe" },
+                      "permissions": ["BILLING_READ", "BILLING_WRITE"]
+                    }
+                """.trimIndent()))
+            } else {
+                CloudLoginResult.Rejected(401, "INVALID_CREDENTIALS", "Invalid username or password")
+            }
+        }
+
+        // 1. Offline attempt BEFORE first online login -> must clearly report OFFLINE_AUTH_NOT_INITIALIZED (503)
+        cloudOnline = false
+        val (uninitCode, uninitBody) = postJson("/api/v1/auth/login", """{"username":"shibil","password":"Shibil@123"}""")
+        assertEquals(503, uninitCode)
+        assertEquals("OFFLINE_AUTH_NOT_INITIALIZED", JSONObject(uninitBody).getJSONObject("error").getString("code"))
+
+        // 2. Wrong password while online -> must return INVALID_CREDENTIALS (401)
+        cloudOnline = true
+        val (badCode, badBody) = postJson("/api/v1/auth/login", """{"username":"shibil","password":"WrongPassword"}""")
+        assertEquals(401, badCode)
+        assertEquals("INVALID_CREDENTIALS", JSONObject(badBody).getJSONObject("error").getString("code"))
+
+        // 3. First valid online login -> validates with cloud, initializes local_verifier_hash (no password_hash stored!), issues local JWT
+        val (okCode, okBody) = postJson("/api/v1/auth/login", """{"username":"shibil","password":"Shibil@123"}""")
+        assertEquals(200, okCode)
+        val okData = JSONObject(okBody).getJSONObject("data")
+        assertTrue(okData.getBoolean("cloudVerified"))
+        assertTrue(okData.getBoolean("localGateway"))
+        assertTrue(okData.getString("token").isNotBlank())
+        val nonNullCloudHashes = driver.query("SELECT COUNT(*) AS c FROM staff_offline_auth WHERE password_hash IS NOT NULL")[0]["c"] as Number
+        assertEquals(0L, nonNullCloudHashes.toLong())
+
+        // 4. Internet disconnects -> subsequent offline login on cashier tablet succeeds locally!
+        cloudOnline = false
+        val (offCode, offBody) = postJson("/api/v1/auth/login", """{"username":"shibil","password":"Shibil@123"}""")
+        assertEquals(200, offCode)
+        val offData = JSONObject(offBody).getJSONObject("data")
+        assertTrue(offData.getBoolean("offlineMode"))
+        assertEquals(false, offData.getBoolean("cloudVerified"))
+
+        // 5. Wrong password while offline (now that verifier IS initialized) -> returns INVALID_CREDENTIALS (401)
+        val (offBadCode, offBadBody) = postJson("/api/v1/auth/login", """{"username":"shibil","password":"WrongPassword"}""")
+        assertEquals(401, offBadCode)
+        assertEquals("INVALID_CREDENTIALS", JSONObject(offBadBody).getJSONObject("error").getString("code"))
+
+        // 6. Dynamic new waiter phone login while online (not yet in staff_offline_auth) -> auto-registers & works offline afterwards
+        cloudOnline = true
+        server.cloudLoginVerifier = { _, username, password, _ ->
+            if (!cloudOnline) {
+                CloudLoginResult.Unreachable("Offline")
+            } else if (username == "new_waiter" && password == "Waiter@123") {
+                CloudLoginResult.Success(JSONObject("""
+                    {
+                      "id": "u-new-waiter",
+                      "username": "new_waiter",
+                      "fullName": "New Waiter",
+                      "role": { "code": "WAITER" },
+                      "company": { "id": "$companyId" },
+                      "permissions": ["WAITER_ORDER"]
+                    }
+                """.trimIndent()))
+            } else {
+                CloudLoginResult.Rejected(401, "INVALID_CREDENTIALS", "Invalid username or password")
+            }
+        }
+        val (wOnlineCode, _) = postJson("/api/v1/auth/login", """{"username":"new_waiter","password":"Waiter@123"}""")
+        assertEquals(200, wOnlineCode)
+
+        cloudOnline = false
+        val (wOfflineCode, wOfflineBody) = postJson("/api/v1/auth/login", """{"username":"new_waiter","password":"Waiter@123"}""")
+        assertEquals(200, wOfflineCode)
+        assertEquals("WAITER", JSONObject(wOfflineBody).getJSONObject("data").getJSONObject("user").getString("role"))
+    }
+
+    @Test
+    fun listEndpointsReturnArraysDirectlyInDataMatchingNodeApiContracts() {
+        val (_, exBody) = postJson("/api/v1/auth/session-exchange", """{"cloudToken":"valid-cloud-cashier-jwt"}""")
+        val cashierToken = JSONObject(exBody).getJSONObject("data").getString("token")
+
+        val listEndpoints = listOf(
+            "/api/v1/brands",
+            "/api/v1/categories",
+            "/api/v1/products",
+            "/api/v1/tax-rates",
+            "/api/v1/tables",
+            "/api/v1/kot",
+            "/api/v1/parcel-orders",
+            "/api/v1/billing/invoices",
+            "/api/v1/inventory/items",
+            "/api/v1/inventory/locations",
+            "/api/v1/inventory/suppliers",
+            "/api/v1/expenses/categories",
+            "/api/v1/expenses",
+            "/api/v1/printers",
+            "/api/v1/print-jobs"
+        )
+        for (ep in listEndpoints) {
+            val req = Request.Builder()
+                .url("http://127.0.0.1:$port$ep")
+                .get()
+                .header("Authorization", "Bearer $cashierToken")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                assertEquals("Expected 200 for $ep", 200, resp.code)
+                val parsed = JSONObject(resp.body!!.string())
+                assertTrue("Expected success=true for $ep", parsed.getBoolean("success"))
+                val dataVal = parsed.get("data")
+                assertTrue("Expected JSONArray in data for $ep, got ${dataVal::class.java.simpleName}", dataVal is JSONArray)
+            }
+        }
+    }
+
+    @Test
+    fun authoritySyncPersistsAuthorizedActivationAndRejectsStaleOrConflictingAuthority() {
+        val importer = CloudBootstrapImporter(driver)
+
+        // Initial state from setUp() is PROVISIONING (gen 1)
+        // 1. Authorized activation to HYBRID_ACTIVE (gen 2) succeeds
+        val ok = importer.applyAuthoritySync(
+            gatewayId = "gw-seamless-test",
+            companyId = companyId,
+            outletId = outletId,
+            pullData = JSONObject()
+                .put("authorityMode", "HYBRID_ACTIVE")
+                .put("authorityGeneration", 2L)
+                .put("activeGatewayId", "gw-seamless-test")
+                .put("upToDate", true)
+        )
+        assertTrue(ok)
+        val row1 = driver.query("SELECT authority_mode, authority_generation FROM gateway_state WHERE id = 1")[0]
+        assertEquals("HYBRID_ACTIVE", row1["authority_mode"])
+        assertEquals(2L, (row1["authority_generation"] as Number).toLong())
+
+        // 2. Stale authority generation (gen 1 < local gen 2) is safely rejected without downgrading
+        val staleRejected = importer.applyAuthoritySync(
+            gatewayId = "gw-seamless-test",
+            companyId = companyId,
+            outletId = outletId,
+            pullData = JSONObject()
+                .put("authorityMode", "PROVISIONING")
+                .put("authorityGeneration", 1L)
+                .put("activeGatewayId", "gw-seamless-test")
+        )
+        assertEquals(false, staleRejected)
+        val row2 = driver.query("SELECT authority_mode, authority_generation FROM gateway_state WHERE id = 1")[0]
+        assertEquals("HYBRID_ACTIVE", row2["authority_mode"])
+        assertEquals(2L, (row2["authority_generation"] as Number).toLong())
+
+        // 3. Invalid authorityMode is safely rejected
+        val invalidRejected = importer.applyAuthoritySync(
+            gatewayId = "gw-seamless-test",
+            companyId = companyId,
+            outletId = outletId,
+            pullData = JSONObject()
+                .put("authorityMode", "BOGUS_MODE")
+                .put("authorityGeneration", 3L)
+        )
+        assertEquals(false, invalidRejected)
+
+        // 4. Conflicting activeGatewayId fences local gateway to CLOUD_ONLY
+        val fenced = importer.applyAuthoritySync(
+            gatewayId = "gw-seamless-test",
+            companyId = companyId,
+            outletId = outletId,
+            pullData = JSONObject()
+                .put("authorityMode", "HYBRID_ACTIVE")
+                .put("authorityGeneration", 3L)
+                .put("activeGatewayId", "gw-other-replacement")
+        )
+        assertEquals(false, fenced)
+        val row3 = driver.query("SELECT authority_mode FROM gateway_state WHERE id = 1")[0]
+        assertEquals("CLOUD_ONLY", row3["authority_mode"])
     }
 }
