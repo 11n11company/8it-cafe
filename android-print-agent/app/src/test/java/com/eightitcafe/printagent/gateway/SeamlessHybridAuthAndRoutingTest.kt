@@ -637,4 +637,104 @@ class SeamlessHybridAuthAndRoutingTest {
         val row3 = driver.query("SELECT authority_mode FROM gateway_state WHERE id = 1")[0]
         assertEquals("CLOUD_ONLY", row3["authority_mode"])
     }
+
+    @Test
+    fun cutoverSnapshotImportsHistoricalInvoicesAndOpenSessionsIdempotentlyWithoutOutboxOrPrintJobs() {
+        val snapshot = JSONObject().apply {
+            put("company", JSONObject().put("id", companyId).put("legal_name", "8it Pilot Cafe"))
+            put("outlet", JSONObject().put("id", outletId).put("name", "Main Store"))
+            put("brands", JSONArray().put(JSONObject().put("id", "b1").put("name", "8it Cafe").put("code", "CAFE")))
+            put("categories", JSONArray().put(JSONObject().put("id", "c1").put("brand_id", "b1").put("name", "Coffee")))
+            put("taxRates", JSONArray().put(JSONObject().put("id", "tax1").put("name", "GST 5%").put("rate_bps", 500)))
+            put("products", JSONArray().put(
+                JSONObject().put("id", "p1").put("brand_id", "b1").put("category_id", "c1").put("tax_rate_id", "tax1")
+                    .put("name", "Cappuccino").put("base_price_paise", 16000)
+            ))
+            put("restaurantTables", JSONArray().put(
+                JSONObject().put("id", "t1").put("table_number", 1).put("name", "Table 1").put("billing_group_count", 1)
+            ))
+            put("tableBillingGroups", JSONArray().put(
+                JSONObject().put("id", "bg1").put("table_id", "t1").put("group_index", 1).put("group_suffix", "A").put("display_label", "Table 1A")
+            ))
+            put("users", JSONArray().put(
+                JSONObject().put("id", "u-cashier").put("username", "pilot_cashier").put("full_name", "Pilot Cashier").put("role_code", "CASHIER").put("token_version", 1)
+            ))
+            put("staffAuthorizations", JSONArray())
+            put("openTableSessions", JSONArray().put(
+                JSONObject().put("id", "sess-cloud-1").put("table_id", "t1").put("billing_group_id", "bg1")
+                    .put("waiter_id", "u-waiter").put("status", "OCCUPIED").put("customer_name", "Cloud Guest")
+                    .put("started_at", "2026-12-28T10:00:00Z")
+            ))
+            put("openTableSessionItems", JSONArray().put(
+                JSONObject().put("id", "tsi-cloud-1").put("session_id", "sess-cloud-1").put("product_id", "p1")
+                    .put("product_name_snapshot", "Cappuccino").put("quantity", 2).put("sent_quantity", 2)
+                    .put("cancelled_quantity", 0).put("unit_price", "160.00")
+            ))
+            put("invoices", JSONArray()
+                .put(JSONObject().put("id", "inv-hist-1").put("invoice_number", "INV-202612-00001")
+                    .put("financial_year", "2026-27").put("cashier_id", "u-cashier")
+                    .put("subtotal_gross", "160.00").put("total_taxable_amount", "152.38")
+                    .put("total_cgst_amount", "3.81").put("total_sgst_amount", "3.81")
+                    .put("grand_total", "160.00").put("payment_status", "PAID").put("order_type", "COUNTER")
+                    .put("created_at", "2026-12-20T12:00:00Z"))
+                .put(JSONObject().put("id", "inv-pend-1").put("invoice_number", "INV-202612-00023")
+                    .put("financial_year", "2026-27").put("cashier_id", "u-cashier")
+                    .put("subtotal_gross", "190.00").put("total_taxable_amount", "180.95")
+                    .put("total_cgst_amount", "4.52").put("total_sgst_amount", "4.53")
+                    .put("grand_total", "190.00").put("payment_status", "PENDING").put("order_type", "PARCEL")
+                    .put("created_at", "2026-12-25T14:00:00Z"))
+            )
+            put("invoiceItems", JSONArray().put(
+                JSONObject().put("id", "ii-hist-1").put("invoice_id", "inv-hist-1").put("product_id", "p1")
+                    .put("brand_id", "b1").put("item_name_snapshot", "Cappuccino").put("quantity", 1)
+                    .put("unit_price", "160.00").put("taxable_value", "152.38")
+                    .put("cgst_amount", "3.81").put("sgst_amount", "3.81").put("line_total", "160.00")
+            ))
+            put("payments", JSONArray().put(
+                JSONObject().put("id", "pay-hist-1").put("invoice_id", "inv-hist-1").put("payment_method", "CASH")
+                    .put("amount", "160.00").put("tendered_amount", "200.00").put("change_returned", "40.00")
+                    .put("status", "COMPLETED").put("created_at", "2026-12-20T12:00:05Z")
+            ))
+            put("kots", JSONArray().put(
+                JSONObject().put("id", "kot-cloud-1").put("kot_number", "KOT-20261228-001").put("cashier_id", "u-waiter")
+                    .put("table_session_id", "sess-cloud-1").put("created_at", "2026-12-28T10:01:00Z")
+            ))
+            put("kotItems", JSONArray().put(
+                JSONObject().put("id", "ki-cloud-1").put("kot_id", "kot-cloud-1").put("brand_id", "b1")
+                    .put("item_name_snapshot", "Cappuccino").put("quantity", 2)
+            ))
+            put("cashierShifts", JSONArray().put(
+                JSONObject().put("id", "shift-cloud-1").put("cashier_id", "u-cashier")
+                    .put("opening_float", "1000.00").put("expected_cash", "1160.00")
+                    .put("status", "OPEN").put("opened_at", "2026-12-28T08:00:00Z")
+            ))
+        }
+        val sha = CloudBootstrapImporter.sha256Hex(CloudBootstrapImporter.stableStringify(snapshot).toByteArray(StandardCharsets.UTF_8))
+        val envelope = JSONObject().put("snapshotSha256", sha).put("configVersion", 3).put("snapshot", snapshot)
+
+        val importer = CloudBootstrapImporter(driver)
+        val outboxBefore = (driver.query("SELECT COUNT(*) AS c FROM sync_outbox")[0]["c"] as Number).toLong()
+        val printsBefore = (driver.query("SELECT COUNT(*) AS c FROM print_jobs")[0]["c"] as Number).toLong()
+
+        // Import twice to verify idempotency
+        importer.importCloudProvisionEnvelope(envelope, "https://8it-cafe-production.up.railway.app", "gw-seamless-test", "HYBRID_ACTIVE")
+        importer.importCloudProvisionEnvelope(envelope, "https://8it-cafe-production.up.railway.app", "gw-seamless-test", "HYBRID_ACTIVE")
+
+        assertEquals(2L, (driver.query("SELECT COUNT(*) AS c FROM invoices")[0]["c"] as Number).toLong())
+        assertEquals(1L, (driver.query("SELECT COUNT(*) AS c FROM payments")[0]["c"] as Number).toLong())
+        assertEquals(1L, (driver.query("SELECT COUNT(*) AS c FROM table_sessions WHERE id = 'sess-cloud-1'")[0]["c"] as Number).toLong())
+        assertEquals(1L, (driver.query("SELECT COUNT(*) AS c FROM cashier_shifts WHERE id = 'shift-cloud-1'")[0]["c"] as Number).toLong())
+        assertEquals(outboxBefore, (driver.query("SELECT COUNT(*) AS c FROM sync_outbox")[0]["c"] as Number).toLong())
+        assertEquals(printsBefore, (driver.query("SELECT COUNT(*) AS c FROM print_jobs")[0]["c"] as Number).toLong())
+
+        // Verify offline invoice history API returns both historical paid & pending parcel invoices
+        val (_, exBody) = postJson("/api/v1/auth/session-exchange", """{"cloudToken":"valid-cloud-cashier-jwt"}""")
+        val cashierToken = JSONObject(exBody).getJSONObject("data").getString("token")
+        val invReq = Request.Builder().url("http://127.0.0.1:$port/api/v1/billing/invoices").get().header("Authorization", "Bearer $cashierToken").build()
+        http.newCall(invReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val arr = JSONObject(resp.body!!.string()).getJSONArray("data")
+            assertEquals(2, arr.length())
+        }
+    }
 }

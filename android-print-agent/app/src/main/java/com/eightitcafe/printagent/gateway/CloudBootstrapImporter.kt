@@ -120,6 +120,7 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
 
             upsertMasterCatalog(companyId, snapshot, nowIso)
             upsertStaffAuthorizations(companyId, outletId, snapshot, nowIso)
+            upsertCutoverTransactions(companyId, snapshot, nowIso)
 
             val cp = snapshot.optJSONObject("syncCheckpoint")
             val lastSeq = cp?.optLong("last_contiguous_seq", 0L) ?: 0L
@@ -199,6 +200,7 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
         driver.inImmediateTransaction {
             upsertMasterCatalog(companyId, snapshot, nowIso)
             upsertStaffAuthorizations(companyId, outletId, snapshot, nowIso)
+            upsertCutoverTransactions(companyId, snapshot, nowIso)
             driver.exec(
                 "UPDATE gateway_state SET config_version = ?, updated_at = ? WHERE id = 1",
                 arrayOf(newVersion, nowIso)
@@ -577,6 +579,287 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
                     WHERE user_id = ?
                 """.trimIndent(),
                 updateArgs = arrayOf(username, fullName, roleCode, tokenVersion, permsJson, defaultExpiry, isRevoked, nowIso, userId)
+            )
+        }
+    }
+
+    private fun rupeesToPaise(obj: JSONObject, paiseKey: String, rupeeKey: String): Long {
+        if (obj.has(paiseKey) && !obj.isNull(paiseKey)) return obj.getLong(paiseKey)
+        val raw = obj.optString(rupeeKey, "0").takeIf { it.isNotBlank() && it != "null" } ?: "0"
+        return BigDecimal(raw).multiply(BigDecimal(100)).setScale(0, java.math.RoundingMode.HALF_UP).toLong()
+    }
+
+    private fun optNullableString(obj: JSONObject, key: String): String? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        return obj.optString(key, "").takeIf { it.isNotBlank() }
+    }
+
+    private fun upsertCutoverTransactions(companyId: String, snapshot: JSONObject, nowIso: String) {
+        // 1. Open table sessions & items (preserve IDs, statuses, customer names, timestamps)
+        val openSessions = snapshot.optJSONArray("openTableSessions") ?: JSONArray()
+        for (i in 0 until openSessions.length()) {
+            val s = openSessions.getJSONObject(i)
+            val id = s.getString("id")
+            val tableId = s.getString("table_id")
+            val billingGroupId = optNullableString(s, "billing_group_id")
+            val diningGroupId = optNullableString(s, "dining_group_id")
+            val waiterId = optNullableString(s, "waiter_id") ?: "cloud-waiter"
+            val status = s.optString("status", "OCCUPIED")
+            val customerName = optNullableString(s, "customer_name")
+            val groupLabel = optNullableString(s, "group_label_snapshot")
+            val startedAt = optNullableString(s, "started_at") ?: optNullableString(s, "created_at") ?: nowIso
+            val closedAt = optNullableString(s, "closed_at")
+            val updatedAt = optNullableString(s, "updated_at") ?: nowIso
+            driver.upsert(
+                table = "table_sessions",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = """
+                    INSERT INTO table_sessions (
+                        id, company_id, table_id, billing_group_id, dining_group_id, waiter_id,
+                        status, customer_name, group_label_snapshot, started_at, closed_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+                insertArgs = arrayOf(id, companyId, tableId, billingGroupId, diningGroupId, waiterId, status, customerName, groupLabel, startedAt, closedAt, updatedAt),
+                updateSql = null
+            )
+        }
+
+        val sessionItems = snapshot.optJSONArray("openTableSessionItems") ?: JSONArray()
+        for (i in 0 until sessionItems.length()) {
+            val it = sessionItems.getJSONObject(i)
+            val id = it.getString("id")
+            val sessionId = it.getString("session_id")
+            val productId = it.getString("product_id")
+            val productName = it.optString("product_name", it.optString("product_name_snapshot", "Item"))
+            val qty = it.optInt("quantity", 1)
+            val sentQty = it.optInt("sent_quantity", 0)
+            val cancelledQty = it.optInt("cancelled_quantity", 0)
+            val unitPaise = rupeesToPaise(it, "unit_price_paise", "unit_price")
+            val notes = optNullableString(it, "notes")
+            val updatedAt = optNullableString(it, "updated_at") ?: nowIso
+            driver.upsert(
+                table = "table_session_items",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = """
+                    INSERT INTO table_session_items (
+                        id, session_id, product_id, product_name, quantity, sent_quantity, cancelled_quantity, unit_price_paise, notes, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+                insertArgs = arrayOf(id, sessionId, productId, productName, qty, sentQty, cancelledQty, unitPaise, notes, updatedAt),
+                updateSql = null
+            )
+        }
+
+        // 2. Historical & pending invoices
+        val invoices = snapshot.optJSONArray("invoices") ?: JSONArray()
+        for (i in 0 until invoices.length()) {
+            val inv = invoices.getJSONObject(i)
+            val id = inv.getString("id")
+            val invNum = inv.getString("invoice_number")
+            val fy = inv.optString("financial_year", "2026-27")
+            val counterCode = inv.optString("counter_code", "COUNTER-01")
+            val cashierId = optNullableString(inv, "cashier_id") ?: "cloud-cashier"
+            val subGross = rupeesToPaise(inv, "subtotal_gross_paise", "subtotal_gross")
+            val disc = rupeesToPaise(inv, "total_discount_paise", "total_discount_amount")
+            val taxable = rupeesToPaise(inv, "total_taxable_paise", "total_taxable_amount")
+            val cgst = rupeesToPaise(inv, "total_cgst_paise", "total_cgst_amount")
+            val sgst = rupeesToPaise(inv, "total_sgst_paise", "total_sgst_amount")
+            val igst = rupeesToPaise(inv, "total_igst_paise", "total_igst_amount")
+            val roundAdj = rupeesToPaise(inv, "rounding_adjustment_paise", "rounding_adjustment")
+            val grand = rupeesToPaise(inv, "grand_total_paise", "grand_total")
+            val payStatus = inv.optString("payment_status", "PAID")
+            val orderType = inv.optString("order_type", "DINE_IN")
+            val tableSessionId = optNullableString(inv, "table_session_id")
+            val customerName = optNullableString(inv, "customer_name")
+            val isConsolidated = if (inv.optBoolean("is_consolidated", false)) 1 else 0
+            val createdAt = optNullableString(inv, "created_at") ?: nowIso
+            driver.upsert(
+                table = "invoices",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = """
+                    INSERT INTO invoices (
+                        id, company_id, invoice_number, financial_year, counter_code, cashier_id,
+                        subtotal_gross_paise, total_discount_paise, total_taxable_paise, total_cgst_paise,
+                        total_sgst_paise, total_igst_paise, rounding_adjustment_paise, grand_total_paise,
+                        payment_status, order_type, table_session_id, customer_name, is_consolidated, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+                insertArgs = arrayOf(
+                    id, companyId, invNum, fy, counterCode, cashierId,
+                    subGross, disc, taxable, cgst, sgst, igst, roundAdj, grand,
+                    payStatus, orderType, tableSessionId, customerName, isConsolidated, createdAt
+                ),
+                updateSql = null
+            )
+        }
+
+        // 3. Invoice items
+        val invItems = snapshot.optJSONArray("invoiceItems") ?: JSONArray()
+        for (i in 0 until invItems.length()) {
+            val ii = invItems.getJSONObject(i)
+            val id = ii.getString("id")
+            val invoiceId = ii.getString("invoice_id")
+            val productId = ii.optString("product_id", "unknown-product")
+            val brandId = ii.optString("brand_id", "unknown-brand")
+            val nameSnap = ii.optString("item_name_snapshot", "Item")
+            val qty = ii.optInt("quantity", 1)
+            val unitPaise = rupeesToPaise(ii, "unit_price_paise", "unit_price")
+            val taxable = rupeesToPaise(ii, "taxable_paise", "taxable_value")
+            val cgst = rupeesToPaise(ii, "cgst_paise", "cgst_amount")
+            val sgst = rupeesToPaise(ii, "sgst_paise", "sgst_amount")
+            val igst = rupeesToPaise(ii, "igst_paise", "igst_amount")
+            val total = rupeesToPaise(ii, "total_paise", "line_total")
+            driver.upsert(
+                table = "invoice_items",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = """
+                    INSERT INTO invoice_items (
+                        id, company_id, invoice_id, product_id, brand_id, item_name_snapshot,
+                        quantity, unit_price_paise, taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+                insertArgs = arrayOf(id, companyId, invoiceId, productId, brandId, nameSnap, qty, unitPaise, taxable, cgst, sgst, igst, total),
+                updateSql = null
+            )
+        }
+
+        // 4. Payments (normalize PG COMPLETED -> SUCCESS, never generate outbox or duplicate payments)
+        val payments = snapshot.optJSONArray("payments") ?: JSONArray()
+        for (i in 0 until payments.length()) {
+            val p = payments.getJSONObject(i)
+            val id = p.getString("id")
+            val invoiceId = p.getString("invoice_id")
+            val method = p.optString("payment_method", "CASH")
+            val amtPaise = rupeesToPaise(p, "amount_paise", "amount")
+            val tenderedPaise = if (p.has("tendered_amount_paise") || (p.has("tendered_amount") && !p.isNull("tendered_amount"))) {
+                rupeesToPaise(p, "tendered_amount_paise", "tendered_amount")
+            } else amtPaise
+            val changePaise = rupeesToPaise(p, "change_returned_paise", "change_returned")
+            val rawStatus = p.optString("status", "SUCCESS").uppercase()
+            val status = if (rawStatus == "COMPLETED") "SUCCESS" else rawStatus
+            val createdAt = optNullableString(p, "created_at") ?: nowIso
+            driver.upsert(
+                table = "payments",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = """
+                    INSERT INTO payments (
+                        id, company_id, invoice_id, payment_method, amount_paise, tendered_amount_paise, change_returned_paise, status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+                insertArgs = arrayOf(id, companyId, invoiceId, method, amtPaise, tenderedPaise, changePaise, status, createdAt),
+                updateSql = null
+            )
+        }
+
+        // 5. Refund vouchers
+        val refunds = snapshot.optJSONArray("refundVouchers") ?: JSONArray()
+        for (i in 0 until refunds.length()) {
+            val rv = refunds.getJSONObject(i)
+            val id = rv.getString("id")
+            val invoiceId = rv.getString("invoice_id")
+            val voucherNum = rv.optString("voucher_number", "RV-$id")
+            val amtPaise = rupeesToPaise(rv, "refund_amount_paise", "amount")
+            val method = rv.optString("refund_method", "CASH")
+            val reason = rv.optString("reason", "Cloud refund")
+            val refundedBy = optNullableString(rv, "refunded_by") ?: optNullableString(rv, "created_by") ?: "cloud-admin"
+            val createdAt = optNullableString(rv, "created_at") ?: nowIso
+            driver.upsert(
+                table = "refund_vouchers",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = """
+                    INSERT INTO refund_vouchers (
+                        id, company_id, invoice_id, voucher_number, refund_amount_paise, refund_method, reason, refunded_by, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+                insertArgs = arrayOf(id, companyId, invoiceId, voucherNum, amtPaise, method, reason, refundedBy, createdAt),
+                updateSql = null
+            )
+        }
+
+        // 6. KOTs & KOT items (no print_jobs enqueued!)
+        val kots = snapshot.optJSONArray("kots") ?: JSONArray()
+        for (i in 0 until kots.length()) {
+            val k = kots.getJSONObject(i)
+            val id = k.getString("id")
+            val kotNum = k.getString("kot_number")
+            val cashierId = optNullableString(k, "cashier_id") ?: optNullableString(k, "waiter_id") ?: "cloud-staff"
+            val invoiceId = optNullableString(k, "invoice_id")
+            val tableSessionId = optNullableString(k, "table_session_id")
+            val isReprint = if (k.optBoolean("is_reprint", false)) 1 else 0
+            val reprintOf = optNullableString(k, "reprint_of_kot_id")
+            val createdAt = optNullableString(k, "created_at") ?: nowIso
+            driver.upsert(
+                table = "kots",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = """
+                    INSERT INTO kots (
+                        id, company_id, kot_number, cashier_id, invoice_id, table_session_id, is_reprint, reprint_of_kot_id, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+                insertArgs = arrayOf(id, companyId, kotNum, cashierId, invoiceId, tableSessionId, isReprint, reprintOf, createdAt),
+                updateSql = null
+            )
+        }
+
+        val kotItems = snapshot.optJSONArray("kotItems") ?: JSONArray()
+        for (i in 0 until kotItems.length()) {
+            val ki = kotItems.getJSONObject(i)
+            val id = ki.getString("id")
+            val kotId = ki.getString("kot_id")
+            val invItemId = optNullableString(ki, "invoice_item_id")
+            val brandId = ki.optString("brand_id", "unknown-brand")
+            val brandName = ki.optString("brand_name_snapshot", "8it Cafe")
+            val nameSnap = ki.optString("item_name_snapshot", "Item")
+            val qty = ki.optInt("quantity", 1)
+            val notes = optNullableString(ki, "preparation_notes")
+            driver.upsert(
+                table = "kot_items",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = """
+                    INSERT INTO kot_items (id, kot_id, invoice_item_id, brand_id, brand_name_snapshot, item_name_snapshot, quantity, preparation_notes)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+                insertArgs = arrayOf(id, kotId, invItemId, brandId, brandName, nameSnap, qty, notes),
+                updateSql = null
+            )
+        }
+
+        // 7. Active cashier shifts
+        val shifts = snapshot.optJSONArray("cashierShifts") ?: JSONArray()
+        for (i in 0 until shifts.length()) {
+            val sh = shifts.getJSONObject(i)
+            val id = sh.getString("id")
+            val cashierId = sh.getString("cashier_id")
+            val openingFloat = rupeesToPaise(sh, "opening_float_paise", "opening_float")
+            val expectedCash = rupeesToPaise(sh, "expected_cash_paise", "expected_cash")
+            val actualCash = if (sh.has("actual_cash_paise") || (sh.has("actual_cash") && !sh.isNull("actual_cash"))) {
+                rupeesToPaise(sh, "actual_cash_paise", "actual_cash")
+            } else null
+            val variance = if (sh.has("variance_paise") || (sh.has("variance") && !sh.isNull("variance"))) {
+                rupeesToPaise(sh, "variance_paise", "variance")
+            } else null
+            val status = sh.optString("status", "OPEN")
+            val openedAt = optNullableString(sh, "opened_at") ?: nowIso
+            val closedAt = optNullableString(sh, "closed_at")
+            driver.upsert(
+                table = "cashier_shifts",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = """
+                    INSERT INTO cashier_shifts (
+                        id, company_id, cashier_id, opening_float_paise, expected_cash_paise, actual_cash_paise, variance_paise, status, opened_at, closed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+                insertArgs = arrayOf(id, companyId, cashierId, openingFloat, expectedCash, actualCash, variance, status, openedAt, closedAt),
+                updateSql = null
             )
         }
     }
