@@ -436,4 +436,105 @@ class SeamlessHybridAuthAndRoutingTest {
         assertEquals(companyId, recon.optString("companyId"))
         assertEquals(1L, gwHealth?.optLong("authorityGeneration"))
     }
+
+    @Test
+    fun freshInstallFirstOnlineLoginInitializesVerifierAndSubsequentOfflineLoginWorks() {
+        // Simulate fresh install after provisioning: user exists in staff_offline_auth with empty pin_hash_scoped and NULL local_verifier_hash
+        val now = java.time.Instant.now()
+        driver.exec(
+            """
+            INSERT INTO staff_offline_auth (
+                user_id, company_id, outlet_id, username, full_name, role_code,
+                token_version, pin_hash_scoped, password_hash, permissions_json, max_offline_until, is_revoked, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 1, '', NULL, ?, ?, 0, ?)
+            """.trimIndent(),
+            arrayOf(
+                "u-shibil", companyId, outletId, "shibil", "Shibil", "CASHIER",
+                "[\"BILLING_READ\",\"BILLING_WRITE\"]", now.plusSeconds(86400).toString(), now.toString()
+            )
+        )
+
+        var cloudOnline = true
+        server.cloudLoginVerifier = { _, username, password, _ ->
+            if (!cloudOnline) {
+                CloudLoginResult.Unreachable("Simulated internet outage")
+            } else if (username == "shibil" && password == "Shibil@123") {
+                CloudLoginResult.Success(JSONObject("""
+                    {
+                      "id": "u-shibil",
+                      "username": "shibil",
+                      "fullName": "Shibil",
+                      "role": { "code": "CASHIER" },
+                      "company": { "id": "$companyId", "tradeName": "8it Cafe" },
+                      "permissions": ["BILLING_READ", "BILLING_WRITE"]
+                    }
+                """.trimIndent()))
+            } else {
+                CloudLoginResult.Rejected(401, "INVALID_CREDENTIALS", "Invalid username or password")
+            }
+        }
+
+        // 1. Offline attempt BEFORE first online login -> must clearly report OFFLINE_AUTH_NOT_INITIALIZED (503)
+        cloudOnline = false
+        val (uninitCode, uninitBody) = postJson("/api/v1/auth/login", """{"username":"shibil","password":"Shibil@123"}""")
+        assertEquals(503, uninitCode)
+        assertEquals("OFFLINE_AUTH_NOT_INITIALIZED", JSONObject(uninitBody).getJSONObject("error").getString("code"))
+
+        // 2. Wrong password while online -> must return INVALID_CREDENTIALS (401)
+        cloudOnline = true
+        val (badCode, badBody) = postJson("/api/v1/auth/login", """{"username":"shibil","password":"WrongPassword"}""")
+        assertEquals(401, badCode)
+        assertEquals("INVALID_CREDENTIALS", JSONObject(badBody).getJSONObject("error").getString("code"))
+
+        // 3. First valid online login -> validates with cloud, initializes local_verifier_hash (no password_hash stored!), issues local JWT
+        val (okCode, okBody) = postJson("/api/v1/auth/login", """{"username":"shibil","password":"Shibil@123"}""")
+        assertEquals(200, okCode)
+        val okData = JSONObject(okBody).getJSONObject("data")
+        assertTrue(okData.getBoolean("cloudVerified"))
+        assertTrue(okData.getBoolean("localGateway"))
+        assertTrue(okData.getString("token").isNotBlank())
+        val nonNullCloudHashes = driver.query("SELECT COUNT(*) AS c FROM staff_offline_auth WHERE password_hash IS NOT NULL")[0]["c"] as Number
+        assertEquals(0L, nonNullCloudHashes.toLong())
+
+        // 4. Internet disconnects -> subsequent offline login on cashier tablet succeeds locally!
+        cloudOnline = false
+        val (offCode, offBody) = postJson("/api/v1/auth/login", """{"username":"shibil","password":"Shibil@123"}""")
+        assertEquals(200, offCode)
+        val offData = JSONObject(offBody).getJSONObject("data")
+        assertTrue(offData.getBoolean("offlineMode"))
+        assertEquals(false, offData.getBoolean("cloudVerified"))
+
+        // 5. Wrong password while offline (now that verifier IS initialized) -> returns INVALID_CREDENTIALS (401)
+        val (offBadCode, offBadBody) = postJson("/api/v1/auth/login", """{"username":"shibil","password":"WrongPassword"}""")
+        assertEquals(401, offBadCode)
+        assertEquals("INVALID_CREDENTIALS", JSONObject(offBadBody).getJSONObject("error").getString("code"))
+
+        // 6. Dynamic new waiter phone login while online (not yet in staff_offline_auth) -> auto-registers & works offline afterwards
+        cloudOnline = true
+        server.cloudLoginVerifier = { _, username, password, _ ->
+            if (!cloudOnline) {
+                CloudLoginResult.Unreachable("Offline")
+            } else if (username == "new_waiter" && password == "Waiter@123") {
+                CloudLoginResult.Success(JSONObject("""
+                    {
+                      "id": "u-new-waiter",
+                      "username": "new_waiter",
+                      "fullName": "New Waiter",
+                      "role": { "code": "WAITER" },
+                      "company": { "id": "$companyId" },
+                      "permissions": ["WAITER_ORDER"]
+                    }
+                """.trimIndent()))
+            } else {
+                CloudLoginResult.Rejected(401, "INVALID_CREDENTIALS", "Invalid username or password")
+            }
+        }
+        val (wOnlineCode, _) = postJson("/api/v1/auth/login", """{"username":"new_waiter","password":"Waiter@123"}""")
+        assertEquals(200, wOnlineCode)
+
+        cloudOnline = false
+        val (wOfflineCode, wOfflineBody) = postJson("/api/v1/auth/login", """{"username":"new_waiter","password":"Waiter@123"}""")
+        assertEquals(200, wOfflineCode)
+        assertEquals("WAITER", JSONObject(wOfflineBody).getJSONObject("data").getJSONObject("user").getString("role"))
+    }
 }

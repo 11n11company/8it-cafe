@@ -57,7 +57,8 @@ class GatewayKtorServer(
     var printBridge: LocalGatewayPrintBridge? = null,
     var caCertificatePemProvider: (() -> String?)? = null,
     var allowedCorsOrigins: Set<String> = emptySet(),
-    var cloudSessionVerifier: ((cloudBaseUrl: String, token: String) -> JSONObject?)? = null
+    var cloudSessionVerifier: ((cloudBaseUrl: String, token: String) -> JSONObject?)? = null,
+    var cloudLoginVerifier: ((cloudBaseUrl: String, username: String, password: String, companyId: String?) -> CloudLoginResult)? = null
 ) {
     private var engine: ApplicationEngine? = null
     private val wsSessions = CopyOnWriteArrayList<DefaultWebSocketSession>()
@@ -246,7 +247,7 @@ class GatewayKtorServer(
                     handlePinLogin(call)
                 }
                 post("/api/v1/auth/login") {
-                    handlePinLogin(call)
+                    handleUnifiedLogin(call)
                 }
                 post("/api/v1/auth/session-exchange") {
                     handleSessionExchange(call)
@@ -1099,6 +1100,102 @@ class GatewayKtorServer(
                 ContentType.Application.Json,
                 HttpStatusCode.fromValue(e.httpStatus)
             )
+        }
+    }
+
+    private suspend fun handleUnifiedLogin(call: ApplicationCall) {
+        try {
+            val body = JSONObject(call.receiveText())
+            val username = body.optString("username", "")
+            val secret = body.optString("password", body.optString("pin", ""))
+            val companyId = if (body.has("companyId") && !body.isNull("companyId")) body.optString("companyId", "").takeIf { it.isNotBlank() } else null
+            if (username.isBlank() || secret.isBlank()) {
+                call.respondText(
+                    """{"success":false,"error":{"code":"VALIDATION_FAILED","message":"username and password are required."}}""",
+                    ContentType.Application.Json,
+                    HttpStatusCode.BadRequest
+                )
+                return
+            }
+            val verifier = cloudLoginVerifier ?: { cloudBaseUrl, u, p, c ->
+                verifyCloudLoginViaHttp(cloudBaseUrl, u, p, c)
+            }
+            val outcome = securityManager.authenticateUnifiedLogin(
+                username = username,
+                secret = secret,
+                companyId = companyId,
+                cloudLoginVerifier = verifier
+            )
+            val resp = JSONObject().apply {
+                put("success", true)
+                put("data", JSONObject().apply {
+                    put("token", outcome.token)
+                    put("offlineMode", !outcome.cloudVerified)
+                    put("localGateway", true)
+                    put("cloudVerified", outcome.cloudVerified)
+                    put("user", userToJson(outcome.user))
+                })
+            }
+            call.respondText(resp.toString(), ContentType.Application.Json)
+        } catch (e: GatewaySecurityException) {
+            call.respondText(
+                JSONObject().apply {
+                    put("success", false)
+                    put("error", JSONObject().apply { put("code", e.code); put("message", e.message) })
+                }.toString(),
+                ContentType.Application.Json,
+                HttpStatusCode.fromValue(e.httpStatus)
+            )
+        }
+    }
+
+    private fun verifyCloudLoginViaHttp(
+        cloudBaseUrl: String,
+        username: String,
+        password: String,
+        companyId: String?
+    ): CloudLoginResult {
+        if (cloudBaseUrl.isBlank()) {
+            return CloudLoginResult.Unreachable("Cloud URL is not configured on this gateway.")
+        }
+        return try {
+            val client = okhttp3.OkHttpClient.Builder()
+                .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            val payload = JSONObject().apply {
+                put("username", username)
+                put("password", password)
+                if (!companyId.isNullOrBlank()) {
+                    put("companyId", companyId)
+                }
+            }
+            val jsonMedia = okhttp3.MediaType.Companion.run { "application/json; charset=utf-8".toMediaType() }
+            val body = okhttp3.RequestBody.Companion.run { payload.toString().toRequestBody(jsonMedia) }
+            val req = okhttp3.Request.Builder()
+                .url("${cloudBaseUrl.trimEnd('/')}/api/v1/auth/login")
+                .post(body)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string() ?: "{}"
+                val parsed = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                if (resp.isSuccessful && parsed.optBoolean("success", false)) {
+                    val data = parsed.optJSONObject("data") ?: return CloudLoginResult.Unreachable("Invalid cloud login payload.")
+                    val user = data.optJSONObject("user") ?: return CloudLoginResult.Unreachable("Missing user in cloud login payload.")
+                    return CloudLoginResult.Success(user)
+                }
+                if (resp.code in 400..499) {
+                    val err = parsed.optJSONObject("error")
+                    return CloudLoginResult.Rejected(
+                        httpStatus = resp.code,
+                        code = err?.optString("code", "INVALID_CREDENTIALS") ?: "INVALID_CREDENTIALS",
+                        message = err?.optString("message", "Invalid username or password") ?: "Invalid username or password"
+                    )
+                }
+                CloudLoginResult.Unreachable("Cloud returned HTTP ${resp.code}")
+            }
+        } catch (e: Exception) {
+            CloudLoginResult.Unreachable(e.message ?: "Cloud connection failed")
         }
     }
 

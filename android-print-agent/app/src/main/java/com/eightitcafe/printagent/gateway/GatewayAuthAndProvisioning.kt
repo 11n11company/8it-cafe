@@ -13,6 +13,18 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
+sealed class CloudLoginResult {
+    data class Success(val user: JSONObject) : CloudLoginResult()
+    data class Rejected(val httpStatus: Int, val code: String, val message: String) : CloudLoginResult()
+    data class Unreachable(val reason: String) : CloudLoginResult()
+}
+
+data class UnifiedLoginOutcome(
+    val token: String,
+    val user: GatewayAuthUser,
+    val cloudVerified: Boolean
+)
+
 data class GatewayAuthUser(
     val userId: String,
     val companyId: String,
@@ -136,7 +148,11 @@ class GatewaySecurityManager(
             arrayOf(username.trim(), targetCompany)
         )
         if (users.isEmpty()) {
-            throw GatewaySecurityException("INVALID_CREDENTIALS", 401, "Invalid username or password/PIN.")
+            throw GatewaySecurityException(
+                "OFFLINE_AUTH_NOT_INITIALIZED",
+                401,
+                "No local offline authorization found for this account yet. Connect to the internet for your first login on this device."
+            )
         }
         val row = users[0]
         if (((row["is_revoked"] as Number).toInt()) != 0) {
@@ -152,6 +168,13 @@ class GatewaySecurityManager(
         val userId = row["user_id"] as String
         val pinHash = (row["pin_hash_scoped"] as? String).orEmpty()
         val localVerifierHash = (row["local_verifier_hash"] as? String).orEmpty()
+        if (pinHash.isBlank() && localVerifierHash.isBlank()) {
+            throw GatewaySecurityException(
+                "OFFLINE_AUTH_NOT_INITIALIZED",
+                401,
+                "Offline login is not initialized for this account yet. Connect to the internet for your first login on this device."
+            )
+        }
         val pinMatches = pinHash.isNotBlank() && verifyScopedPin(pin, pinHash)
         val localVerifierMatches = localVerifierHash.isNotBlank() &&
             verifyLocalVerifier(pin, localVerifierHash, gwId, gwOutletId, userId)
@@ -172,6 +195,80 @@ class GatewaySecurityManager(
         val remainingSeconds = java.time.Duration.between(now, expiry).seconds.coerceAtLeast(60L)
         val token = signJwt(user, now, ttlSeconds = minOf(8 * 3600L, remainingSeconds))
         return token to user
+    }
+
+    /**
+     * Authenticates a staff login on the local POS gateway.
+     * - If a valid local verifier or scoped PIN already exists and matches, issues a local JWT immediately.
+     * - If local authorization is not yet initialized (e.g. fresh install), expired, or does not match
+     *   (e.g. password changed in cloud), validates credentials against Railway when reachable,
+     *   initializes/refreshes the gateway-scoped PBKDF2 local verifier, and issues a local JWT.
+     * - Clearly distinguishes uninitialized local authorization + unreachable cloud from invalid credentials.
+     */
+    fun authenticateUnifiedLogin(
+        username: String,
+        secret: String,
+        companyId: String? = null,
+        cloudLoginVerifier: (cloudBaseUrl: String, username: String, password: String, companyId: String?) -> CloudLoginResult,
+        clientKey: String = "local",
+        now: Instant = Instant.now()
+    ): UnifiedLoginOutcome {
+        val cleanUsername = username.trim()
+        val localError: GatewaySecurityException = try {
+            val (token, user) = authenticateOfflinePin(cleanUsername, secret, companyId, clientKey, now)
+            return UnifiedLoginOutcome(token = token, user = user, cloudVerified = false)
+        } catch (e: GatewaySecurityException) {
+            when (e.code) {
+                "GATEWAY_NOT_PROVISIONED", "TENANT_MISMATCH", "RATE_LIMITED", "OUTLET_MISMATCH" -> throw e
+                else -> e
+            }
+        }
+
+        val gwRows = driver.query("SELECT gateway_id, company_id, outlet_id, cloud_base_url FROM gateway_state WHERE id = 1")
+        if (gwRows.isEmpty()) {
+            throw GatewaySecurityException("GATEWAY_NOT_PROVISIONED", 503, "Local gateway is not provisioned.")
+        }
+        val gwId = gwRows[0]["gateway_id"] as String
+        val gwCompanyId = gwRows[0]["company_id"] as String
+        val gwOutletId = gwRows[0]["outlet_id"] as String
+        val cloudBaseUrl = (gwRows[0]["cloud_base_url"] as? String).orEmpty()
+        val targetCompany = companyId ?: gwCompanyId
+
+        when (val cloudResult = cloudLoginVerifier(cloudBaseUrl, cleanUsername, secret, targetCompany)) {
+            is CloudLoginResult.Success -> {
+                val (token, user) = upsertVerifiedCloudUserAndIssueSession(
+                    cloudUser = cloudResult.user,
+                    gwId = gwId,
+                    gwCompanyId = gwCompanyId,
+                    gwOutletId = gwOutletId,
+                    optionalLocalSecret = secret,
+                    now = now
+                )
+                return UnifiedLoginOutcome(token = token, user = user, cloudVerified = true)
+            }
+            is CloudLoginResult.Rejected -> {
+                throw GatewaySecurityException(
+                    cloudResult.code.ifBlank { "INVALID_CREDENTIALS" },
+                    cloudResult.httpStatus.coerceIn(400, 499),
+                    cloudResult.message.ifBlank { "Invalid username or password/PIN." }
+                )
+            }
+            is CloudLoginResult.Unreachable -> {
+                when (localError.code) {
+                    "OFFLINE_AUTH_NOT_INITIALIZED" -> throw GatewaySecurityException(
+                        "OFFLINE_AUTH_NOT_INITIALIZED",
+                        503,
+                        "Offline login is not initialized for this account yet, and the cloud server is unreachable. Connect to the internet for your first login on this device."
+                    )
+                    "OFFLINE_AUTH_EXPIRED" -> throw GatewaySecurityException(
+                        "OFFLINE_AUTH_EXPIRED",
+                        401,
+                        "Offline staff authorization expired and the cloud server is unreachable. Reconnect to the internet to refresh."
+                    )
+                    else -> throw localError
+                }
+            }
+        }
     }
 
     /**
@@ -198,40 +295,69 @@ class GatewaySecurityManager(
         val cloudUser = cloudVerifier(cloudBaseUrl, cloudToken)
             ?: throw GatewaySecurityException("INVALID_CLOUD_SESSION", 401, "Cloud session could not be verified.")
 
+        return upsertVerifiedCloudUserAndIssueSession(
+            cloudUser = cloudUser,
+            gwId = gwId,
+            gwCompanyId = gwCompanyId,
+            gwOutletId = gwOutletId,
+            optionalLocalSecret = optionalLocalSecret,
+            now = now
+        )
+    }
+
+    private fun upsertVerifiedCloudUserAndIssueSession(
+        cloudUser: JSONObject,
+        gwId: String,
+        gwCompanyId: String,
+        gwOutletId: String,
+        optionalLocalSecret: String?,
+        now: Instant
+    ): Pair<String, GatewayAuthUser> {
         val cloudUserId = cloudUser.optString("id", "")
-        val cloudCompanyId = cloudUser.optString("companyId", cloudUser.optString("company_id", ""))
+        val cloudCompanyId = cloudUser.optString("companyId", "")
+            .ifBlank { cloudUser.optString("company_id", "") }
+            .ifBlank { cloudUser.optJSONObject("company")?.optString("id", "") ?: "" }
         if (cloudUserId.isBlank() || cloudCompanyId != gwCompanyId) {
             throw GatewaySecurityException("TENANT_MISMATCH", 403, "Cloud session does not belong to this outlet company.")
+        }
+        val cloudOutletId = cloudUser.optString("outletId", "")
+            .ifBlank { cloudUser.optString("outlet_id", "") }
+        if (cloudOutletId.isNotBlank() && cloudOutletId != gwOutletId) {
+            throw GatewaySecurityException("OUTLET_MISMATCH", 403, "Staff not authorized for this outlet.")
         }
 
         val rows = driver.query(
             """
-            SELECT user_id, company_id, outlet_id, username, full_name, role_code, token_version,
-                   permissions_json, max_offline_until, is_revoked
+            SELECT user_id, outlet_id, username, full_name, role_code, token_version, permissions_json
             FROM staff_offline_auth
             WHERE user_id = ? AND company_id = ?
             """.trimIndent(),
             arrayOf(cloudUserId, gwCompanyId)
         )
-        val expiry: Instant
-        val username: String
-        val fullName: String
-        val roleCode: String
-        val tokenVersion: Int
-        val permissions: List<String>
+        val existingRow = rows.firstOrNull()
+        val cloudRole = cloudUser.optJSONObject("role")?.optString("code", "")
+            ?.ifBlank { cloudUser.optString("role", "") }
+            ?: cloudUser.optString("role", "")
+        val username = cloudUser.optString("username", "").trim()
+            .ifBlank { (existingRow?.get("username") as? String) ?: cloudUserId }
+        val fullName = cloudUser.optString("fullName", cloudUser.optString("full_name", "")).trim()
+            .ifBlank { (existingRow?.get("full_name") as? String) ?: username }
+        val roleCode = cloudRole.ifBlank { (existingRow?.get("role_code") as? String) ?: "CASHIER" }.uppercase()
+        val tokenVersion = if (cloudUser.has("tokenVersion") || cloudUser.has("token_version")) {
+            cloudUser.optInt("tokenVersion", cloudUser.optInt("token_version", 1))
+        } else {
+            (existingRow?.get("token_version") as? Number)?.toInt() ?: 1
+        }
+        val permsArr = cloudUser.optJSONArray("permissions")
+        val permsJson = permsArr?.toString() ?: (existingRow?.get("permissions_json") as? String) ?: "[]"
+        val permissions = if (permsArr != null) {
+            (0 until permsArr.length()).mapNotNull { idx -> permsArr.optString(idx).takeIf { it.isNotBlank() } }
+        } else {
+            parsePermissionsJson(existingRow?.get("permissions_json") as? String)
+        }
+        val expiry = now.plus(7, java.time.temporal.ChronoUnit.DAYS)
 
-        if (rows.isEmpty()) {
-            // Dynamic onboarding: auto-register verified active staff member on first online login
-            val cloudRole = cloudUser.optJSONObject("role")?.optString("code", "")
-                ?.ifBlank { cloudUser.optString("role", "CASHIER") }
-                ?: cloudUser.optString("role", "CASHIER")
-            username = cloudUser.optString("username", cloudUserId)
-            fullName = cloudUser.optString("fullName", cloudUser.optString("full_name", username))
-            roleCode = cloudRole.uppercase()
-            tokenVersion = cloudUser.optInt("tokenVersion", cloudUser.optInt("token_version", 1))
-            val permsArr = cloudUser.optJSONArray("permissions") ?: JSONArray()
-            permissions = (0 until permsArr.length()).mapNotNull { idx -> permsArr.optString(idx).takeIf { it.isNotBlank() } }
-            expiry = now.plus(7, java.time.temporal.ChronoUnit.DAYS)
+        if (existingRow == null) {
             driver.exec(
                 """
                 INSERT INTO staff_offline_auth (
@@ -239,25 +365,23 @@ class GatewaySecurityManager(
                     token_version, pin_hash_scoped, password_hash, permissions_json, max_offline_until, is_revoked, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, '', NULL, ?, ?, 0, ?)
                 """.trimIndent(),
-                arrayOf(cloudUserId, gwCompanyId, gwOutletId, username, fullName, roleCode, tokenVersion, permsArr.toString(), expiry.toString(), now.toString())
+                arrayOf(cloudUserId, gwCompanyId, gwOutletId, username, fullName, roleCode, tokenVersion, permsJson, expiry.toString(), now.toString())
             )
         } else {
-            val row = rows[0]
-            if (((row["is_revoked"] as Number).toInt()) != 0) {
-                throw GatewaySecurityException("OFFLINE_AUTH_REVOKED", 401, "Staff offline authorization has been revoked.")
-            }
-            if ((row["outlet_id"] as String) != gwOutletId) {
+            val rowOutletId = existingRow["outlet_id"] as String
+            if (rowOutletId != gwOutletId) {
                 throw GatewaySecurityException("OUTLET_MISMATCH", 403, "Staff not authorized for this outlet.")
             }
-            expiry = Instant.parse(row["max_offline_until"] as String)
-            if (now.isAfter(expiry)) {
-                throw GatewaySecurityException("OFFLINE_AUTH_EXPIRED", 401, "Offline staff authorization expired.")
-            }
-            username = row["username"] as String
-            fullName = row["full_name"] as String
-            roleCode = row["role_code"] as String
-            tokenVersion = (row["token_version"] as Number).toInt()
-            permissions = parsePermissionsJson(row["permissions_json"] as? String)
+            driver.exec(
+                """
+                UPDATE staff_offline_auth SET
+                    username = ?, full_name = ?, role_code = ?, token_version = ?,
+                    permissions_json = ?, max_offline_until = ?, is_revoked = 0,
+                    password_hash = NULL, updated_at = ?
+                WHERE user_id = ?
+                """.trimIndent(),
+                arrayOf(username, fullName, roleCode, tokenVersion, permsJson, expiry.toString(), now.toString(), cloudUserId)
+            )
         }
 
         if (!optionalLocalSecret.isNullOrBlank()) {
