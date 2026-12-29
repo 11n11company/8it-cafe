@@ -186,6 +186,11 @@ class LocalGatewayPrintBridge(
             "KOT", "KOT_CANCELLATION", "PARCEL_KOT", "TRANSFER_NOTICE", "TABLE_TRANSFER_NOTICE" -> "KITCHEN_KOT"
             else -> "COUNTER_RECEIPT"
         }
+        // Prefer the active local Print Agent printer configuration (unified with Settings/Test Print)
+        val localOverride = fallbackPrinterProvider(role)
+        if (localOverride != null && localOverride.isEnabled && localOverride.ipAddress.isNotBlank()) {
+            return localOverride
+        }
         val row = if (!printerId.isNullOrBlank()) {
             driver.query("SELECT * FROM printers WHERE id = ? AND company_id = ? AND is_active = 1", arrayOf(printerId, companyId)).firstOrNull()
         } else {
@@ -204,7 +209,7 @@ class LocalGatewayPrintBridge(
                 isEnabled = true
             )
         }
-        return fallbackPrinterProvider(role)
+        return null
     }
 
     fun buildEscPosBytes(config: PrinterDeviceConfig, jobType: String, payloadJson: JSONObject): ByteArray {
