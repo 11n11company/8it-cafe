@@ -757,5 +757,66 @@ class SeamlessHybridAuthAndRoutingTest {
         val pkData = JSONObject(pkBody).getJSONObject("data")
         assertTrue(pkData.getBoolean("printEnqueued"))
         assertTrue(pkData.getString("kotNumber").startsWith("KOT-P-"))
+        val parcelInvoiceId = pkData.getString("invoiceId")
+
+        val parcelGrand = pkData.getString("grandTotal")
+
+        // Verify settling that pending parcel invoice via CheckoutModal's snake_case rupee payload succeeds (no HTTP 500!)
+        val (coCode, coBody) = postJson(
+            "/api/v1/billing/invoices/$parcelInvoiceId/checkout",
+            """{"tenders":[{"payment_method":"CASH","amount":"$parcelGrand","tendered_amount":"200.00"}],"customerName":"Parcel Guest"}""",
+            token = cashierToken,
+            idempKey = "idem-parcel-co-1"
+        )
+        assertEquals(200, coCode)
+        assertEquals("PAID", JSONObject(coBody).getJSONObject("data").getString("paymentStatus"))
+
+        // Idempotent retry does not create duplicate payment
+        val (coCode2, _) = postJson(
+            "/api/v1/billing/invoices/$parcelInvoiceId/checkout",
+            """{"tenders":[{"payment_method":"CASH","amount":"$parcelGrand","tendered_amount":"200.00"}],"customerName":"Parcel Guest"}""",
+            token = cashierToken,
+            idempKey = "idem-parcel-co-1"
+        )
+        assertEquals(200, coCode2)
+        val payCount = (driver.query("SELECT COUNT(*) AS c FROM payments WHERE invoice_id = ?", arrayOf(parcelInvoiceId))[0]["c"] as Number).toLong()
+        assertEquals(1L, payCount)
+
+        // Verify direct Counter Cash Checkout with snake_case rupee payload succeeds (no HTTP 500!)
+        val (cashCode, cashBody) = postJson(
+            "/api/v1/billing/invoices",
+            """{"items":[{"productId":"p1","quantity":1}],"tenders":[{"payment_method":"CASH","amount":"$parcelGrand","tendered_amount":"200.00"}],"orderType":"COUNTER"}""",
+            token = cashierToken,
+            idempKey = "idem-counter-cash-1"
+        )
+        assertEquals(200, cashCode)
+        assertEquals("PAID", JSONObject(cashBody).getJSONObject("data").getString("paymentStatus"))
+
+        // Verify LocalGatewayPrintBridge prefers unified Print Agent IP (192.168.1.8) over stale SQLite IP (172.20.10.7)
+        val simTransport = SimulatedPrinterTransport()
+        val bridge = LocalGatewayPrintBridge(
+            driver = driver,
+            printJobStore = InMemoryPrintJobStore(),
+            printerTransport = simTransport,
+            fallbackPrinterProvider = { role ->
+                com.eightitcafe.printagent.data.PrinterDeviceConfig(
+                    id = "local-$role",
+                    printerCode = "LOCAL-$role",
+                    displayName = "Unified $role",
+                    role = role,
+                    ipAddress = "192.168.1.8",
+                    port = 9100,
+                    isEnabled = true
+                )
+            }
+        )
+        val outcomes = kotlinx.coroutines.runBlocking { bridge.drainPendingJobs(companyId) }
+        assertTrue(outcomes.isNotEmpty())
+        assertTrue(outcomes.all { it.status == "COMPLETED" && it.printerIp == "192.168.1.8" && it.printerPort == 9100 })
+        assertTrue(simTransport.prints.all { it.ip == "192.168.1.8" && it.port == 9100 })
+
+        // Re-draining does NOT duplicate already-completed prints
+        val secondDrain = kotlinx.coroutines.runBlocking { bridge.drainPendingJobs(companyId) }
+        assertEquals(0, secondDrain.size)
     }
 }

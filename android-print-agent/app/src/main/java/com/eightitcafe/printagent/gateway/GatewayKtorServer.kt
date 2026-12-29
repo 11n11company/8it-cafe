@@ -95,6 +95,18 @@ class GatewayKtorServer(
                 ContentType.Application.Json,
                 HttpStatusCode.fromValue(e.httpStatus)
             )
+        } catch (e: Exception) {
+            val isBadInput = e is org.json.JSONException || e is IllegalArgumentException
+            val status = if (isBadInput) HttpStatusCode.BadRequest else HttpStatusCode.InternalServerError
+            val code = if (isBadInput) "VALIDATION_FAILED" else "INTERNAL_ERROR"
+            call.respondText(
+                JSONObject().apply {
+                    put("success", false)
+                    put("error", JSONObject().apply { put("code", code); put("message", e.message ?: "Request failed") })
+                }.toString(),
+                ContentType.Application.Json,
+                status
+            )
         }
     }
 
@@ -121,6 +133,18 @@ class GatewayKtorServer(
                 }.toString(),
                 ContentType.Application.Json,
                 HttpStatusCode.fromValue(e.httpStatus)
+            )
+        } catch (e: Exception) {
+            val isBadInput = e is org.json.JSONException || e is IllegalArgumentException
+            val status = if (isBadInput) HttpStatusCode.BadRequest else HttpStatusCode.InternalServerError
+            val code = if (isBadInput) "VALIDATION_FAILED" else "INTERNAL_ERROR"
+            call.respondText(
+                JSONObject().apply {
+                    put("success", false)
+                    put("error", JSONObject().apply { put("code", code); put("message", e.message ?: "Request failed") })
+                }.toString(),
+                ContentType.Application.Json,
+                status
             )
         }
     }
@@ -554,6 +578,23 @@ class GatewayKtorServer(
                             put("invoiceNumber", data.getString("invoiceNumber"))
                             put("orderType", body.optString("orderType", "COUNTER"))
                         })
+                        data
+                    }
+                }
+                post("/api/v1/billing/invoices/{id}/checkout") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        val tenders = parseTenders(body.getJSONArray("tenders"))
+                        val customerName = if (body.has("customerName") && !body.isNull("customerName")) body.optString("customerName") else null
+                        val data = billingEngine.checkoutExistingInvoice(
+                            user = user,
+                            invoiceId = call.parameters["id"]!!,
+                            tenders = tenders,
+                            customerName = customerName,
+                            idempotencyKey = call.request.headers["X-Idempotency-Key"]
+                        )
+                        drainPrints(user.companyId)
+                        publishCommittedEvent(user.companyId, "invoice.updated", JSONObject().apply { put("invoiceId", call.parameters["id"]) })
                         data
                     }
                 }
@@ -1185,6 +1226,18 @@ class GatewayKtorServer(
                 ContentType.Application.Json,
                 HttpStatusCode.fromValue(e.httpStatus)
             )
+        } catch (e: Exception) {
+            val isBadInput = e is org.json.JSONException || e is IllegalArgumentException
+            val status = if (isBadInput) HttpStatusCode.BadRequest else HttpStatusCode.InternalServerError
+            val code = if (isBadInput) "VALIDATION_FAILED" else "INTERNAL_ERROR"
+            call.respondText(
+                JSONObject().apply {
+                    put("success", false)
+                    put("error", JSONObject().apply { put("code", code); put("message", e.message ?: "Request failed") })
+                }.toString(),
+                ContentType.Application.Json,
+                status
+            )
         }
     }
 
@@ -1230,6 +1283,18 @@ class GatewayKtorServer(
                 }.toString(),
                 ContentType.Application.Json,
                 HttpStatusCode.fromValue(e.httpStatus)
+            )
+        } catch (e: Exception) {
+            val isBadInput = e is org.json.JSONException || e is IllegalArgumentException
+            val status = if (isBadInput) HttpStatusCode.BadRequest else HttpStatusCode.InternalServerError
+            val code = if (isBadInput) "VALIDATION_FAILED" else "INTERNAL_ERROR"
+            call.respondText(
+                JSONObject().apply {
+                    put("success", false)
+                    put("error", JSONObject().apply { put("code", code); put("message", e.message ?: "Request failed") })
+                }.toString(),
+                ContentType.Application.Json,
+                status
             )
         }
     }
@@ -1326,6 +1391,18 @@ class GatewayKtorServer(
                 ContentType.Application.Json,
                 HttpStatusCode.fromValue(e.httpStatus)
             )
+        } catch (e: Exception) {
+            val isBadInput = e is org.json.JSONException || e is IllegalArgumentException
+            val status = if (isBadInput) HttpStatusCode.BadRequest else HttpStatusCode.InternalServerError
+            val code = if (isBadInput) "VALIDATION_FAILED" else "INTERNAL_ERROR"
+            call.respondText(
+                JSONObject().apply {
+                    put("success", false)
+                    put("error", JSONObject().apply { put("code", code); put("message", e.message ?: "Request failed") })
+                }.toString(),
+                ContentType.Application.Json,
+                status
+            )
         }
     }
 
@@ -1370,13 +1447,32 @@ class GatewayKtorServer(
     private fun parseLineItems(arr: JSONArray): List<BillingLineItemInput> =
         (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            BillingLineItemInput(o.getString("productId"), o.getInt("quantity"), o.optString("notes", null))
+            val pid = o.optString("productId", "").ifBlank { o.getString("product_id") }
+            val notes = if (o.has("notes") && !o.isNull("notes")) o.optString("notes", "").takeIf { it.isNotBlank() } else null
+            BillingLineItemInput(pid, o.getInt("quantity"), notes)
         }
+
+    private fun parseRupeesToPaise(obj: JSONObject, paiseKey: String, rupeeKey: String): Long {
+        if (obj.has(paiseKey) && !obj.isNull(paiseKey)) return obj.getLong(paiseKey)
+        val raw = obj.opt(rupeeKey)?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "0"
+        return java.math.BigDecimal(raw).multiply(java.math.BigDecimal(100))
+            .setScale(0, java.math.RoundingMode.HALF_UP)
+            .toLong()
+    }
 
     private fun parseTenders(arr: JSONArray): List<TenderInput> =
         (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            TenderInput(o.getString("paymentMethod"), o.getLong("amountPaise"), if (o.has("tenderedAmountPaise")) o.getLong("tenderedAmountPaise") else null)
+            val method = o.optString("paymentMethod", "")
+                .ifBlank { o.optString("payment_method", "CASH") }
+                .uppercase()
+            val amountPaise = parseRupeesToPaise(o, "amountPaise", "amount")
+            val tenderedPaise = when {
+                o.has("tenderedAmountPaise") && !o.isNull("tenderedAmountPaise") -> o.getLong("tenderedAmountPaise")
+                o.has("tendered_amount") && !o.isNull("tendered_amount") -> parseRupeesToPaise(o, "tenderedAmountPaise", "tendered_amount")
+                else -> null
+            }
+            TenderInput(method, amountPaise, tenderedPaise)
         }
 
     private fun userToJson(user: GatewayAuthUser) = JSONObject().apply {

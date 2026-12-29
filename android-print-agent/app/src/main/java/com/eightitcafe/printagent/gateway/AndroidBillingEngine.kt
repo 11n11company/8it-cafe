@@ -316,10 +316,15 @@ class AndroidBillingEngine(
                 AndroidPosSupport.recordAudit(driver, user.companyId, user.userId, "INVOICE_CHECKOUT", "INVOICE", invoiceId)
 
                 val resultData = JSONObject().apply {
+                    put("id", invoiceId)
+                    put("invoice_id", invoiceId)
                     put("invoiceId", invoiceId)
+                    put("invoice_number", invoiceNumber)
                     put("invoiceNumber", invoiceNumber)
+                    put("payment_status", paymentStatus)
                     put("paymentStatus", paymentStatus)
                     put("grandTotalPaise", finalGrandPaise)
+                    put("grand_total", AndroidPosSupport.formatPaise(finalGrandPaise))
                     put("grandTotal", AndroidPosSupport.formatPaise(finalGrandPaise))
                     put("cgstPaise", totals.cgstPaise)
                     put("sgstPaise", totals.sgstPaise)
@@ -333,6 +338,118 @@ class AndroidBillingEngine(
                 resultData
             }
             res
+        }
+    }
+
+    suspend fun checkoutExistingInvoice(
+        user: GatewayAuthUser,
+        invoiceId: String,
+        tenders: List<TenderInput>,
+        customerName: String? = null,
+        idempotencyKey: String? = null
+    ): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "CASHIER"))
+        AndroidPosSupport.findIdempotencyResponse(driver, user.companyId, idempotencyKey)?.let {
+            return JSONObject(it.second).getJSONObject("data")
+        }
+        val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                val invRows = driver.query("SELECT * FROM invoices WHERE id = ? AND company_id = ?", arrayOf(invoiceId, user.companyId))
+                if (invRows.isEmpty()) throw GatewaySecurityException("NOT_FOUND", 404, "Invoice not found.")
+                val inv = invRows[0]
+                if ((inv["payment_status"] as String) == "PAID") {
+                    throw GatewaySecurityException("ALREADY_PAID", 400, "Invoice is already settled.")
+                }
+                val grand = (inv["grand_total_paise"] as Number).toLong()
+                val paidSoFar = (driver.query("SELECT COALESCE(SUM(amount_paise),0) AS s FROM payments WHERE invoice_id = ? AND status = 'SUCCESS'", arrayOf(invoiceId))[0]["s"] as Number).toLong()
+                val sumTenders = tenders.sumOf { it.amountPaise }
+                if (paidSoFar + sumTenders > grand) {
+                    throw GatewaySecurityException("OVERPAYMENT", 400, "Payment exceeds remaining balance.")
+                }
+                val nowIso = Instant.now().toString()
+                val pjPayments = JSONArray()
+                for (t in tenders) {
+                    val payId = UUID.randomUUID().toString()
+                    val tendered = t.tenderedAmountPaise ?: t.amountPaise
+                    driver.exec(
+                        """
+                        INSERT INTO payments (id, company_id, invoice_id, payment_method, amount_paise, tendered_amount_paise, change_returned_paise, status, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 'SUCCESS', ?)
+                        """.trimIndent(),
+                        arrayOf(payId, user.companyId, invoiceId, t.paymentMethod, t.amountPaise, tendered, (tendered - t.amountPaise).coerceAtLeast(0L), nowIso)
+                    )
+                    pjPayments.put(JSONObject().apply {
+                        put("method", t.paymentMethod)
+                        put("amount", t.amountPaise / 100.0)
+                    })
+                }
+                val newPaid = paidSoFar + sumTenders
+                val newStatus = if (newPaid == grand) "PAID" else "PARTIAL"
+                val finalCustomer = customerName?.takeIf { it.isNotBlank() } ?: (inv["customer_name"] as? String)
+                driver.exec(
+                    "UPDATE invoices SET payment_status = ?, customer_name = ? WHERE id = ?",
+                    arrayOf(newStatus, finalCustomer, invoiceId)
+                )
+
+                val resolvedPrinterId = driver.query(
+                    "SELECT id FROM printers WHERE company_id = ? AND printer_role = 'COUNTER_RECEIPT' AND is_active = 1 LIMIT 1",
+                    arrayOf(user.companyId)
+                ).firstOrNull()?.get("id") as? String
+                if (resolvedPrinterId != null && newStatus == "PAID") {
+                    val items = driver.query("SELECT * FROM invoice_items WHERE invoice_id = ?", arrayOf(invoiceId))
+                    val pjItems = JSONArray().apply {
+                        for (ir in items) {
+                            put(JSONObject().apply {
+                                put("itemName", ir["item_name_snapshot"])
+                                put("quantity", ir["quantity"])
+                                put("unitPrice", (ir["unit_price_paise"] as Number).toLong() / 100.0)
+                                put("lineTotal", (ir["total_paise"] as Number).toLong() / 100.0)
+                            })
+                        }
+                    }
+                    val pjPayload = JSONObject().apply {
+                        put("type", "RECEIPT")
+                        put("invoiceId", invoiceId)
+                        put("invoiceNumber", inv["invoice_number"])
+                        put("orderType", inv["order_type"])
+                        if (finalCustomer != null) put("customerName", finalCustomer)
+                        put("items", pjItems)
+                        put("payments", pjPayments)
+                        put("subtotal", (inv["total_taxable_paise"] as Number).toLong() / 100.0)
+                        put("cgstTotal", (inv["total_cgst_paise"] as Number).toLong() / 100.0)
+                        put("sgstTotal", (inv["total_sgst_paise"] as Number).toLong() / 100.0)
+                        put("grand_total", grand / 100.0)
+                    }
+                    driver.exec(
+                        """
+                        INSERT INTO print_jobs (id, company_id, invoice_id, printer_id, payload_json, status, ownership_mode, local_status, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, 'PENDING', 'LOCAL_GATEWAY', 'PENDING', ?, ?)
+                        """.trimIndent(),
+                        arrayOf(UUID.randomUUID().toString(), user.companyId, invoiceId, resolvedPrinterId, pjPayload.toString(), nowIso, nowIso)
+                    )
+                }
+
+                val out = JSONObject().apply {
+                    put("id", invoiceId)
+                    put("invoice_id", invoiceId)
+                    put("invoiceId", invoiceId)
+                    put("invoice_number", inv["invoice_number"])
+                    put("invoiceNumber", inv["invoice_number"])
+                    put("payment_status", newStatus)
+                    put("paymentStatus", newStatus)
+                    put("grandTotalPaise", grand)
+                    put("grand_total", AndroidPosSupport.formatPaise(grand))
+                }
+                AndroidPosSupport.saveIdempotencyResponse(
+                    driver, user.companyId, idempotencyKey, "/api/v1/billing/invoices/$invoiceId/checkout",
+                    200, JSONObject().apply { put("success", true); put("data", out) }.toString()
+                )
+                AndroidPosSupport.enqueueOutbox(driver, ctx, "INVOICE", invoiceId, "INVOICE_BUNDLE_SYNC", JSONObject().apply {
+                    put("invoice", out)
+                })
+                out
+            }
         }
     }
 
