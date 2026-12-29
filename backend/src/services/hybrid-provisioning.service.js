@@ -82,6 +82,50 @@ async function buildCloudProvisioningSnapshot({ gateway, schemaVersion = '059' }
     const suppliers = await client.query(`SELECT * FROM suppliers WHERE company_id = $1`, [gateway.companyId]);
     const expenseCategories = await client.query(`SELECT * FROM expense_categories WHERE company_id = $1`, [gateway.companyId]);
     const invoiceSequences = await client.query(`SELECT * FROM invoice_sequences WHERE company_id = $1`, [gateway.companyId]);
+    const invoicesRes = await client.query(
+      `SELECT * FROM invoices
+       WHERE company_id = $1 AND COALESCE(is_deleted, FALSE) = FALSE
+       ORDER BY created_at ASC`,
+      [gateway.companyId]
+    );
+    const invoiceIds = invoicesRes.rows.map((r) => r.id);
+    const invoiceItemsRes = invoiceIds.length > 0
+      ? await client.query(`SELECT * FROM invoice_items WHERE company_id = $1 AND invoice_id = ANY($2::uuid[])`, [gateway.companyId, invoiceIds])
+      : { rows: [] };
+    const paymentsRes = invoiceIds.length > 0
+      ? await client.query(`SELECT * FROM payments WHERE company_id = $1 AND invoice_id = ANY($2::uuid[]) ORDER BY created_at ASC`, [gateway.companyId, invoiceIds])
+      : { rows: [] };
+    const refundVouchersRes = invoiceIds.length > 0
+      ? await client.query(`SELECT * FROM refund_vouchers WHERE company_id = $1 AND invoice_id = ANY($2::uuid[]) ORDER BY created_at ASC`, [gateway.companyId, invoiceIds])
+      : { rows: [] };
+    const openSessionsRes = await client.query(
+      `SELECT * FROM table_sessions WHERE company_id = $1 AND closed_at IS NULL ORDER BY created_at ASC`,
+      [gateway.companyId]
+    );
+    const openSessionIds = openSessionsRes.rows.map((r) => r.id);
+    const openSessionItemsRes = openSessionIds.length > 0
+      ? await client.query(`SELECT * FROM table_order_items WHERE company_id = $1 AND session_id = ANY($2::uuid[]) ORDER BY created_at ASC`, [gateway.companyId, openSessionIds])
+      : { rows: [] };
+    const kotsRes = (openSessionIds.length > 0 || invoiceIds.length > 0)
+      ? await client.query(
+          `SELECT * FROM kots
+           WHERE company_id = $1
+             AND (
+               ($2::uuid[] IS NOT NULL AND cardinality($2::uuid[]) > 0 AND table_session_id = ANY($2::uuid[]))
+               OR ($3::uuid[] IS NOT NULL AND cardinality($3::uuid[]) > 0 AND invoice_id = ANY($3::uuid[]))
+             )
+           ORDER BY created_at ASC`,
+          [gateway.companyId, openSessionIds, invoiceIds]
+        )
+      : { rows: [] };
+    const kotIds = kotsRes.rows.map((r) => r.id);
+    const kotItemsRes = kotIds.length > 0
+      ? await client.query(`SELECT * FROM kot_items WHERE kot_id = ANY($1::uuid[])`, [kotIds])
+      : { rows: [] };
+    const cashierShiftsRes = await client.query(
+      `SELECT * FROM cashier_shifts WHERE company_id = $1 AND status = 'OPEN' ORDER BY opened_at DESC`,
+      [gateway.companyId]
+    );
     const checkpointRes = await client.query(`SELECT * FROM sync_checkpoints WHERE gateway_id = $1`, [gateway.id]);
 
     const snapshot = {
@@ -108,6 +152,15 @@ async function buildCloudProvisioningSnapshot({ gateway, schemaVersion = '059' }
       suppliers: suppliers.rows,
       expenseCategories: expenseCategories.rows,
       invoiceSequences: invoiceSequences.rows,
+      invoices: invoicesRes.rows,
+      invoiceItems: invoiceItemsRes.rows,
+      payments: paymentsRes.rows,
+      refundVouchers: refundVouchersRes.rows,
+      openTableSessions: openSessionsRes.rows,
+      openTableSessionItems: openSessionItemsRes.rows,
+      kots: kotsRes.rows,
+      kotItems: kotItemsRes.rows,
+      cashierShifts: cashierShiftsRes.rows,
       syncCheckpoint: checkpointRes.rows[0] || { last_contiguous_seq: 0, last_config_version: configVersion }
     };
 
@@ -125,7 +178,12 @@ async function buildCloudProvisioningSnapshot({ gateway, schemaVersion = '059' }
       inventoryItems: snapshot.inventoryItems.length,
       productRecipes: snapshot.productRecipes.length,
       suppliers: snapshot.suppliers.length,
-      expenseCategories: snapshot.expenseCategories.length
+      expenseCategories: snapshot.expenseCategories.length,
+      invoices: snapshot.invoices.length,
+      payments: snapshot.payments.length,
+      openTableSessions: snapshot.openTableSessions.length,
+      kots: snapshot.kots.length,
+      cashierShifts: snapshot.cashierShifts.length
     };
 
     const snapshotSha256 = computeSnapshotSha256(snapshot);
