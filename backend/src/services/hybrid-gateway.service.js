@@ -746,7 +746,8 @@ async function activateOutletHybridMode(companyId, outletId, actorUserId = null,
     }
 
     const openSessions = await client.query(
-      `SELECT COUNT(*)::int AS c FROM table_sessions WHERE company_id = $1 AND status != 'CLOSED'`,
+      `SELECT COUNT(*)::int AS c FROM table_sessions
+       WHERE company_id = $1 AND closed_at IS NULL AND status NOT IN ('COMPLETED', 'CANCELLED', 'CLOSED')`,
       [companyId]
     );
     if (openSessions.rows[0].c > 0) {
