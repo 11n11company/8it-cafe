@@ -241,7 +241,7 @@ class GatewayKtorServer(
                 get("/sw.js") {
                     call.response.header(HttpHeaders.CacheControl, "no-store")
                     val swCode = """
-                        const CACHE_NAME = '8it-local-gateway-v1-3-2';
+                        const CACHE_NAME = '8it-local-gateway-v1-3-5';
                         const SHELL_URLS = ['/', '/index.html', '/manifest.webmanifest', '/gateway-runtime.js', '/icons/icon.svg'];
                         self.addEventListener('install', (e) => {
                           e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(SHELL_URLS).catch(() => {})).then(() => self.skipWaiting()));
@@ -932,9 +932,15 @@ class GatewayKtorServer(
                     withAuthed(call) { user ->
                         val items = driver.query("SELECT * FROM inventory_items WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
                         val locs = driver.query("SELECT * FROM stock_locations WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
+                        val suppliers = driver.query("SELECT * FROM suppliers WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
+                        val uoms = driver.query("SELECT * FROM units_of_measurement WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
+                        val alerts = inventoryEngine.getLowStockAlerts(user.companyId)
                         JSONObject().apply {
                             put("items", JSONArray(items))
                             put("locations", JSONArray(locs))
+                            put("suppliers", JSONArray(suppliers))
+                            put("uoms", JSONArray(uoms))
+                            put("lowStockAlerts", alerts)
                             put("categories", JSONArray())
                         }
                     }
