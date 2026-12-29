@@ -736,5 +736,26 @@ class SeamlessHybridAuthAndRoutingTest {
             val arr = JSONObject(resp.body!!.string()).getJSONArray("data")
             assertEquals(2, arr.length())
         }
+
+        // Verify Stock Management context returns 200 (no missing units_of_measurement table 500)
+        val ctxReq = Request.Builder().url("http://127.0.0.1:$port/api/v1/inventory/cashier/context").get().header("Authorization", "Bearer $cashierToken").build()
+        http.newCall(ctxReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val data = JSONObject(resp.body!!.string()).getJSONObject("data")
+            assertTrue(data.has("uoms"))
+            assertTrue(data.has("suppliers"))
+            assertTrue(data.has("lowStockAlerts"))
+        }
+
+        // Verify Parcel KOT creates KOT + Kitchen print job
+        driver.exec(
+            "INSERT INTO printers (id, company_id, printer_code, printer_name, printer_role, connection_type, ip_address, port, is_active) VALUES ('prn-kit-1', ?, 'PRN-KIT-1', 'Kitchen Printer', 'KITCHEN_KOT', 'TCP_IP', '172.20.10.7', 9100, 1)",
+            arrayOf(companyId)
+        )
+        val (pkCode, pkBody) = postJson("/api/v1/kot/parcel", """{"items":[{"productId":"p1","quantity":1}],"customerName":"Parcel Guest"}""", token = cashierToken)
+        assertEquals(200, pkCode)
+        val pkData = JSONObject(pkBody).getJSONObject("data")
+        assertTrue(pkData.getBoolean("printEnqueued"))
+        assertTrue(pkData.getString("kotNumber").startsWith("KOT-P-"))
     }
 }

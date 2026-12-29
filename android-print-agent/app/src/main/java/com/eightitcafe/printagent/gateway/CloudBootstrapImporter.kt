@@ -477,6 +477,26 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
             )
         }
 
+        val uoms = snapshot.optJSONArray("unitsOfMeasurement") ?: JSONArray()
+        for (i in 0 until uoms.length()) {
+            val u = uoms.getJSONObject(i)
+            val id = u.getString("id")
+            val code = u.optString("code", "UNIT")
+            val name = u.optString("name", code)
+            val symbol = if (u.has("symbol") && !u.isNull("symbol")) u.optString("symbol", code) else code
+            val category = if (u.has("category") && !u.isNull("category")) u.optString("category", "COUNT") else "COUNT"
+            val active = if (u.optBoolean("is_active", true)) 1 else 0
+            driver.upsert(
+                table = "units_of_measurement",
+                whereClause = "id = ?",
+                whereArgs = arrayOf(id),
+                insertSql = "INSERT INTO units_of_measurement (id, company_id, code, name, symbol, category, is_active) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                insertArgs = arrayOf(id, companyId, code, name, symbol, category, active),
+                updateSql = "UPDATE units_of_measurement SET code = ?, name = ?, symbol = ?, category = ?, is_active = ? WHERE id = ?",
+                updateArgs = arrayOf(code, name, symbol, category, active, id)
+            )
+        }
+
         val balances = snapshot.optJSONArray("stockBalances") ?: JSONArray()
         for (i in 0 until balances.length()) {
             val sb = balances.getJSONObject(i)
