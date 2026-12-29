@@ -743,6 +743,89 @@ class AndroidTableAndKotEngine(
         }
     }
 
+    suspend fun sendParcelKot(
+        user: GatewayAuthUser,
+        items: List<BillingLineItemInput>,
+        customerName: String? = null,
+        printerId: String? = null,
+        idempotencyKey: String? = null
+    ): JSONObject {
+        val invoiceRes = billingEngine.createAndCheckoutInvoice(
+            user = user,
+            items = items,
+            tenders = emptyList(),
+            orderType = "PARCEL",
+            customerName = customerName,
+            printerId = null,
+            idempotencyKey = idempotencyKey
+        )
+        val invoiceId = invoiceRes.getString("invoiceId")
+        val invoiceNumber = invoiceRes.getString("invoiceNumber")
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+                val nowIso = Instant.now().toString()
+                val kotId = UUID.randomUUID().toString()
+                val kotNumber = "KOT-P-${System.currentTimeMillis().toString().takeLast(6)}"
+                driver.exec(
+                    """
+                    INSERT INTO kots (id, company_id, kot_number, cashier_id, invoice_id, table_session_id, is_reprint, created_at)
+                    VALUES (?, ?, ?, ?, ?, NULL, 0, ?)
+                    """.trimIndent(),
+                    arrayOf(kotId, user.companyId, kotNumber, user.userId, invoiceId, nowIso)
+                )
+                val invItems = driver.query("SELECT * FROM invoice_items WHERE invoice_id = ?", arrayOf(invoiceId))
+                val pjItems = JSONArray()
+                for (ii in invItems) {
+                    val kiId = UUID.randomUUID().toString()
+                    val brandId = ii["brand_id"] as String
+                    val itemName = ii["item_name_snapshot"] as String
+                    val qty = (ii["quantity"] as Number).toInt()
+                    driver.exec(
+                        """
+                        INSERT INTO kot_items (id, kot_id, invoice_item_id, brand_id, brand_name_snapshot, item_name_snapshot, quantity, preparation_notes)
+                        VALUES (?, ?, ?, ?, '8it Cafe', ?, ?, NULL)
+                        """.trimIndent(),
+                        arrayOf(kiId, kotId, ii["id"], brandId, itemName, qty)
+                    )
+                    pjItems.put(JSONObject().apply {
+                        put("itemName", itemName)
+                        put("quantity", qty)
+                    })
+                }
+                val resolvedPrinterId = printerId ?: (driver.query(
+                    "SELECT id FROM printers WHERE company_id = ? AND printer_role = 'KITCHEN_KOT' AND is_active = 1 LIMIT 1",
+                    arrayOf(user.companyId)
+                ).firstOrNull()?.get("id") as? String)
+                if (resolvedPrinterId != null) {
+                    val pjId = UUID.randomUUID().toString()
+                    val pjPayload = JSONObject().apply {
+                        put("type", "KOT")
+                        put("orderType", "PARCEL")
+                        put("kotId", kotId)
+                        put("kotNumber", kotNumber)
+                        put("invoiceId", invoiceId)
+                        put("invoiceNumber", invoiceNumber)
+                        put("tableLabel", "PARCEL")
+                        if (!customerName.isNullOrBlank()) put("customerName", customerName)
+                        put("items", pjItems)
+                    }
+                    driver.exec(
+                        """
+                        INSERT INTO print_jobs (id, company_id, kot_id, invoice_id, printer_id, payload_json, status, ownership_mode, local_status, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 'LOCAL_GATEWAY', 'PENDING', ?, ?)
+                        """.trimIndent(),
+                        arrayOf(pjId, user.companyId, kotId, invoiceId, resolvedPrinterId, pjPayload.toString(), nowIso, nowIso)
+                    )
+                }
+                invoiceRes.put("kotId", kotId)
+                invoiceRes.put("kotNumber", kotNumber)
+                invoiceRes.put("printEnqueued", resolvedPrinterId != null)
+                invoiceRes
+            }
+        }
+    }
+
     fun listKots(companyId: String, limit: Int = 50): JSONArray {
         val rows = driver.query("SELECT * FROM kots WHERE company_id = ? ORDER BY created_at DESC LIMIT ?", arrayOf(companyId, limit))
         return JSONArray().apply {

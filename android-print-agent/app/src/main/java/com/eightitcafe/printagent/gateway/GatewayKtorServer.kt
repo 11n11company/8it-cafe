@@ -788,13 +788,18 @@ class GatewayKtorServer(
                     withAuthed(call) { user ->
                         val body = JSONObject(call.receiveText())
                         val items = parseLineItems(body.getJSONArray("items"))
-                        val data = billingEngine.createAndCheckoutInvoice(
-                            user = user, items = items, tenders = emptyList(),
-                            orderType = "PARCEL",
+                        val data = tableAndKotEngine.sendParcelKot(
+                            user = user,
+                            items = items,
                             customerName = if (body.has("customerName")) body.optString("customerName") else null,
+                            printerId = if (body.has("printerId")) body.optString("printerId") else null,
                             idempotencyKey = call.request.headers["X-Idempotency-Key"]
                         )
                         drainPrints(user.companyId)
+                        publishCommittedEvent(user.companyId, "kot.created", JSONObject().apply {
+                            put("kotNumber", data.optString("kotNumber"))
+                            put("invoiceId", data.optString("invoiceId"))
+                        })
                         data
                     }
                 }

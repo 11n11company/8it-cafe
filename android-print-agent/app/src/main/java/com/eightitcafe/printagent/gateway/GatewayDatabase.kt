@@ -837,6 +837,23 @@ object GatewayMigrations {
             statements = listOf(
                 "ALTER TABLE staff_offline_auth ADD COLUMN permissions_json TEXT NOT NULL DEFAULT '[]'"
             )
+        ),
+        GatewayMigration(
+            version = 8,
+            name = "008_units_of_measurement",
+            statements = listOf(
+                """
+                CREATE TABLE IF NOT EXISTS units_of_measurement (
+                    id TEXT PRIMARY KEY,
+                    company_id TEXT NOT NULL,
+                    code TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    symbol TEXT,
+                    category TEXT,
+                    is_active INTEGER NOT NULL DEFAULT 1
+                )
+                """.trimIndent()
+            )
         )
     )
 
