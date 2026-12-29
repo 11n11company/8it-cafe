@@ -513,7 +513,7 @@ export function CashierTableView({ company, onOpenPos = null }) {
                   <span className="drawer-table-badge">
                     {selectedTable.selectedGroupLabel || `Table ${selectedTable.tableNumber}`}
                   </span>
-                  <span className={`drawer-status-pill ${selectedTable.status.toLowerCase()}`}>
+                  <span className={`drawer-status-pill ${(selectedTable.status || 'AVAILABLE').toLowerCase()}`}>
                     {selectedTable.status === 'BILL_REQUESTED'
                       ? 'Bill Requested'
                       : selectedTable.status === 'ORDER_PENDING'

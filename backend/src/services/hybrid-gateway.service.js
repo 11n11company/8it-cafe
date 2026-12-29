@@ -745,13 +745,24 @@ async function activateOutletHybridMode(companyId, outletId, actorUserId = null,
       throw new HybridError('Missing synchronization checkpoint.', 'CHECKPOINT_REQUIRED', 409);
     }
 
-    const openSessions = await client.query(
-      `SELECT COUNT(*)::int AS c FROM table_sessions
+    const openSessionsRes = await client.query(
+      `SELECT id FROM table_sessions
        WHERE company_id = $1 AND closed_at IS NULL AND status NOT IN ('COMPLETED', 'CANCELLED', 'CLOSED')`,
       [companyId]
     );
-    if (openSessions.rows[0].c > 0) {
-      throw new HybridError('Close or settle all open table sessions before activating hybrid mode.', 'OPEN_SESSIONS_EXIST', 409);
+    const openSessionIds = openSessionsRes.rows.map((r) => r.id);
+    if (openSessionIds.length > 0) {
+      const snapCounts = snapRes.rows[0].record_counts || {};
+      const snapOpenCount = Number(snapCounts.openTableSessions ?? -1);
+      const staleSessionUpdates = await client.query(
+        `SELECT
+           (SELECT COUNT(*)::int FROM table_sessions WHERE company_id = $1 AND updated_at > $2) +
+           (SELECT COUNT(*)::int FROM table_order_items WHERE company_id = $1 AND updated_at > $2) AS cnt`,
+        [companyId, snapTime]
+      );
+      if (snapOpenCount !== openSessionIds.length || Number(staleSessionUpdates.rows[0]?.cnt || 0) > 0) {
+        throw new HybridError('Close or settle all open table sessions before activating hybrid mode.', 'OPEN_SESSIONS_EXIST', 409);
+      }
     }
 
     const pendingPayments = await client.query(
@@ -786,7 +797,12 @@ async function activateOutletHybridMode(companyId, outletId, actorUserId = null,
       action: 'HYBRID_AUTHORITY_ACTIVATED',
       entityType: 'OUTLET_HYBRID_CONFIG',
       entityId: cfg.id,
-      metadata: { outletId, gatewayId: cfg.active_gateway_id, authorityGeneration: cfg.active_authority_generation }
+      metadata: {
+        outletId,
+        gatewayId: cfg.active_gateway_id,
+        authorityGeneration: cfg.active_authority_generation,
+        handedOverOpenSessionIds: openSessionIds
+      }
     });
 
     await client.query('COMMIT');
