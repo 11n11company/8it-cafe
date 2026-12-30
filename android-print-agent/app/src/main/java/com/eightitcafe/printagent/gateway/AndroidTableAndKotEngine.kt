@@ -907,10 +907,14 @@ class AndroidTableAndKotEngine(
             driver.inImmediateTransaction {
                 val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
                 val rows = driver.query(
-                    "SELECT table_id, status FROM table_sessions WHERE id = ? AND company_id = ?",
+                    "SELECT table_id, status, closed_at FROM table_sessions WHERE id = ? AND company_id = ?",
                     arrayOf(sessionId, user.companyId)
                 )
                 if (rows.isEmpty()) throw GatewaySecurityException("SESSION_NOT_FOUND", 404, "Table session not found.")
+                val curStatus = (rows[0]["status"] as? String) ?: ""
+                if (curStatus in setOf("COMPLETED", "CANCELLED") || rows[0]["closed_at"] != null) {
+                    throw GatewaySecurityException("SESSION_CLOSED", 409, "Completed or cancelled sessions cannot be reopened.")
+                }
                 val tableId = rows[0]["table_id"] as String
                 val nowIso = Instant.now().toString()
                 val histId = UUID.randomUUID().toString()

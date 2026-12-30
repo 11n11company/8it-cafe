@@ -502,6 +502,21 @@ const SYNC_OPERATION_HANDLERS = {
           h.details || h.metadata ? JSON.stringify(h.details || h.metadata) : null
         ]
       );
+      if (h.operation_type === 'CANCEL_EMPTY_SESSION' && Array.isArray(h.affected_session_ids) && h.affected_session_ids.length > 0) {
+        await client.query(
+          `UPDATE table_sessions
+           SET status = 'CANCELLED', closed_at = COALESCE(closed_at, clock_timestamp()), updated_at = clock_timestamp()
+           WHERE company_id = $1 AND id = ANY($2::uuid[]) AND closed_at IS NULL`,
+          [gateway.companyId, h.affected_session_ids]
+        );
+      } else if (h.operation_type === 'REOPEN_SESSION' && Array.isArray(h.affected_session_ids) && h.affected_session_ids.length > 0) {
+        await client.query(
+          `UPDATE table_sessions
+           SET status = 'OCCUPIED', closed_at = NULL, updated_at = clock_timestamp()
+           WHERE company_id = $1 AND id = ANY($2::uuid[]) AND status NOT IN ('COMPLETED', 'CANCELLED')`,
+          [gateway.companyId, h.affected_session_ids]
+        );
+      }
       return { applied: true, historyId: h.id };
     }
   },
