@@ -193,19 +193,29 @@ export function WaiterView() {
         ? Boolean(currentTarget?.activeSession)
         : Boolean(table.activeSession) || (table.status && table.status !== 'AVAILABLE');
 
+      let openError = null;
       if (!isOccupied) {
         try {
           await api.tables.open(table.id, {
             guestCount: 2,
             ...(billingGroupId ? { billingGroupId } : {})
           });
-        } catch {
-          // If concurrently opened on another device, fetch fresh group state below
+        } catch (err) {
+          // Only ignore 409 conflict if concurrently opened on another device
+          openError = err;
         }
       }
       const fresh = await api.tables.get(table.id, reqOpts);
+      const freshTable = fresh?.data;
+      if (!freshTable?.activeSession) {
+        throw openError || new Error('Unable to open a table session. Please try again.');
+      }
       setGroupSelectorTable(null);
-      setActiveTable(fresh?.data || table);
+      setActiveTable({
+        ...freshTable,
+        selectedBillingGroupId: freshTable.selectedBillingGroupId || billingGroupId || freshTable.activeSession.billingGroupId || null,
+        selectedGroupLabel: freshTable.selectedGroupLabel || currentTarget?.displayLabel || freshTable.activeSession.groupLabel || null
+      });
     } catch (err) {
       setError(err.message || 'Failed to open table order');
     } finally {

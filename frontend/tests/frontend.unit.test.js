@@ -1757,9 +1757,9 @@ describe('Frontend POS & Administration Interface Tests', () => {
 
     it('33.7 WaiterOrderScreen auto-reopens BILL_REQUESTED occupied tables on product add and displays mobile menu alerts', () => {
       const waiterCode = fs.readFileSync(path.join(__dirname, '../src/components/waiter/WaiterOrderScreen.jsx'), 'utf8');
-      assert.ok(waiterCode.includes("const wasBillRequested = session.status === 'BILL_REQUESTED';"), 'Detects BILL_REQUESTED before adding item');
-      assert.ok(waiterCode.includes('await api.tables.reopen(session.id);'), 'Auto-reopens BILL_REQUESTED table when adding more items');
-      assert.ok(waiterCode.includes('if (!session || actionLoading) return;'), 'Prevents concurrent double-tap race');
+      assert.ok(waiterCode.includes("const wasBillRequested = targetSession.status === 'BILL_REQUESTED';"), 'Detects BILL_REQUESTED before adding item');
+      assert.ok(waiterCode.includes('await api.tables.reopen(targetSession.id);'), 'Auto-reopens BILL_REQUESTED table when adding more items');
+      assert.ok(waiterCode.includes('if (actionLoading) return;'), 'Prevents concurrent double-tap race');
       assert.ok(waiterCode.includes('Mobile/Menu-tab Feedback & Reopen Banner'), 'Renders error/success feedback directly on Menu tab');
     });
 

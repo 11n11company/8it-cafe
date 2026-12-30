@@ -199,4 +199,27 @@ describe('Seamless Hybrid POS Security, Local-First Routing & Session Continuity
     assert.equal(router.getLocalGatewayToken(), null);
     assert.equal(router.getCachedUserProfile(), null);
   });
+
+  it('waiter table open & add-product handlers never silently swallow missing sessions', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const waiterViewSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'frontend/src/components/waiter/WaiterView.jsx'),
+      'utf8'
+    );
+    const waiterOrderSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'frontend/src/components/waiter/WaiterOrderScreen.jsx'),
+      'utf8'
+    );
+    assert.ok(
+      waiterViewSrc.includes('if (!freshTable?.activeSession)') &&
+        waiterViewSrc.includes('selectedBillingGroupId:'),
+      'WaiterView must not open WaiterOrderScreen with null activeSession and must preserve selectedBillingGroupId'
+    );
+    assert.ok(
+      !waiterOrderSrc.includes('if (!session || actionLoading) return;') &&
+        waiterOrderSrc.includes('if (!targetSession?.id)'),
+      'WaiterOrderScreen handleAddProduct must auto-open missing session or surface error instead of silently returning'
+    );
+  });
 });

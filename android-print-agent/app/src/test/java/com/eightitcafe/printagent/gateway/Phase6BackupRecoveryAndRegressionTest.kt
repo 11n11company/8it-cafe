@@ -566,4 +566,38 @@ class Phase6BackupRecoveryAndRegressionTest {
             srv.stop(100, 300)
         }
     }
+
+    @Test
+    fun `waiter can open billing group even when closed_at is null on COMPLETED or CANCELLED historical session`() = runBlocking {
+        val db = File.createTempFile("p62_waiter_open_stale_", ".db").apply { deleteOnExit() }
+        val driver = openDriver(db)
+        try {
+            driver.exec("INSERT INTO gateway_state (id, gateway_id, company_id, outlet_id, gateway_name, cloud_base_url, authority_mode, authority_generation, config_version, updated_at) VALUES (1, 'gw-1', 'c-1', 'o-1', 'Tab 1', 'http://127.0.0.1:8080', 'HYBRID_ACTIVE', 1, 1, '2026-12-30T00:00:00Z')")
+            driver.exec("INSERT INTO brands (id, company_id, name, code) VALUES ('b-1', 'c-1', '8it Cafe', '8IT')")
+            driver.exec("INSERT INTO categories (id, company_id, brand_id, name) VALUES ('cat-1', 'c-1', 'b-1', 'Beverages')")
+            driver.exec("INSERT INTO tax_rates (id, company_id, name, rate_bps, is_inclusive) VALUES ('t-1', 'c-1', 'GST 5%', 500, 1)")
+            driver.exec("INSERT INTO products (id, company_id, brand_id, category_id, name, base_price_paise, tax_rate_id, is_active) VALUES ('p-1', 'c-1', 'b-1', 'cat-1', 'Cold Coffee', 9500, 't-1', 1)")
+            driver.exec("INSERT INTO restaurant_tables (id, company_id, table_number, name, billing_group_count, is_active) VALUES ('tbl-2', 'c-1', 2, 'Table 2', 2, 1)")
+            driver.exec("INSERT INTO table_billing_groups (id, company_id, table_id, group_index, group_suffix, display_label, is_active) VALUES ('bg-2a', 'c-1', 'tbl-2', 1, 'A', 'Table 2A', 1)")
+            // Stale COMPLETED session with closed_at = NULL (must NOT block waiter from opening Table 2A)
+            driver.exec("INSERT INTO table_sessions (id, company_id, table_id, billing_group_id, waiter_id, status, group_label_snapshot, started_at, updated_at) VALUES ('sess-old', 'c-1', 'tbl-2', 'bg-2a', 'u-1', 'COMPLETED', 'Table 2A', '2026-12-29T10:00:00Z', '2026-12-29T10:30:00Z')")
+
+            val seq = GatewaySequenceAllocator(driver)
+            val engine = AndroidTableAndKotEngine(driver, AndroidBillingEngine(driver, seq), null, seq)
+            val waiter = GatewayAuthUser("u-1", "c-1", "o-1", "waiter", "Fariz", "WAITER", 1)
+
+            val opened = engine.openTableSession(waiter, "tbl-2", "bg-2a", null)
+            val newSessionId = opened.optString("id").ifBlank { opened.getString("sessionId") }
+            val tbl = engine.getTable("c-1", "tbl-2", "bg-2a")
+            assertEquals("bg-2a", tbl.getString("selectedBillingGroupId"))
+            assertEquals("Table 2A", tbl.getString("selectedGroupLabel"))
+            assertEquals(newSessionId, tbl.getJSONObject("activeSession").getString("id"))
+
+            val added = engine.addSessionItems(waiter, newSessionId, listOf(BillingLineItemInput("p-1", 1)))
+            assertEquals(1, added.getJSONArray("items").length())
+            assertEquals("Cold Coffee", added.getJSONArray("items").getJSONObject(0).getString("productName"))
+        } finally {
+            driver.close()
+        }
+    }
 }

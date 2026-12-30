@@ -784,10 +784,14 @@ class GatewayKtorServer(
                 post("/api/v1/tables/{id}/open") {
                     withAuthed(call) { user ->
                         val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val bgId = if (body.has("billingGroupId") && !body.isNull("billingGroupId")) {
+                            body.optString("billingGroupId", "").takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                        } else null
+                        val custName = if (body.has("customerName") && !body.isNull("customerName")) {
+                            body.optString("customerName", "").takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                        } else null
                         val data = tableAndKotEngine.openTableSession(
-                            user, call.parameters["id"]!!,
-                            if (body.has("billingGroupId")) body.optString("billingGroupId") else null,
-                            if (body.has("customerName")) body.optString("customerName") else null
+                            user, call.parameters["id"]!!, bgId, custName
                         )
                         publishCommittedEvent(user.companyId, "table.updated", JSONObject().apply { put("tableId", call.parameters["id"]) })
                         data

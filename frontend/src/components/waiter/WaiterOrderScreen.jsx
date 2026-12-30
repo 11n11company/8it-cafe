@@ -122,7 +122,11 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
     try {
       const res = await api.tables.get(table.id, activeBillingGroupId ? { billingGroupId: activeBillingGroupId } : {});
       if (res?.data) {
-        setCurrentTable(res.data);
+        setCurrentTable((prev) => ({
+          ...res.data,
+          selectedBillingGroupId: res.data.selectedBillingGroupId || activeBillingGroupId || prev?.selectedBillingGroupId || null,
+          selectedGroupLabel: res.data.selectedGroupLabel || prev?.selectedGroupLabel || table?.selectedGroupLabel || null
+        }));
         setSession(res.data.activeSession);
         setItems(res.data.activeSession?.items || []);
         if (onTableUpdated) onTableUpdated(res.data);
@@ -349,21 +353,48 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
   // USER ACTIONS
   // -------------------------------------------------------------
 
-  // Add product to table session (auto-reopens BILL_REQUESTED occupied tables seamlessly)
+  // Add product to table session (auto-opens session if missing; auto-reopens BILL_REQUESTED occupied tables seamlessly)
   const handleAddProduct = async (product) => {
-    if (!session || actionLoading) return;
+    if (actionLoading) return;
 
     setActionLoading(true);
     setError(null);
     setSuccessMsg(null);
 
     try {
-      const wasBillRequested = session.status === 'BILL_REQUESTED';
-      if (wasBillRequested) {
-        await api.tables.reopen(session.id);
+      let targetSession = session;
+      if (!targetSession?.id) {
+        try {
+          await api.tables.open(currentTable.id, {
+            guestCount: 2,
+            ...(activeBillingGroupId ? { billingGroupId: activeBillingGroupId } : {})
+          });
+        } catch {
+          // Check fresh table state in case another device opened it
+        }
+        const freshRes = await api.tables.get(
+          currentTable.id,
+          activeBillingGroupId ? { billingGroupId: activeBillingGroupId } : {}
+        );
+        if (freshRes?.data?.activeSession?.id) {
+          targetSession = freshRes.data.activeSession;
+          setCurrentTable((prev) => ({
+            ...freshRes.data,
+            selectedBillingGroupId: freshRes.data.selectedBillingGroupId || activeBillingGroupId || prev?.selectedBillingGroupId || null,
+            selectedGroupLabel: freshRes.data.selectedGroupLabel || prev?.selectedGroupLabel || table?.selectedGroupLabel || null
+          }));
+          setSession(targetSession);
+        } else {
+          throw new Error('Table session is not active. Please go back and re-select the table.');
+        }
       }
 
-      const updateRes = await api.tables.updateItems(session.id, [
+      const wasBillRequested = targetSession.status === 'BILL_REQUESTED';
+      if (wasBillRequested) {
+        await api.tables.reopen(targetSession.id);
+      }
+
+      const updateRes = await api.tables.updateItems(targetSession.id, [
         {
           productId: product.id,
           quantity: 1
@@ -371,7 +402,7 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
       ]);
       if (updateRes?.data?.items) {
         setItems(updateRes.data.items);
-        setSession((prev) => (prev ? { ...prev, status: updateRes.data.status || prev.status, items: updateRes.data.items } : prev));
+        setSession((prev) => (prev ? { ...prev, status: updateRes.data.status || prev.status, items: updateRes.data.items } : { ...targetSession, items: updateRes.data.items }));
       } else {
         await refreshTableDetails();
       }

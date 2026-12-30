@@ -129,7 +129,7 @@ class AndroidTableAndKotEngine(
                 val bgId = bg["id"] as String
 
                 val existing = driver.query(
-                    "SELECT id FROM table_sessions WHERE billing_group_id = ? AND company_id = ? AND closed_at IS NULL",
+                    "SELECT id FROM table_sessions WHERE billing_group_id = ? AND company_id = ? AND closed_at IS NULL AND status NOT IN ('CLOSED', 'COMPLETED', 'CANCELLED')",
                     arrayOf(bgId, user.companyId)
                 )
                 if (existing.isNotEmpty()) throw GatewaySecurityException("GROUP_OCCUPIED", 409, "Billing group is already occupied.")
@@ -706,6 +706,9 @@ class AndroidTableAndKotEngine(
         } else {
             activeJsonList.firstOrNull()
         }
+        val selectedGroup = if (!billingGroupId.isNullOrBlank()) {
+            groups.firstOrNull { (it["id"] as? String) == billingGroupId }
+        } else null
         return JSONObject().apply {
             put("id", t["id"])
             put("tableNumber", t["table_number"])
@@ -713,6 +716,9 @@ class AndroidTableAndKotEngine(
             put("name", t["name"])
             put("billingGroupCount", t["billing_group_count"])
             put("billing_group_count", t["billing_group_count"])
+            if (!billingGroupId.isNullOrBlank()) put("selectedBillingGroupId", billingGroupId)
+            val selLabel = selectedGroup?.get("display_label") as? String
+            if (!selLabel.isNullOrBlank()) put("selectedGroupLabel", selLabel)
             put("status", if (activeSessions.isEmpty()) "AVAILABLE" else (activeSessions[0]["status"] as String))
             put("billingGroups", JSONArray().apply {
                 for (g in groups) {
