@@ -1052,8 +1052,10 @@ async function cancelKot(companyId, userId, kotId, { reason, itemIds = null } = 
     );
 
     let printJobId = null;
+    let cancelledPrinterId = null;
     if (printerRes.rows.length > 0 && cancelledItems.length > 0) {
       const printer = printerRes.rows[0];
+      cancelledPrinterId = printer.id;
       printJobId = crypto.randomUUID();
 
       const cancellationPayload = {
@@ -1120,7 +1122,7 @@ async function cancelKot(companyId, userId, kotId, { reason, itemIds = null } = 
         companyId,
         eventType: 'print_job.available',
         aggregateId: printJobId,
-        payload: { jobId: printJobId, printerId: printer?.id || null, jobType: 'KOT_CANCELLATION' }
+        payload: { jobId: printJobId, printerId: cancelledPrinterId, jobType: 'KOT_CANCELLATION' }
       });
     }
 

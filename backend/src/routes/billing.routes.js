@@ -476,6 +476,13 @@ function createBillingRouter(dependencies = {}) {
         const companyId = req.tenant.companyId;
         const userId = req.user.id;
         const invoiceId = req.params.id;
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(invoiceId || ''))) {
+          return res.status(400).json({
+            success: false,
+            error: { code: 'INVALID_ID', message: 'Valid invoice UUID is required.' },
+            meta: { timestamp, requestId }
+          });
+        }
 
         const result = await billingService.refundInvoice(companyId, userId, invoiceId, req.body, idempotencyKey);
 

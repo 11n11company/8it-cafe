@@ -159,6 +159,14 @@ function createTableRouter(dependencies = {}) {
         const sessionId = req.params.sessionId;
         const itemId = req.params.itemId;
         const userId = req.user.id;
+        const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        if (!uuidRe.test(String(sessionId || '')) || !uuidRe.test(String(itemId || ''))) {
+          return res.status(400).json({
+            success: false,
+            error: { code: 'INVALID_ID', message: 'Valid session and item UUIDs are required.' },
+            meta: { timestamp, requestId }
+          });
+        }
 
         const result = await removeTableItem(companyId, sessionId, itemId, userId, dbPool);
 

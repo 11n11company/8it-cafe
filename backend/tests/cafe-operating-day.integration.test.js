@@ -780,7 +780,6 @@ describe('Phase 3.1 — Full Cafe Operating-Day Master Acceptance Test', () => {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashier1Token}` },
       body: {
-        parcelOrderNumber: parcelRef,
         items: [
           { productId: prodColdBrewId, quantity: 1 }
         ]
@@ -788,6 +787,8 @@ describe('Phase 3.1 — Full Cafe Operating-Day Master Acceptance Test', () => {
     });
     assert.strictEqual(kotParcelRes.status, 201);
     assert.strictEqual(kotParcelRes.body.data.itemCount, 1);
+    const serverParcelRef = kotParcelRes.body.data.parcelOrderNumber;
+    assert.match(serverParcelRef, /^PCL-\d{8}-\d{4,}$/);
 
     // Agent completes parcel KOT job
     const pClaim = await api('/api/v1/printers/agents/jobs?limit=5', {
@@ -810,7 +811,7 @@ describe('Phase 3.1 — Full Cafe Operating-Day Master Acceptance Test', () => {
       headers: { Authorization: `Bearer ${cashier1Token}` },
       body: {
         orderType: 'PARCEL',
-        parcelOrderNumber: parcelRef,
+        parcelOrderNumber: serverParcelRef,
         customerName: 'Priya Patel',
         items: [
           { productId: prodColdBrewId, quantity: 1 },
