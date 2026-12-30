@@ -279,4 +279,53 @@ class Phase6BackupRecoveryAndRegressionTest {
             srv.stop(100, 300)
         }
     }
+
+    @Test
+    fun waiterProductSelectionReturnsFullFormattedItemsAndSupportsReplaceQuantity(): Unit = runBlocking {
+        val db = File.createTempFile("p61_waiter_prod_", ".db").apply { deleteOnExit() }
+        val driver = openDriver(db)
+        try {
+            driver.exec("INSERT INTO gateway_state (id, gateway_id, company_id, outlet_id, gateway_name, cloud_base_url, authority_mode, authority_generation, config_version, updated_at) VALUES (1, 'gw-1', 'c-1', 'o-1', 'Tab 1', 'https://cloud.local', 'HYBRID_ACTIVE', 1, 1, '2026-12-30T00:00:00Z')")
+            driver.exec("INSERT INTO products (id, company_id, brand_id, category_id, name, base_price_paise, is_kot_eligible, is_active) VALUES ('p-tea', 'c-1', 'b-1', 'cat-1', 'Masala Chai', 3000, 1, 1)")
+            driver.exec("INSERT INTO products (id, company_id, brand_id, category_id, name, base_price_paise, is_kot_eligible, is_active) VALUES ('p-bun', 'c-1', 'b-1', 'cat-1', 'Bun Maska', 4500, 1, 1)")
+            driver.exec("INSERT INTO restaurant_tables (id, company_id, table_number, name, billing_group_count, is_active) VALUES ('t-1', 'c-1', 1, 'Table 1', 1, 1)")
+            driver.exec("INSERT INTO table_billing_groups (id, company_id, table_id, group_index, group_suffix, display_label, is_active) VALUES ('bg-1', 'c-1', 't-1', 1, 'A', 'Table 1', 1)")
+
+            val waiter = GatewayAuthUser("u-w1", "c-1", "o-1", "waiter1", "Waiter One", "WAITER", 1, listOf("table:order"))
+            val invEngine = AndroidInventoryEngine(driver)
+            val seqAlloc = GatewaySequenceAllocator(driver)
+            val billingEngine = AndroidBillingEngine(driver, seqAlloc, invEngine)
+            val tableEngine = AndroidTableAndKotEngine(driver, billingEngine, invEngine)
+
+            val opened = tableEngine.openTableSession(waiter, "t-1", "bg-1")
+            val sessionId = opened.getString("sessionId")
+
+            // Add first product
+            val r1 = tableEngine.addSessionItems(waiter, sessionId, listOf(BillingLineItemInput("p-tea", 1, null)))
+            val items1 = r1.getJSONArray("items")
+            assertEquals(1, items1.length())
+            assertEquals("Masala Chai", items1.getJSONObject(0).getString("productName"))
+            assertEquals("30.00", items1.getJSONObject(0).getString("unitPrice"))
+
+            // Add second product -> full session items returned (both products preserved!)
+            val r2 = tableEngine.addSessionItems(waiter, sessionId, listOf(BillingLineItemInput("p-bun", 1, null)))
+            val items2 = r2.getJSONArray("items")
+            assertEquals(2, items2.length())
+
+            // Update quantity via replaceQuantity=true
+            val teaItemId = items2.getJSONObject(0).getString("id")
+            val r3 = tableEngine.addSessionItems(
+                waiter,
+                sessionId,
+                listOf(BillingLineItemInput("p-tea", 3, null)),
+                listOf(teaItemId to true)
+            )
+            val items3 = r3.getJSONArray("items")
+            assertEquals(2, items3.length())
+            assertEquals(3, items3.getJSONObject(0).getInt("quantity"))
+            assertEquals("90.00", items3.getJSONObject(0).getString("lineTotal"))
+        } finally {
+            driver.close()
+        }
+    }
 }

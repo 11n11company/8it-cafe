@@ -9,7 +9,7 @@
  * - Offline operations route seamlessly to the paired Local Android Gateway
  */
 
-const CACHE_NAME = '8it-cafe-v1.1.0-seamless';
+const CACHE_NAME = '8it-cafe-v1.5.1-localfirst';
 
 // Essential application shell resources to pre-cache on install
 const PRECACHE_ASSETS = [

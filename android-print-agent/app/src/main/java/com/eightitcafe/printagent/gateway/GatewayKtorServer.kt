@@ -804,7 +804,13 @@ class GatewayKtorServer(
                 post("/api/v1/tables/sessions/{id}/items") {
                     withAuthed(call) { user ->
                         val body = JSONObject(call.receiveText())
-                        val data = tableAndKotEngine.addSessionItems(user, call.parameters["id"]!!, parseLineItems(body.getJSONArray("items")))
+                        val itemsArr = body.getJSONArray("items")
+                        val itemUpdates = (0 until itemsArr.length()).map { i ->
+                            val o = itemsArr.getJSONObject(i)
+                            val itemId = if (o.has("itemId") && !o.isNull("itemId")) o.optString("itemId", "").takeIf { it.isNotBlank() } else null
+                            itemId to o.optBoolean("replaceQuantity", false)
+                        }
+                        val data = tableAndKotEngine.addSessionItems(user, call.parameters["id"]!!, parseLineItems(itemsArr), itemUpdates)
                         publishCommittedEvent(user.companyId, "table.updated", JSONObject().apply { put("sessionId", call.parameters["id"]) })
                         data
                     }
@@ -1978,6 +1984,9 @@ class GatewayKtorServer(
                         call.response.header(HttpHeaders.CacheControl, "no-store")
                         call.respondText(html, ContentType.Text.Html)
                     } else {
+                        if (resolved == "sw.js") {
+                            call.response.header(HttpHeaders.CacheControl, "no-store")
+                        }
                         call.respondBytes(bytes, ContentType.parse(mime))
                     }
                 }

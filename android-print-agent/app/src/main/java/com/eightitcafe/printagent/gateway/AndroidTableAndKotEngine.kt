@@ -748,27 +748,90 @@ class AndroidTableAndKotEngine(
         }
     }
 
-    suspend fun addSessionItems(user: GatewayAuthUser, sessionId: String, items: List<BillingLineItemInput>): JSONObject {
+    suspend fun addSessionItems(
+        user: GatewayAuthUser,
+        sessionId: String,
+        items: List<BillingLineItemInput>,
+        itemUpdates: List<Pair<String?, Boolean>> = emptyList()
+    ): JSONObject {
         AndroidPosSupport.requireRole(user, setOf("WAITER", "CASHIER", "ADMIN", "STORE_MANAGER"))
         if (items.isEmpty()) throw GatewaySecurityException("EMPTY_ITEMS", 400, "At least one item is required.")
         return writeMutex.withLock {
             driver.inImmediateTransaction {
                 val sRows = driver.query("SELECT * FROM table_sessions WHERE id = ? AND company_id = ?", arrayOf(sessionId, user.companyId))
                 if (sRows.isEmpty()) throw GatewaySecurityException("SESSION_NOT_FOUND", 404, "Table session not found.")
+                val sessStatus = (sRows[0]["status"] as? String) ?: "OCCUPIED"
                 val nowIso = Instant.now().toString()
-                val inserted = JSONArray()
-                for (it in items) {
+                items.forEachIndexed { idx, it ->
                     val pRows = driver.query("SELECT id, name, base_price_paise FROM products WHERE id = ? AND company_id = ? AND is_active = 1", arrayOf(it.productId, user.companyId))
                     if (pRows.isEmpty()) throw GatewaySecurityException("PRODUCT_NOT_FOUND", 404, "Product ${it.productId} not found.")
                     val p = pRows[0]
-                    val itemId = UUID.randomUUID().toString()
-                    driver.exec(
-                        "INSERT INTO table_session_items (id, session_id, product_id, product_name, quantity, sent_quantity, cancelled_quantity, unit_price_paise, notes, updated_at) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?)",
-                        arrayOf(itemId, sessionId, p["id"], p["name"], it.quantity, p["base_price_paise"], it.notes, nowIso)
-                    )
-                    inserted.put(JSONObject().apply { put("id", itemId); put("productId", p["id"]); put("quantity", it.quantity) })
+                    val upd = itemUpdates.getOrNull(idx)
+                    val targetItemId = upd?.first
+                    val replaceQty = upd?.second == true
+                    if (!targetItemId.isNullOrBlank() && replaceQty) {
+                        driver.exec(
+                            "UPDATE table_session_items SET quantity = ?, updated_at = ? WHERE id = ? AND session_id = ?",
+                            arrayOf(it.quantity, nowIso, targetItemId, sessionId)
+                        )
+                    } else {
+                        val existing = if (it.notes.isNullOrBlank()) {
+                            driver.query(
+                                "SELECT id, quantity FROM table_session_items WHERE session_id = ? AND product_id = ? AND sent_quantity = 0 AND cancelled_quantity = 0 AND (notes IS NULL OR notes = '') LIMIT 1",
+                                arrayOf(sessionId, p["id"])
+                            ).firstOrNull()
+                        } else null
+                        if (existing != null) {
+                            val newQty = if (replaceQty) it.quantity else ((existing["quantity"] as Number).toInt() + it.quantity)
+                            driver.exec(
+                                "UPDATE table_session_items SET quantity = ?, updated_at = ? WHERE id = ?",
+                                arrayOf(newQty, nowIso, existing["id"])
+                            )
+                        } else {
+                            val itemId = UUID.randomUUID().toString()
+                            driver.exec(
+                                "INSERT INTO table_session_items (id, session_id, product_id, product_name, quantity, sent_quantity, cancelled_quantity, unit_price_paise, notes, updated_at) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?)",
+                                arrayOf(itemId, sessionId, p["id"], p["name"], it.quantity, p["base_price_paise"], it.notes, nowIso)
+                            )
+                        }
+                    }
                 }
-                JSONObject().apply { put("sessionId", sessionId); put("items", inserted) }
+                val sItems = driver.query("SELECT * FROM table_session_items WHERE session_id = ? AND (quantity - cancelled_quantity) > 0", arrayOf(sessionId))
+                val fullItems = JSONArray().apply {
+                    for (row in sItems) {
+                        val rawQty = (row["quantity"] as Number).toInt()
+                        val qty = rawQty - (row["cancelled_quantity"] as Number).toInt()
+                        val sentQty = (row["sent_quantity"] as? Number)?.toInt() ?: 0
+                        val kotStatus = if (sentQty >= rawQty) "SENT" else if (sentQty > 0) "PARTIAL" else "PENDING"
+                        val unitPaise = (row["unit_price_paise"] as Number).toLong()
+                        val linePaise = unitPaise * qty
+                        val unitPrice = AndroidPosSupport.formatPaise(unitPaise)
+                        val lineTotal = AndroidPosSupport.formatPaise(linePaise)
+                        put(JSONObject().apply {
+                            put("id", row["id"])
+                            put("productId", row["product_id"])
+                            put("product_id", row["product_id"])
+                            put("name", row["product_name"])
+                            put("productName", row["product_name"])
+                            put("product_name", row["product_name"])
+                            put("quantity", qty)
+                            put("sentQuantity", sentQty)
+                            put("kotStatus", kotStatus)
+                            put("kot_status", kotStatus)
+                            put("unitPrice", unitPrice)
+                            put("unit_price", unitPrice)
+                            put("lineTotal", lineTotal)
+                            put("line_total", lineTotal)
+                            put("unitPricePaise", unitPaise)
+                            put("notes", row["notes"] ?: JSONObject.NULL)
+                        })
+                    }
+                }
+                JSONObject().apply {
+                    put("sessionId", sessionId)
+                    put("status", sessStatus)
+                    put("items", fullItems)
+                }
             }
         }
     }
