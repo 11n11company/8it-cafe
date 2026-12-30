@@ -600,4 +600,90 @@ class Phase6BackupRecoveryAndRegressionTest {
             driver.close()
         }
     }
+
+    @Test
+    fun `waiter cloud command relay executes table open, add items, KOT and rejects admin commands`() = runBlocking {
+        val port = freePort()
+        val db = File.createTempFile("p62_waiter_relay_", ".db").apply { deleteOnExit() }
+        val driver = openDriver(db)
+        val acks = mutableMapOf<String, JSONObject>()
+        var round = 0
+        var sessionIdHolder = ""
+
+        val srv: ApplicationEngine = embeddedServer(CIO, port = port, host = "127.0.0.1") {
+            routing {
+                post("/api/v1/sync/heartbeat") {
+                    call.respondText("""{"success":true,"data":{"gatewayId":"gw-1","authorityGeneration":1,"latestConfigVersion":1,"pendingAdminCommandCount":2}}""", ContentType.Application.Json)
+                }
+                post("/api/v1/sync/push") {
+                    val body = JSONObject(call.receiveText())
+                    val ops = body.getJSONArray("operations")
+                    val results = JSONArray()
+                    var maxSeq = 0L
+                    for (i in 0 until ops.length()) {
+                        val op = ops.getJSONObject(i)
+                        val seq = op.getLong("operationSeq")
+                        if (seq > maxSeq) maxSeq = seq
+                        results.put(JSONObject().apply {
+                            put("operationId", op.getString("operationId"))
+                            put("operationSeq", seq)
+                            put("status", "APPLIED")
+                        })
+                    }
+                    call.respondText("""{"success":true,"data":{"acknowledgedSeq":$maxSeq,"results":$results}}""", ContentType.Application.Json)
+                }
+                get("/api/v1/sync/commands") {
+                    round++
+                    val cmds = JSONArray()
+                    if (round == 1) {
+                        cmds.put(JSONObject("""{"id":"cmd-open","command_type":"WAITER_OPEN_TABLE","aggregate_type":"TABLE","aggregate_id":"tbl-1","authority_generation":1,"requested_by":"u-w1","requested_role":"WAITER","payload_json":{"tableId":"tbl-1","billingGroupId":"bg-1a"}}"""))
+                        cmds.put(JSONObject("""{"id":"cmd-unauth","command_type":"DELETE_INVOICE","aggregate_type":"INVOICE","aggregate_id":"inv-1","authority_generation":1,"requested_by":"u-w1","requested_role":"WAITER","payload_json":{"invoiceId":"inv-1"}}"""))
+                    } else if (round == 2 && sessionIdHolder.isNotBlank()) {
+                        cmds.put(JSONObject("""{"id":"cmd-items","command_type":"WAITER_UPDATE_ITEMS","aggregate_type":"TABLE_SESSION","aggregate_id":"$sessionIdHolder","authority_generation":1,"requested_by":"u-w1","requested_role":"WAITER","payload_json":{"sessionId":"$sessionIdHolder","items":[{"productId":"p-1","quantity":2}]}}"""))
+                        cmds.put(JSONObject("""{"id":"cmd-kot","command_type":"WAITER_SEND_KOT","aggregate_type":"TABLE_SESSION","aggregate_id":"$sessionIdHolder","authority_generation":1,"requested_by":"u-w1","requested_role":"WAITER","payload_json":{"sessionId":"$sessionIdHolder"}}"""))
+                    }
+                    call.respondText(JSONObject().apply {
+                        put("success", true)
+                        put("data", JSONObject().apply { put("commands", cmds) })
+                    }.toString(), ContentType.Application.Json)
+                }
+                post("/api/v1/sync/commands/{id}/ack") {
+                    val cid = call.parameters["id"]!!
+                    acks[cid] = JSONObject(call.receiveText())
+                    call.respondText("""{"success":true,"data":{"id":"$cid"}}""", ContentType.Application.Json)
+                }
+            }
+        }.start(wait = false)
+
+        try {
+            driver.exec("INSERT INTO gateway_state (id, gateway_id, company_id, outlet_id, gateway_name, cloud_base_url, authority_mode, authority_generation, config_version, updated_at) VALUES (1, 'gw-1', 'c-1', 'o-1', 'Tab 1', 'http://127.0.0.1:$port', 'HYBRID_ACTIVE', 1, 1, '2026-12-30T00:00:00Z')")
+            driver.exec("INSERT INTO staff_offline_auth (user_id, company_id, outlet_id, username, full_name, role_code, token_version, pin_hash_scoped, max_offline_until, is_revoked, updated_at) VALUES ('u-w1', 'c-1', 'o-1', 'fariz', 'Fariz', 'WAITER', 1, 'h', '2027-01-01T00:00:00Z', 0, '2026-12-30T00:00:00Z')")
+            driver.exec("INSERT INTO brands (id, company_id, name, code) VALUES ('b-1', 'c-1', '8it Cafe', '8IT')")
+            driver.exec("INSERT INTO categories (id, company_id, brand_id, name) VALUES ('cat-1', 'c-1', 'b-1', 'Beverages')")
+            driver.exec("INSERT INTO tax_rates (id, company_id, name, rate_bps, is_inclusive) VALUES ('t-1', 'c-1', 'GST 5%', 500, 1)")
+            driver.exec("INSERT INTO products (id, company_id, brand_id, category_id, name, base_price_paise, tax_rate_id, is_active) VALUES ('p-1', 'c-1', 'b-1', 'cat-1', 'Cold Coffee', 9500, 't-1', 1)")
+            driver.exec("INSERT INTO restaurant_tables (id, company_id, table_number, name, billing_group_count, is_active) VALUES ('tbl-1', 'c-1', 1, 'Table 1', 1, 1)")
+            driver.exec("INSERT INTO table_billing_groups (id, company_id, table_id, group_index, group_suffix, display_label, is_active) VALUES ('bg-1a', 'c-1', 'tbl-1', 1, 'A', 'Table 1A', 1)")
+
+            val creds = GatewayCloudCredentials("http://127.0.0.1:$port", "gw-1", "cred", "c-1", "o-1")
+            val worker = AndroidSyncWorker(driver, AndroidCloudSyncClient())
+
+            // Round 1: open table + reject unauthorized DELETE_INVOICE
+            val res1 = worker.syncOnce(creds)
+            assertTrue("res1=$res1 acks=${acks.keys} round=$round", acks.containsKey("cmd-open"))
+            assertEquals("EXECUTED", acks["cmd-open"]?.getString("status"))
+            sessionIdHolder = acks["cmd-open"]!!.getJSONObject("result").getString("sessionId")
+            assertEquals("REJECTED", acks["cmd-unauth"]?.getString("status"))
+
+            // Round 2: add items + send KOT
+            worker.syncOnce(creds)
+            assertEquals("EXECUTED", acks["cmd-items"]?.getString("status"))
+            assertEquals(1, acks["cmd-items"]!!.getJSONObject("result").getJSONArray("items").length())
+            assertEquals("EXECUTED", acks["cmd-kot"]?.getString("status"))
+            assertTrue(acks["cmd-kot"]!!.getJSONObject("result").getString("kotNumber").startsWith("KOT-D-"))
+        } finally {
+            driver.close()
+            srv.stop(100, 300)
+        }
+    }
 }

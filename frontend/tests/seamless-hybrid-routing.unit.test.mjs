@@ -222,4 +222,30 @@ describe('Seamless Hybrid POS Security, Local-First Routing & Session Continuity
       'WaiterOrderScreen handleAddProduct must auto-open missing session or surface error instead of silently returning'
     );
   });
+
+  it('api.js relays 202 WAITER_* commands via /hybrid/commands/:id/status and attaches idempotency key', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const apiSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'frontend/src/services/api.js'),
+      'utf8'
+    );
+    const guardSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'backend/src/middleware/hybrid-authority.guard.js'),
+      'utf8'
+    );
+    assert.ok(
+      apiSrc.includes('waitForRelayedGatewayCommand') &&
+        apiSrc.includes("headers['X-Idempotency-Key'] = generateUUID()"),
+      'api.js must wait for relayed waiter commands and attach idempotency keys'
+    );
+    assert.ok(
+      guardSrc.includes('WAITER_OPEN_TABLE') &&
+        guardSrc.includes('WAITER_UPDATE_ITEMS') &&
+        guardSrc.includes('WAITER_SEND_KOT') &&
+        guardSrc.includes('WAITER_APPROVE_QR_ORDER') &&
+        guardSrc.includes('WAITER_ACK_SERVICE_CALL'),
+      'hybridAuthorityGuard must relay waiter table, KOT, QR order, and service call commands'
+    );
+  });
 });

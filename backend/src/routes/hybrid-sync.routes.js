@@ -378,7 +378,13 @@ function createSyncRouter(options = {}) {
         realtimeEvents.publishEvent({
           companyId: req.gateway.companyId,
           eventType: 'admin.command.updated',
-          payload: { id: req.params.id, status, commandType: upd.rows[0]?.command_type || null }
+          payload: {
+            id: req.params.id,
+            status,
+            commandType: upd.rows[0]?.command_type || null,
+            result: req.body?.result || null,
+            errorMessage: req.body?.errorMessage || null
+          }
         });
       } catch {}
       res.json({ success: true, data: { id: req.params.id, status } });
@@ -405,7 +411,7 @@ function createSyncRouter(options = {}) {
     }
   });
 
-  router.get('/commands/:id/status', authenticate, authorizeRoles('ADMIN', 'STORE_MANAGER'), async (req, res, next) => {
+  router.get('/commands/:id/status', authenticate, authorizeRoles('ADMIN', 'STORE_MANAGER', 'CASHIER', 'WAITER'), async (req, res, next) => {
     try {
       const rowRes = await dbPool.query(
         `SELECT id, command_type, aggregate_type, aggregate_id, status, error_message, result_json,

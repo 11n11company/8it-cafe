@@ -14,7 +14,15 @@ export function RealtimeProvider({ children }) {
 
   useEffect(() => {
     const unsub = realtimeClient.onStatusChange(setStatus);
-    return unsub;
+    const unsubCmd = realtimeClient.subscribe(['admin.command.updated'], (evt) => {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('8it:command-updated', { detail: evt?.payload || evt || {} }));
+      }
+    });
+    return () => {
+      unsub();
+      unsubCmd();
+    };
   }, []);
 
   useEffect(() => {

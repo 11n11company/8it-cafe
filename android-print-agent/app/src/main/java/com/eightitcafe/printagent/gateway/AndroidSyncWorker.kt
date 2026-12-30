@@ -278,29 +278,51 @@ class AndroidSyncWorker(
                     val cmdAuthGen = cmd.optLong("authority_generation", 1L)
                     val localAuthGen = ((driver.query("SELECT authority_generation FROM gateway_state WHERE id = 1").firstOrNull()?.get("authority_generation") as? Number)?.toLong()) ?: 1L
                     val staffRow = driver.query(
-                        "SELECT is_active FROM staff_offline_auth WHERE user_id = ? AND company_id = ?",
+                        "SELECT is_revoked, username, full_name FROM staff_offline_auth WHERE user_id = ? AND company_id = ?",
                         arrayOf(reqBy, creds.companyId)
                     ).firstOrNull()
-                    val isUserRevoked = staffRow != null && ((staffRow["is_active"] as? Number)?.toInt() ?: 1) == 0
+                    val isUserRevoked = staffRow != null && ((staffRow["is_revoked"] as? Number)?.toInt() ?: 0) != 0
 
                     val cmdUser = GatewayAuthUser(
                         userId = reqBy,
                         companyId = creds.companyId,
                         outletId = creds.outletId,
-                        username = "cloud_admin",
-                        fullName = "Cloud Admin",
+                        username = (staffRow?.get("username") as? String)?.ifBlank { null } ?: "cloud_staff",
+                        fullName = (staffRow?.get("full_name") as? String)?.ifBlank { null } ?: "Cloud Staff",
                         roleCode = reqRole,
                         tokenVersion = 1,
-                        permissions = listOf("*")
+                        permissions = if (reqRole in setOf("ADMIN", "STORE_MANAGER")) listOf("*") else listOf("table:order", "orders:cancel_dine_in", "orders:cancel_items")
                     )
+
+                    val waiterCommands = setOf(
+                        "WAITER_OPEN_TABLE",
+                        "WAITER_UPDATE_ITEMS",
+                        "WAITER_REMOVE_ITEM",
+                        "WAITER_UPDATE_CUSTOMER_NAME",
+                        "WAITER_SEND_KOT",
+                        "WAITER_REQUEST_BILL",
+                        "WAITER_RELEASE_SESSION",
+                        "WAITER_CANCEL_SESSION",
+                        "REOPEN_SESSION",
+                        "WAITER_APPROVE_QR_ORDER",
+                        "WAITER_REVISE_QR_ORDER",
+                        "WAITER_REJECT_QR_ORDER",
+                        "WAITER_ACK_SERVICE_CALL",
+                        "WAITER_RESOLVE_SERVICE_CALL"
+                    )
+                    val isAllowedForRole = if (cmdType in waiterCommands) {
+                        reqRole in setOf("WAITER", "CASHIER", "ADMIN", "STORE_MANAGER")
+                    } else {
+                        reqRole in setOf("ADMIN", "STORE_MANAGER")
+                    }
 
                     var finalStatus = "EXECUTED"
                     var finalRes: JSONObject? = null
                     var finalErr: String? = null
 
-                    if (reqRole !in setOf("ADMIN", "STORE_MANAGER")) {
+                    if (!isAllowedForRole) {
                         finalStatus = "REJECTED"
-                        finalErr = "Unauthorized role for remote admin command: $reqRole"
+                        finalErr = "Unauthorized role ($reqRole) for remote command $cmdType"
                     } else if (isUserRevoked) {
                         finalStatus = "REJECTED"
                         finalErr = "Requesting user has been revoked or deactivated"
@@ -447,6 +469,142 @@ class AndroidSyncWorker(
                                     "CANCEL_EMPTY_SESSION" -> tableEngine.cancelSession(
                                         cmdUser, aggId, payloadObj.optString("reason", "Cloud Admin cancel"), adminCommandId = cmdId
                                     )
+                                    "WAITER_OPEN_TABLE" -> {
+                                        val bgId = if (payloadObj.has("billingGroupId") && !payloadObj.isNull("billingGroupId")) {
+                                            payloadObj.optString("billingGroupId", "").takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                                        } else null
+                                        val custName = if (payloadObj.has("customerName") && !payloadObj.isNull("customerName")) {
+                                            payloadObj.optString("customerName", "").takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                                        } else null
+                                        val out = tableEngine.openTableSession(cmdUser, aggId, bgId, custName)
+                                        AndroidPosSupport.recordExecutedAdminCommandInTx(driver, cmdId, cmdType, "EXECUTED", out.toString())
+                                        out
+                                    }
+                                    "WAITER_UPDATE_ITEMS" -> {
+                                        val itemsArr = payloadObj.optJSONArray("items") ?: JSONArray()
+                                        val parsedItems = mutableListOf<BillingLineItemInput>()
+                                        val itemUpdates = mutableListOf<Pair<String?, Boolean>>()
+                                        for (j in 0 until itemsArr.length()) {
+                                            val o = itemsArr.getJSONObject(j)
+                                            val pid = o.optString("productId", "").ifBlank { o.getString("product_id") }
+                                            val notes = if (o.has("notes") && !o.isNull("notes")) o.optString("notes", "").takeIf { it.isNotBlank() } else null
+                                            parsedItems.add(BillingLineItemInput(pid, o.getInt("quantity"), notes))
+                                            val itemId = if (o.has("itemId") && !o.isNull("itemId")) o.optString("itemId", "").takeIf { it.isNotBlank() } else null
+                                            itemUpdates.add(itemId to o.optBoolean("replaceQuantity", false))
+                                        }
+                                        val out = tableEngine.addSessionItems(cmdUser, aggId, parsedItems, itemUpdates)
+                                        AndroidPosSupport.recordExecutedAdminCommandInTx(driver, cmdId, cmdType, "EXECUTED", out.toString())
+                                        out
+                                    }
+                                    "WAITER_REMOVE_ITEM" -> {
+                                        val itemId = payloadObj.getString("itemId")
+                                        val out = tableEngine.cancelSessionItem(cmdUser, aggId, itemId)
+                                        AndroidPosSupport.recordExecutedAdminCommandInTx(driver, cmdId, cmdType, "EXECUTED", out.toString())
+                                        out
+                                    }
+                                    "WAITER_UPDATE_CUSTOMER_NAME" -> {
+                                        val custName = if (payloadObj.has("customerName") && !payloadObj.isNull("customerName")) {
+                                            payloadObj.optString("customerName", "").takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                                        } else null
+                                        val out = tableEngine.updateSessionCustomerName(cmdUser, aggId, custName)
+                                        AndroidPosSupport.recordExecutedAdminCommandInTx(driver, cmdId, cmdType, "EXECUTED", out.toString())
+                                        out
+                                    }
+                                    "WAITER_SEND_KOT" -> {
+                                        val printerId = if (payloadObj.has("kitchenPrinterId") && !payloadObj.isNull("kitchenPrinterId")) {
+                                            payloadObj.optString("kitchenPrinterId", "").takeIf { it.isNotBlank() }
+                                        } else null
+                                        val out = tableEngine.sendPendingKotForSession(cmdUser, aggId, printerId)
+                                        AndroidPosSupport.recordExecutedAdminCommandInTx(driver, cmdId, cmdType, "EXECUTED", out.toString())
+                                        out
+                                    }
+                                    "WAITER_REQUEST_BILL" -> {
+                                        val out = tableEngine.requestBill(cmdUser, aggId)
+                                        AndroidPosSupport.recordExecutedAdminCommandInTx(driver, cmdId, cmdType, "EXECUTED", out.toString())
+                                        out
+                                    }
+                                    "WAITER_RELEASE_SESSION" -> {
+                                        val out = tableEngine.releaseSession(cmdUser, aggId)
+                                        AndroidPosSupport.recordExecutedAdminCommandInTx(driver, cmdId, cmdType, "EXECUTED", out.toString())
+                                        out
+                                    }
+                                    "WAITER_CANCEL_SESSION" -> tableEngine.cancelSession(
+                                        cmdUser, aggId, payloadObj.optString("reason", "Waiter cancelled order"), adminCommandId = cmdId
+                                    )
+                                    "WAITER_APPROVE_QR_ORDER" -> {
+                                        val ordRows = driver.query("SELECT * FROM digital_menu_orders WHERE id = ? AND company_id = ?", arrayOf(aggId, creds.companyId))
+                                        if (ordRows.isEmpty()) throw GatewaySecurityException("ORDER_NOT_FOUND", 404, "Digital menu order not found.")
+                                        val ord = ordRows[0]
+                                        if (ord["status"] != "PENDING_APPROVAL" && ord["status"] != "REVISION_PENDING_CUSTOMER") {
+                                            throw GatewaySecurityException("ALREADY_PROCESSED", 409, "Order already ${ord["status"]}.")
+                                        }
+                                        val tableId = ord["table_id"] as String
+                                        val bgId = payloadObj.optString("billingGroupId", "").ifBlank { ord["billing_group_id"] as? String ?: "" }.ifBlank { null }
+                                        val custName = ord["customer_name"] as? String
+                                        val openRes = tableEngine.openTableSession(cmdUser, tableId, bgId, custName)
+                                        val sessionId = openRes.getString("sessionId")
+                                        val itemsArr = JSONArray(ord["items_json"] as String)
+                                        val parsedItems = (0 until itemsArr.length()).map { j ->
+                                            val o = itemsArr.getJSONObject(j)
+                                            val pid = o.optString("productId", "").ifBlank { o.getString("product_id") }
+                                            val notes = if (o.has("notes") && !o.isNull("notes")) o.optString("notes", "").takeIf { it.isNotBlank() } else null
+                                            BillingLineItemInput(pid, o.getInt("quantity"), notes)
+                                        }
+                                        val kotRes = tableEngine.addOrderItemsAndSendKot(cmdUser, sessionId, parsedItems, null)
+                                        driver.exec(
+                                            "UPDATE digital_menu_orders SET status = 'APPROVED', billing_group_id = ?, table_session_id = ?, updated_at = ? WHERE id = ?",
+                                            arrayOf(bgId, sessionId, Instant.now().toString(), aggId)
+                                        )
+                                        val out = JSONObject().apply {
+                                            put("orderId", aggId)
+                                            put("status", "APPROVED")
+                                            put("sessionId", sessionId)
+                                            put("kotNumber", kotRes.optString("kotNumber"))
+                                        }
+                                        AndroidPosSupport.recordExecutedAdminCommandInTx(driver, cmdId, cmdType, "EXECUTED", out.toString())
+                                        out
+                                    }
+                                    "WAITER_REVISE_QR_ORDER" -> {
+                                        val ordRows = driver.query("SELECT * FROM digital_menu_orders WHERE id = ? AND company_id = ?", arrayOf(aggId, creds.companyId))
+                                        if (ordRows.isEmpty()) throw GatewaySecurityException("ORDER_NOT_FOUND", 404, "Digital menu order not found.")
+                                        val itemsArr = payloadObj.optJSONArray("items") ?: JSONArray(ordRows[0]["items_json"] as? String ?: "[]")
+                                        val waiterNotes = payloadObj.optString("waiterNotes", payloadObj.optString("notes", ""))
+                                        driver.exec(
+                                            "UPDATE digital_menu_orders SET items_json = ?, notes = ?, status = 'REVISION_PENDING_CUSTOMER', updated_at = ? WHERE id = ? AND company_id = ?",
+                                            arrayOf(itemsArr.toString(), waiterNotes.ifBlank { null }, Instant.now().toString(), aggId, creds.companyId)
+                                        )
+                                        val out = JSONObject().apply { put("orderId", aggId); put("status", "REVISION_PENDING_CUSTOMER") }
+                                        AndroidPosSupport.recordExecutedAdminCommandInTx(driver, cmdId, cmdType, "EXECUTED", out.toString())
+                                        out
+                                    }
+                                    "WAITER_REJECT_QR_ORDER" -> {
+                                        val reason = payloadObj.optString("reason", "").ifBlank { null }
+                                        driver.exec(
+                                            "UPDATE digital_menu_orders SET status = 'REJECTED', notes = COALESCE(?, notes), updated_at = ? WHERE id = ? AND company_id = ?",
+                                            arrayOf(reason, Instant.now().toString(), aggId, creds.companyId)
+                                        )
+                                        val out = JSONObject().apply { put("orderId", aggId); put("status", "REJECTED") }
+                                        AndroidPosSupport.recordExecutedAdminCommandInTx(driver, cmdId, cmdType, "EXECUTED", out.toString())
+                                        out
+                                    }
+                                    "WAITER_ACK_SERVICE_CALL" -> {
+                                        driver.exec(
+                                            "UPDATE digital_menu_service_calls SET status = 'ACKNOWLEDGED' WHERE id = ? AND company_id = ? AND status = 'OPEN'",
+                                            arrayOf(aggId, creds.companyId)
+                                        )
+                                        val out = JSONObject().apply { put("id", aggId); put("status", "ACKNOWLEDGED") }
+                                        AndroidPosSupport.recordExecutedAdminCommandInTx(driver, cmdId, cmdType, "EXECUTED", out.toString())
+                                        out
+                                    }
+                                    "WAITER_RESOLVE_SERVICE_CALL" -> {
+                                        driver.exec(
+                                            "UPDATE digital_menu_service_calls SET status = 'RESOLVED', resolved_at = ? WHERE id = ? AND company_id = ?",
+                                            arrayOf(Instant.now().toString(), aggId, creds.companyId)
+                                        )
+                                        val out = JSONObject().apply { put("id", aggId); put("status", "RESOLVED") }
+                                        AndroidPosSupport.recordExecutedAdminCommandInTx(driver, cmdId, cmdType, "EXECUTED", out.toString())
+                                        out
+                                    }
                                     else -> throw GatewaySecurityException("UNSUPPORTED_COMMAND", 400, "Unsupported command: $cmdType")
                                 }
                         } catch (e: Exception) {

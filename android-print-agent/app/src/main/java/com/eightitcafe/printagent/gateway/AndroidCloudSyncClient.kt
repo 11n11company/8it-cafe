@@ -170,7 +170,9 @@ class AndroidCloudSyncClient(
 
     fun fetchPendingAdminCommands(creds: GatewayCloudCredentials): JSONArray {
         val resp = getGatewayJson("${creds.cloudBaseUrl.trimEnd('/')}/api/v1/sync/commands", creds)
-        return resp.optJSONObject("data")?.optJSONArray("commands") ?: JSONArray()
+        return resp.optJSONArray("commands")
+            ?: resp.optJSONObject("data")?.optJSONArray("commands")
+            ?: JSONArray()
     }
 
     fun ackAdminCommand(

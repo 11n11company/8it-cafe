@@ -386,6 +386,96 @@ async function executeRequest(endpoint, options = {}, url, config, method, meta 
   return json;
 }
 
+async function waitForRelayedGatewayCommand(commandData, authHeaders) {
+  const commandId = commandData?.commandId;
+  if (!commandId) return { success: true, data: commandData };
+  const gatewayOnline = commandData?.gatewayOnline !== false;
+  const maxWaitMs = gatewayOnline ? 15000 : 4000;
+  const deadline = Date.now() + maxWaitMs;
+  const delays = [250, 400, 600, 800, 1000];
+  let idx = 0;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timerId = null;
+
+    const cleanup = () => {
+      if (timerId) clearTimeout(timerId);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('8it:command-updated', onWsEvent);
+      }
+    };
+
+    const finishFromStatus = (status, resultJson, errorMessage) => {
+      if (settled) return;
+      if (status === 'EXECUTED') {
+        settled = true;
+        cleanup();
+        let parsedResult = resultJson;
+        if (typeof resultJson === 'string') {
+          try { parsedResult = JSON.parse(resultJson); } catch { /* keep raw */ }
+        }
+        resolve({ success: true, relayedViaGateway: true, data: parsedResult || commandData });
+      } else if (status === 'REJECTED' || status === 'EXPIRED') {
+        settled = true;
+        cleanup();
+        const err = new Error(errorMessage || 'Operation rejected by local gateway.');
+        err.code = status === 'EXPIRED' ? 'GATEWAY_COMMAND_EXPIRED' : 'GATEWAY_COMMAND_REJECTED';
+        reject(err);
+      }
+    };
+
+    const onWsEvent = (ev) => {
+      const d = ev?.detail || {};
+      if (d.id === commandId) {
+        finishFromStatus(String(d.status || '').toUpperCase(), d.result, d.errorMessage);
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('8it:command-updated', onWsEvent);
+    }
+
+    const pollOnce = async () => {
+      if (settled) return;
+      try {
+        const res = await fetch(`${API_BASE}/hybrid/commands/${encodeURIComponent(commandId)}/status`, {
+          method: 'GET',
+          headers: { Authorization: authHeaders.Authorization || authHeaders.authorization || '' }
+        });
+        if (res.ok) {
+          const json = await res.json();
+          const row = json?.data || {};
+          finishFromStatus(String(row.status || '').toUpperCase(), row.result_json, row.error_message);
+          if (settled) return;
+        }
+      } catch {
+        // transient network hiccup while polling; retry until deadline
+      }
+
+      if (Date.now() >= deadline) {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          const err = new Error(
+            gatewayOnline
+              ? 'Timed out waiting for local tablet confirmation. Please refresh before retrying.'
+              : 'Local tablet gateway is currently offline. Your request is queued and will execute when the tablet reconnects.'
+          );
+          err.code = gatewayOnline ? 'GATEWAY_COMMAND_TIMEOUT' : 'GATEWAY_OFFLINE';
+          reject(err);
+        }
+        return;
+      }
+
+      const delay = delays[Math.min(idx++, delays.length - 1)];
+      timerId = setTimeout(pollOnce, delay);
+    };
+
+    timerId = setTimeout(pollOnce, 200);
+  });
+}
+
 async function request(endpoint, options = {}) {
   const useLocal = !options.forceCloud && shouldRouteToLocalGateway(endpoint);
   const pairedOrigin = getPairedLocalGatewayUrl();
@@ -413,6 +503,10 @@ async function request(endpoint, options = {}) {
     headers
   };
   const method = String(config.method).toUpperCase();
+  const hasIdemHeader = Object.keys(headers).some(k => k.toLowerCase() === 'x-idempotency-key');
+  if (method !== 'GET' && !useLocal && !hasIdemHeader && /^\/(tables|digital-menu)(\/|$)/.test(endpoint)) {
+    headers['X-Idempotency-Key'] = generateUUID();
+  }
 
   const isBinaryBody =
     (typeof FormData !== 'undefined' && options.body instanceof FormData) ||
@@ -437,7 +531,16 @@ async function request(endpoint, options = {}) {
     return promise;
   }
 
-  return executeRequest(endpoint, options, url, config, method, { usingLocalGateway: useLocal });
+  const result = await executeRequest(endpoint, options, url, config, method, { usingLocalGateway: useLocal });
+  if (
+    result?.pendingGatewayExecution &&
+    result?.data?.commandId &&
+    options.waitForGateway !== false &&
+    (String(result.data.commandType || '').startsWith('WAITER_') || result.data.commandType === 'REOPEN_SESSION')
+  ) {
+    return waitForRelayedGatewayCommand(result.data, headers);
+  }
+  return result;
 }
 
 // ============================================================================
