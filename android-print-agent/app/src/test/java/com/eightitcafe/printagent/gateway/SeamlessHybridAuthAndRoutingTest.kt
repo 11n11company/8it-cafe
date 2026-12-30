@@ -1528,4 +1528,31 @@ class SeamlessHybridAuthAndRoutingTest {
         val bal2 = (driver.query("SELECT quantity_on_hand_millis FROM stock_balances WHERE inventory_item_id = 'inv-milk'")[0]["quantity_on_hand_millis"] as Number).toLong()
         assertEquals(5000L, bal2)
     }
+
+    @Test
+    fun transactionInterruptionRollsBackBusinessWriteOutboxAndDedupAtomically() {
+        val crashCmdId = "cmd-crash-rollback-1"
+        driver.exec(
+            "INSERT OR IGNORE INTO inventory_items (id, company_id, sku, name, item_type, current_cost_micros, minimum_stock_millis, is_active) VALUES ('inv-sugar', ?, 'SUG-1', 'Sugar', 'INGREDIENT', 40000000, 1000, 1)",
+            arrayOf(companyId)
+        )
+        val invEngine = AndroidInventoryEngine(driver)
+        val adminUser = GatewayAuthUser("u-admin", companyId, outletId, "admin", "Admin", "ADMIN", 1, listOf("*"))
+
+        // Simulate mid-transaction crash after stock movement + outbox + executed_admin_commands insert
+        var rolledBack = false
+        try {
+            driver.inImmediateTransaction {
+                invEngine.recordStockMovement(adminUser, "inv-sugar", "loc-1", "OPENING_STOCK", 3000L, 40000000L)
+                AndroidPosSupport.recordExecutedAdminCommandInTx(driver, crashCmdId, "INVENTORY_OPENING_STOCK", "EXECUTED", "{}")
+                throw RuntimeException("Simulated power loss before SQLite COMMIT")
+            }
+        } catch (_: RuntimeException) {
+            rolledBack = true
+        }
+        assertTrue(rolledBack)
+        assertEquals(0, driver.query("SELECT * FROM stock_balances WHERE inventory_item_id = 'inv-sugar'").size)
+        assertEquals(0, driver.query("SELECT * FROM executed_admin_commands WHERE command_id = ?", arrayOf(crashCmdId)).size)
+        assertEquals(0, driver.query("SELECT * FROM sync_outbox WHERE aggregate_id = 'inv-sugar'").size)
+    }
 }
