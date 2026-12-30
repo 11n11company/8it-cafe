@@ -219,6 +219,16 @@ class GatewayKtorServer(
                     }
                 }
 
+                get("/ca.crt") {
+                    val pem = caCertificatePemProvider?.invoke()
+                    if (pem.isNullOrBlank()) {
+                        call.respondText("TLS certificate not active", ContentType.Text.Plain, HttpStatusCode.NotFound)
+                    } else {
+                        call.response.header(HttpHeaders.ContentDisposition, "attachment; filename=\"8it-gateway-ca.crt\"")
+                        call.respondText(pem, ContentType.parse("application/x-pem-file"))
+                    }
+                }
+
                 get("/api/v1/ready") {
                     val gw = driver.query("SELECT gateway_id, authority_mode FROM gateway_state WHERE id = 1")
                     val ready = gw.isNotEmpty()

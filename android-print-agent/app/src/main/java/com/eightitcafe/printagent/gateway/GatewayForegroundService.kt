@@ -31,6 +31,7 @@ class GatewayForegroundService : Service() {
     private var tlsTerminator: LocalLanTlsTerminator? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var syncJob: kotlinx.coroutines.Job? = null
+    private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private val serviceScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
     companion object {
@@ -176,7 +177,8 @@ class GatewayForegroundService : Service() {
                 }
             )
             val lanIp = GatewayKtorServer.detectLocalLanIp()
-            val tls = LocalLanTlsTerminator(prefs.gatewayPort, prefs.gatewayPort + 1, lanIp)
+            val caFile = java.io.File(filesDir, "gateway_ca.p12")
+            val tls = LocalLanTlsTerminator(prefs.gatewayPort, prefs.gatewayPort + 1, lanIp, caFile)
             val tlsPort = tls.start() // Fail closed: if LAN TLS cannot start, abort gateway startup
 
             // Bind Ktor strictly to loopback (127.0.0.1) so cleartext HTTP is never exposed on LAN.
@@ -201,10 +203,36 @@ class GatewayForegroundService : Service() {
             lastError = null
             isRunning = true
 
+            registerNetworkMonitor(tlsPort)
             startBackgroundSyncLoop(sqlDriver, ktor)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             lastError = e.message ?: "Failed to start embedded gateway"
             isRunning = false
+        }
+    }
+
+    private fun registerNetworkMonitor(tlsPort: Int) {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return
+            val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    refreshLanIp(tlsPort)
+                }
+
+                override fun onLinkPropertiesChanged(network: android.net.Network, linkProperties: android.net.LinkProperties) {
+                    refreshLanIp(tlsPort)
+                }
+            }
+            networkCallback = cb
+            cm.registerDefaultNetworkCallback(cb)
+        } catch (_: Throwable) {}
+    }
+
+    private fun refreshLanIp(tlsPort: Int) {
+        val detected = GatewayKtorServer.detectLocalLanIp()
+        if (detected.isNotBlank() && detected != "127.0.0.1") {
+            tlsTerminator?.updateLanIp(detected)
+            activeTlsUrl = "https://$detected:$tlsPort"
         }
     }
 
@@ -275,6 +303,14 @@ class GatewayForegroundService : Service() {
     @Synchronized
     private fun stopGatewayInternal() {
         isRunning = false
+        try {
+            val cb = networkCallback
+            if (cb != null) {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                cm?.unregisterNetworkCallback(cb)
+            }
+        } catch (_: Throwable) {}
+        networkCallback = null
         syncJob?.cancel()
         syncJob = null
         tlsTerminator?.stop()

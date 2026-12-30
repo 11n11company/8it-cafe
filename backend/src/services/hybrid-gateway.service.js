@@ -848,8 +848,50 @@ async function assertCloudWriteAllowedTx(client, companyId, outletId = null) {
   }
 }
 
+const gatewayLanUrlRegistry = new Map();
+
+function recordGatewayLanUrl(gatewayId, rawLanUrl) {
+  if (!gatewayId || !rawLanUrl || typeof rawLanUrl !== 'string') return;
+  const trimmed = rawLanUrl.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\/(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.0\.0\.1|localhost)/i.test(trimmed)) {
+    return;
+  }
+  gatewayLanUrlRegistry.set(gatewayId, { lanBaseUrl: trimmed, updatedAt: Date.now() });
+}
+
+async function getActiveHybridGatewayInfo(dbPool, companyId) {
+  if (!dbPool || !companyId) return null;
+  try {
+    const res = await dbPool.query(
+      `SELECT ohc.outlet_id, ohc.authority_mode, ohc.active_gateway_id
+       FROM outlet_hybrid_configs ohc
+       JOIN outlets o ON o.id = ohc.outlet_id
+       WHERE ohc.company_id = $1
+         AND ohc.hybrid_mode_enabled = TRUE
+         AND ohc.authority_mode = 'HYBRID_ACTIVE'
+         AND o.is_default = TRUE
+       LIMIT 1`,
+      [companyId]
+    );
+    if (!res?.rows?.length) return null;
+    const row = res.rows[0];
+    const cached = row.active_gateway_id ? gatewayLanUrlRegistry.get(row.active_gateway_id) : null;
+    return {
+      active: true,
+      outletId: row.outlet_id,
+      authorityMode: row.authority_mode,
+      gatewayId: row.active_gateway_id,
+      lanBaseUrl: cached?.lanBaseUrl || null
+    };
+  } catch {
+    return null;
+  }
+}
+
 module.exports = {
   HybridError,
+  recordGatewayLanUrl,
+  getActiveHybridGatewayInfo,
   isHybridActivationGloballyEnabled,
   assertHybridActivationEnabled,
   getOutletHybridConfig,

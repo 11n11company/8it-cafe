@@ -1288,7 +1288,7 @@ async function updateReopenedParcelOrder(companyId, userId, parcelOrderId, {
         const nextBatch = parseInt(batchRes.rows[0].next_batch, 10) || 2;
         const isAdditional = nextBatch > 1;
         const seqRes = await client.query(`SELECT fn_get_next_kot_sequence($1, 'PARCEL') AS seq`, [companyId]);
-        newKotNumber = `KOT-P-${String(seqRes.rows[0].seq).padStart(5, '0')}`;
+        newKotNumber = `KOT-P-${new Intl.DateTimeFormat('en-CA', { timeZone: process.env.STORE_TIMEZONE || 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()).replace(/-/g, '')}-${String(seqRes.rows[0].seq).padStart(5, '0')}`;
         newKotId = crypto.randomUUID();
 
         await client.query(
@@ -1478,7 +1478,7 @@ async function updateReopenedParcelOrder(companyId, userId, parcelOrderId, {
       const isAdditional = nextBatch > 1;
 
       const seqRes = await client.query(`SELECT fn_get_next_kot_sequence($1, 'PARCEL') AS seq`, [companyId]);
-      newKotNumber = `KOT-P-${String(seqRes.rows[0].seq).padStart(5, '0')}`;
+      newKotNumber = `KOT-P-${new Intl.DateTimeFormat('en-CA', { timeZone: process.env.STORE_TIMEZONE || 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()).replace(/-/g, '')}-${String(seqRes.rows[0].seq).padStart(5, '0')}`;
       newKotId = crypto.randomUUID();
 
       await client.query(

@@ -107,7 +107,11 @@ class AndroidCloudSyncClient(
     }
 
     fun heartbeat(creds: GatewayCloudCredentials): JSONObject {
-        return postGatewayJson("${creds.cloudBaseUrl.trimEnd('/')}/api/v1/sync/heartbeat", JSONObject(), creds)
+        val body = JSONObject().apply {
+            val tlsUrl = GatewayForegroundService.activeTlsUrl
+            if (tlsUrl.isNotBlank()) put("lanBaseUrl", tlsUrl)
+        }
+        return postGatewayJson("${creds.cloudBaseUrl.trimEnd('/')}/api/v1/sync/heartbeat", body, creds)
     }
 
     fun pushOutboxBatch(

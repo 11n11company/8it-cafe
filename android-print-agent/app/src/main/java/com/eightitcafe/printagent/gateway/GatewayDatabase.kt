@@ -1022,13 +1022,16 @@ class GatewaySequenceAllocator(private val driver: GatewaySqlDriver) {
 
     suspend fun allocateNextKotNumber(
         companyId: String,
-        orderType: String
+        orderType: String,
+        dateKey: String = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd").withZone(java.time.ZoneId.of("Asia/Kolkata")).format(java.time.Instant.now())
     ): String = writeMutex.withLock {
-        val kotPrefix = if (orderType.equals("PARCEL", ignoreCase = true)) "KOT-P" else "KOT-D"
+        val isParcel = orderType.equals("PARCEL", ignoreCase = true)
+        val kotPrefix = if (isParcel) "KOT-P-$dateKey" else "KOT-D-$dateKey"
+        val seqType = if (isParcel) "KOT_PARCEL" else "KOT_DINE_IN"
         driver.inImmediateTransaction {
             val seqRows = driver.query(
-                "SELECT last_seq FROM gateway_kot_sequences WHERE company_id = ? AND kot_prefix = ?",
-                arrayOf(companyId, kotPrefix)
+                "SELECT last_seq FROM gateway_daily_sequences WHERE company_id = ? AND seq_type = ? AND date_key = ?",
+                arrayOf(companyId, seqType, dateKey)
             )
             var maxSeq = (seqRows.firstOrNull()?.get("last_seq") as? Number)?.toLong() ?: 0L
 
@@ -1046,13 +1049,13 @@ class GatewaySequenceAllocator(private val driver: GatewaySqlDriver) {
 
             val nextSeq = maxSeq + 1L
             driver.upsert(
-                table = "gateway_kot_sequences",
-                whereClause = "company_id = ? AND kot_prefix = ?",
-                whereArgs = arrayOf(companyId, kotPrefix),
-                insertSql = "INSERT INTO gateway_kot_sequences (company_id, kot_prefix, last_seq) VALUES (?, ?, ?)",
-                insertArgs = arrayOf(companyId, kotPrefix, nextSeq),
-                updateSql = "UPDATE gateway_kot_sequences SET last_seq = ? WHERE company_id = ? AND kot_prefix = ?",
-                updateArgs = arrayOf(nextSeq, companyId, kotPrefix)
+                table = "gateway_daily_sequences",
+                whereClause = "company_id = ? AND seq_type = ? AND date_key = ?",
+                whereArgs = arrayOf(companyId, seqType, dateKey),
+                insertSql = "INSERT INTO gateway_daily_sequences (company_id, seq_type, date_key, last_seq) VALUES (?, ?, ?, ?)",
+                insertArgs = arrayOf(companyId, seqType, dateKey, nextSeq),
+                updateSql = "UPDATE gateway_daily_sequences SET last_seq = ? WHERE company_id = ? AND seq_type = ? AND date_key = ?",
+                updateArgs = arrayOf(nextSeq, companyId, seqType, dateKey)
             )
             "$kotPrefix-${nextSeq.toString().padStart(5, '0')}"
         }

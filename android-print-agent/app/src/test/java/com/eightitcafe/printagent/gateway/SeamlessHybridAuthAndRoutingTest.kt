@@ -1142,24 +1142,25 @@ class SeamlessHybridAuthAndRoutingTest {
         assertEquals("PCL-20261231-0001", pclNextDay)
         assertEquals("INV-20261231-00001", invNextDay)
 
-        // Sequential KOT-P-00001 and KOT-D-00001
-        val kotP1 = kotlinx.coroutines.runBlocking { allocator.allocateNextKotNumber(companyId, "PARCEL") }
-        val kotP2 = kotlinx.coroutines.runBlocking { allocator.allocateNextKotNumber(companyId, "PARCEL") }
-        val kotD1 = kotlinx.coroutines.runBlocking { allocator.allocateNextKotNumber(companyId, "DINE_IN") }
-        val kotD2 = kotlinx.coroutines.runBlocking { allocator.allocateNextKotNumber(companyId, "DINE_IN") }
-        assertEquals("KOT-P-00001", kotP1)
-        assertEquals("KOT-P-00002", kotP2)
-        assertEquals("KOT-D-00001", kotD1)
-        assertEquals("KOT-D-00002", kotD2)
+        // Sequential KOT-P-YYYYMMDD-XXXXX and KOT-D-YYYYMMDD-XXXXX
+        val kotP1 = kotlinx.coroutines.runBlocking { allocator.allocateNextKotNumber(companyId, "PARCEL", "20261230") }
+        val kotP2 = kotlinx.coroutines.runBlocking { allocator.allocateNextKotNumber(companyId, "PARCEL", "20261230") }
+        val kotD1 = kotlinx.coroutines.runBlocking { allocator.allocateNextKotNumber(companyId, "DINE_IN", "20261230") }
+        val kotD2 = kotlinx.coroutines.runBlocking { allocator.allocateNextKotNumber(companyId, "DINE_IN", "20261230") }
+        assertEquals("KOT-P-20261230-00001", kotP1)
+        assertEquals("KOT-P-20261230-00002", kotP2)
+        assertEquals("KOT-D-20261230-00001", kotD1)
+        assertEquals("KOT-D-20261230-00002", kotD2)
+        assertEquals("KOT-P-20261231-00001", kotlinx.coroutines.runBlocking { allocator.allocateNextKotNumber(companyId, "PARCEL", "20261231") })
 
         // Re-instantiating allocator (simulating app restart) continues sequences without resetting
         val restartedAllocator = GatewaySequenceAllocator(driver)
         assertEquals("PCL-20261230-0003", kotlinx.coroutines.runBlocking { restartedAllocator.allocateNextParcelNumber(companyId, "20261230") })
         assertEquals("INV-20261230-00003", kotlinx.coroutines.runBlocking { restartedAllocator.allocateNextInvoiceNumber(companyId, "G1", "20261230") })
-        assertEquals("KOT-P-00003", kotlinx.coroutines.runBlocking { restartedAllocator.allocateNextKotNumber(companyId, "PARCEL") })
-        assertEquals("KOT-D-00003", kotlinx.coroutines.runBlocking { restartedAllocator.allocateNextKotNumber(companyId, "DINE_IN") })
+        assertEquals("KOT-P-20261230-00003", kotlinx.coroutines.runBlocking { restartedAllocator.allocateNextKotNumber(companyId, "PARCEL", "20261230") })
+        assertEquals("KOT-D-20261230-00003", kotlinx.coroutines.runBlocking { restartedAllocator.allocateNextKotNumber(companyId, "DINE_IN", "20261230") })
 
-        // End-to-end Parcel KOT + additional KOT retains same PCL- while allocating new KOT-P-
+        // End-to-end Parcel KOT + additional KOT retains same PCL- while allocating new KOT-P-YYYYMMDD-XXXXX
         driver.exec(
             "INSERT OR IGNORE INTO printers (id, company_id, printer_code, printer_name, printer_role, ip_address, port, is_active) VALUES ('pr-kot-seq', ?, 'KOT1', 'Kitchen', 'KITCHEN_KOT', '192.168.1.8', 9100, 1)",
             arrayOf(companyId)
@@ -1176,7 +1177,8 @@ class SeamlessHybridAuthAndRoutingTest {
         val pk1Data = JSONObject(pk1Body).getJSONObject("data")
         val parcelRef = pk1Data.getString("parcelOrderNumber")
         assertTrue(parcelRef.matches(Regex("^PCL-\\d{8}-\\d{4}$")))
-        assertEquals("KOT-P-00004", pk1Data.getString("kotNumber"))
+        val kot1Num = pk1Data.getString("kotNumber")
+        assertTrue(kot1Num.matches(Regex("^KOT-P-\\d{8}-\\d{5}$")))
         assertTrue(pk1Data.getString("invoiceNumber").matches(Regex("^INV-\\d{8}-\\d{5}$")))
 
         val (pk2Code, pk2Body) = postJson(
@@ -1187,7 +1189,9 @@ class SeamlessHybridAuthAndRoutingTest {
         assertEquals(200, pk2Code)
         val pk2Data = JSONObject(pk2Body).getJSONObject("data")
         assertEquals(parcelRef, pk2Data.getString("parcelOrderNumber"))
-        assertEquals("KOT-P-00005", pk2Data.getString("kotNumber"))
+        val kot2Num = pk2Data.getString("kotNumber")
+        assertTrue(kot2Num.matches(Regex("^KOT-P-\\d{8}-\\d{5}$")))
+        assertTrue(kot2Num != kot1Num)
 
         // Verify legacy 6-digit timestamp KOT & alphanumeric parcel ref never pollute rendered print output
         driver.exec(
@@ -1202,13 +1206,14 @@ class SeamlessHybridAuthAndRoutingTest {
         assertEquals(200, pk3Code)
         val pk3Data = JSONObject(pk3Body).getJSONObject("data")
         assertTrue(pk3Data.getString("parcelOrderNumber").matches(Regex("^PCL-\\d{8}-\\d{4}$")))
-        assertEquals("KOT-P-00006", pk3Data.getString("kotNumber"))
+        val kot3Num = pk3Data.getString("kotNumber")
+        assertTrue(kot3Num.matches(Regex("^KOT-P-\\d{8}-\\d{5}$")))
 
         val simTransport = SimulatedPrinterTransport()
         val bridge = LocalGatewayPrintBridge(driver, InMemoryPrintJobStore(), simTransport)
         kotlinx.coroutines.runBlocking { bridge.drainPendingJobs(companyId) }
         val renderedKot = simTransport.prints.last().text()
-        assertTrue(renderedKot.contains("ORDER: KOT-P-00006"))
+        assertTrue(renderedKot.contains("ORDER: $kot3Num"))
         assertTrue(!renderedKot.contains("950867"))
         assertTrue(!renderedKot.contains("JE48"))
         assertTrue(renderedKot.contains("REF: ${pk3Data.getString("parcelOrderNumber")}"))

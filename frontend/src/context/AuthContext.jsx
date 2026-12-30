@@ -75,14 +75,14 @@ export function AuthProvider({ children }) {
     setError(null);
     try {
       const res = await api.auth.login(username, password, companyId);
-      const { token: newToken, user: userData, localGateway } = res.data;
+      const { token: newToken, user: userData, localGateway, hybridGateway } = res.data;
       setToken(newToken);
       setTokenState(newToken);
       if (localGateway) {
         setLocalGatewayToken(newToken);
       } else {
         // Exchange cloud JWT with verified local gateway (without replicating cloud password hashes)
-        syncLocalGatewaySession(newToken, password, userData?.companyId || companyId).catch(() => {});
+        syncLocalGatewaySession(newToken, password, userData?.companyId || companyId, hybridGateway || null).catch(() => {});
       }
       setUser(userData);
       setCachedUserProfile(userData);

@@ -338,7 +338,7 @@ export async function probeLocalGatewayHealth(timeoutMs = 1800) {
  * Exchanges an authorized Cloud JWT for a gateway-bound local session without
  * ever replicating cloud password hashes.
  */
-export async function syncLocalGatewaySession(cloudToken, optionalLocalSecret, userCompanyId) {
+export async function syncLocalGatewaySession(cloudToken, optionalLocalSecret, userCompanyId, hybridGatewayHint = null) {
   if (isSameOriginGateway()) return null;
   let verified = getVerifiedGatewayConfig();
   if (!verified) {
@@ -348,6 +348,12 @@ export async function syncLocalGatewaySession(cloudToken, optionalLocalSecret, u
         pending.origin,
         userCompanyId,
         pending.expectedGatewayId || ''
+      ).catch(() => null);
+    } else if (hybridGatewayHint?.active && hybridGatewayHint?.lanBaseUrl && isAllowedGatewayCandidateOrigin(hybridGatewayHint.lanBaseUrl)) {
+      verified = await verifyAndActivateGateway(
+        hybridGatewayHint.lanBaseUrl,
+        userCompanyId,
+        hybridGatewayHint.gatewayId || ''
       ).catch(() => null);
     }
   }

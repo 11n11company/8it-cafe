@@ -144,13 +144,19 @@ class GatewaySettingsActivity : AppCompatActivity() {
         val modeLabel = if (prefs.isHybridGatewayMode) "HYBRID_POS_GATEWAY" else "CLOUD_PRINT_AGENT (Safe Default)"
         tvModeBanner.text = "Mode: $modeLabel"
 
-        val lanUrl = if (GatewayForegroundService.isRunning) {
+        val baseUrl = if (GatewayForegroundService.isRunning) {
             GatewayForegroundService.activeTlsUrl.ifBlank { GatewayForegroundService.activeLanUrl }
         } else {
-            "https://${GatewayKtorServer.detectLocalLanIp()}:${prefs.gatewayPort + 1} (Stopped)"
+            "https://${GatewayKtorServer.detectLocalLanIp()}:${prefs.gatewayPort + 1}"
         }
-        tvLanAddress.text = "Waiter Secure URL: $lanUrl"
-        renderQr(if (GatewayForegroundService.isRunning) GatewayForegroundService.activeTlsUrl.ifBlank { GatewayForegroundService.activeLanUrl } else "https://${GatewayKtorServer.detectLocalLanIp()}:${prefs.gatewayPort + 1}")
+        val fp = GatewayForegroundService.activeCertSha256.ifBlank { "Start gateway to generate CA" }
+        val lanUrl = if (GatewayForegroundService.isRunning) {
+            "Waiter Secure URL: $baseUrl\nCA Cert URL: $baseUrl/ca.crt\nCA SHA-256: $fp"
+        } else {
+            "Waiter Secure URL: $baseUrl (Stopped)"
+        }
+        tvLanAddress.text = lanUrl
+        renderQr(baseUrl)
 
         val stat = StatFs(filesDir.absolutePath)
         val freeMb = stat.availableBytes / (1024 * 1024)

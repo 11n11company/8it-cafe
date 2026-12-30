@@ -1310,7 +1310,13 @@ async function sendKotForTableSession(companyId, sessionId, waiterId, idempotenc
         `SELECT fn_get_next_kot_sequence($1, 'DINE_IN') AS seq`,
         [companyId]
       );
-      kotNumber = `KOT-D-${String(seqRes.rows[0].seq).padStart(5, '0')}`;
+      const kotDatePart = new Intl.DateTimeFormat('en-CA', {
+        timeZone: process.env.STORE_TIMEZONE || 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(new Date()).replace(/-/g, '');
+      kotNumber = `KOT-D-${kotDatePart}-${String(seqRes.rows[0].seq).padStart(5, '0')}`;
       const existingCheck = await dbClient.query(
         `SELECT 1 FROM kots WHERE company_id = $1 AND kot_number = $2`,
         [companyId, kotNumber]
@@ -2298,7 +2304,7 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
         );
         await client.query('RELEASE SAVEPOINT sp_toi_cancel_qty');
       } catch (colErr) {
-        await client.query('ROLLBACK TO SAVEPOINT sp_toi_cancel_qty').catch(() => {});
+        await client.query('ROLLBACK TO SAVEPOINT sp_toi_cancel_qty').catch(() => { });
         if (colErr.code !== '42703') throw colErr;
         await client.query(
           `UPDATE table_order_items

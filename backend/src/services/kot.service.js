@@ -310,10 +310,16 @@ async function createKotForInvoice(companyId, cashierId, invoiceId, idempotencyK
       throw new KotError('No kitchen items in this order.', 'NO_KITCHEN_ITEMS', 400);
     }
 
-    // 5. Generate concurrency-safe sequential KOT number (Finding 10)
+    // 5. Generate concurrency-safe sequential daily KOT number (Finding 10)
     let kotNumber;
     let attempts = 0;
-    const kotPrefix = kotOrderType === 'PARCEL' ? 'KOT-P' : 'KOT-D';
+    const kotDatePart = new Intl.DateTimeFormat('en-CA', {
+      timeZone: process.env.STORE_TIMEZONE || 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(new Date()).replace(/-/g, '');
+    const kotPrefix = `${kotOrderType === 'PARCEL' ? 'KOT-P' : 'KOT-D'}-${kotDatePart}`;
     const seqType = kotOrderType === 'PARCEL' ? 'PARCEL' : 'DINE_IN';
     while (attempts < 10) {
       attempts++;
@@ -824,7 +830,13 @@ async function createParcelKot(companyId, cashierId, payload = {}, idempotencyKe
         `SELECT fn_get_next_kot_sequence($1, 'PARCEL') AS seq`,
         [companyId]
       );
-      kotNumber = `KOT-P-${String(seqRes.rows[0].seq).padStart(5, '0')}`;
+      const kotDatePart = new Intl.DateTimeFormat('en-CA', {
+        timeZone: process.env.STORE_TIMEZONE || 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(new Date()).replace(/-/g, '');
+      kotNumber = `KOT-P-${kotDatePart}-${String(seqRes.rows[0].seq).padStart(5, '0')}`;
       const existingCheck = await client.query(
         `SELECT 1 FROM kots WHERE company_id = $1 AND kot_number = $2`,
         [companyId, kotNumber]

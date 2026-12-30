@@ -166,7 +166,7 @@ class AndroidTableAndKotEngine(
     ): JSONObject {
         AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "WAITER", "CASHIER"))
         val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
-        val kotNumber = sequenceAllocator.allocateNextKotNumber(user.companyId, "DINE_IN")
+        val kotNumber = sequenceAllocator.allocateNextKotNumber(user.companyId, "DINE_IN", istDateFmt.format(Instant.now()))
         return writeMutex.withLock {
             driver.inImmediateTransaction {
                 val sessRows = driver.query("SELECT * FROM table_sessions WHERE id = ? AND company_id = ? AND closed_at IS NULL", arrayOf(sessionId, user.companyId))
@@ -279,7 +279,7 @@ class AndroidTableAndKotEngine(
         AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "WAITER", "CASHIER"))
         if (items.isEmpty()) throw GatewaySecurityException("EMPTY_ITEMS", 400, "Order items are required.")
         val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
-        val kotNumber = sequenceAllocator.allocateNextKotNumber(user.companyId, "DINE_IN")
+        val kotNumber = sequenceAllocator.allocateNextKotNumber(user.companyId, "DINE_IN", istDateFmt.format(Instant.now()))
 
         return writeMutex.withLock {
             driver.inImmediateTransaction {
@@ -824,7 +824,7 @@ class AndroidTableAndKotEngine(
         )
         val invoiceId = invoiceRes.getString("invoiceId")
         val invoiceNumber = invoiceRes.getString("invoiceNumber")
-        val kotNumber = sequenceAllocator.allocateNextKotNumber(user.companyId, "PARCEL")
+        val kotNumber = sequenceAllocator.allocateNextKotNumber(user.companyId, "PARCEL", dateKey)
         return writeMutex.withLock {
             driver.inImmediateTransaction {
                 val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)

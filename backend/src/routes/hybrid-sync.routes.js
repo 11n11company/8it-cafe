@@ -258,6 +258,9 @@ function createSyncRouter(options = {}) {
   });
 
   router.post('/heartbeat', requireGatewayAuth, async (req, res) => {
+    if (req.body?.lanBaseUrl) {
+      hybridGatewayService.recordGatewayLanUrl(req.gateway.id, req.body.lanBaseUrl);
+    }
     res.json({
       success: true,
       data: {
