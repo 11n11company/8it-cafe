@@ -1220,4 +1220,115 @@ class SeamlessHybridAuthAndRoutingTest {
         assertTrue(renderedKot.contains("REF: ${pk3Data.getString("parcelOrderNumber")}"))
         assertTrue(renderedKot.contains("INV: ${pk3Data.getString("invoiceNumber")}"))
     }
+
+    @Test
+    fun waiterCanResumeOrderPendingBillingGroupViewItemsCancelEmptyAndSeeGatewayStatus() {
+        driver.exec("UPDATE gateway_state SET authority_mode = 'HYBRID_ACTIVE' WHERE id = 1")
+        driver.exec(
+            "INSERT OR IGNORE INTO restaurant_tables (id, company_id, table_number, name, billing_group_count, is_active) VALUES ('t-2', ?, 2, 'Table 2', 2, 1)",
+            arrayOf(companyId)
+        )
+        driver.exec(
+            "INSERT OR IGNORE INTO table_billing_groups (id, company_id, table_id, group_index, group_suffix, display_label, is_active) VALUES ('bg-2a', ?, 't-2', 1, 'A', 'Table 2A', 1)",
+            arrayOf(companyId)
+        )
+        driver.exec(
+            "INSERT OR IGNORE INTO table_billing_groups (id, company_id, table_id, group_index, group_suffix, display_label, is_active) VALUES ('bg-2b', ?, 't-2', 2, 'B', 'Table 2B', 1)",
+            arrayOf(companyId)
+        )
+
+        val (_, wExBody) = postJson("/api/v1/auth/session-exchange", """{"cloudToken":"valid-cloud-waiter-jwt"}""")
+        val waiterToken = JSONObject(wExBody).getJSONObject("data").getString("token")
+        val waiterName = driver.query("SELECT full_name FROM staff_offline_auth WHERE user_id = 'u-waiter'").firstOrNull()?.get("full_name") as? String ?: "Waiter"
+
+        // 1. Waiter diagnostics returns 200 (never 403 -> Cloud Only)
+        val diagReq = Request.Builder().url("http://127.0.0.1:$port/api/v1/gateway/diagnostics")
+            .header("Authorization", "Bearer $waiterToken").get().build()
+        http.newCall(diagReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val data = JSONObject(resp.body!!.string()).getJSONObject("data")
+            assertTrue(data.getBoolean("localDatabaseAvailable"))
+            assertTrue(data.has("pendingSyncOperations"))
+        }
+
+        // 2. Seed an ORDER_PENDING (KOT Pending) session on Table 2A with 2 items
+        driver.exec(
+            """
+            INSERT INTO table_sessions (id, company_id, table_id, billing_group_id, group_label_snapshot, waiter_id, status, started_at, updated_at)
+            VALUES ('sess-2a', ?, 't-2', 'bg-2a', 'Table 2A', 'u-waiter', 'ORDER_PENDING', '2026-12-30T10:00:00Z', '2026-12-30T10:00:00Z')
+            """.trimIndent(),
+            arrayOf(companyId)
+        )
+        driver.exec(
+            """
+            INSERT INTO table_session_items (id, session_id, product_id, product_name, quantity, sent_quantity, cancelled_quantity, unit_price_paise, updated_at)
+            VALUES ('tsi-2a-1', 'sess-2a', 'p1', 'Cappuccino', 2, 0, 0, 16000, '2026-12-30T10:00:00Z')
+            """.trimIndent()
+        )
+
+        // 3. listTables returns actual item count, total, and waiterName for Table 2A
+        val listReq = Request.Builder().url("http://127.0.0.1:$port/api/v1/tables")
+            .header("Authorization", "Bearer $waiterToken").get().build()
+        http.newCall(listReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val tablesArr = JSONObject(resp.body!!.string()).getJSONArray("data")
+            val t2 = (0 until tablesArr.length()).map { tablesArr.getJSONObject(it) }.first { it.getString("id") == "t-2" }
+            val bg2a = t2.getJSONArray("billingGroups").getJSONObject(0).getJSONObject("activeSession")
+            assertEquals("ORDER_PENDING", bg2a.getString("status"))
+            assertEquals(2, bg2a.getInt("orderedItemsCount"))
+            assertEquals("320.00", bg2a.getString("estimatedTotal"))
+            assertEquals(waiterName, bg2a.getString("waiterName"))
+        }
+
+        // 4. getTable returns Table 2A's ORDER_PENDING session & items (not null!)
+        val get2aReq = Request.Builder().url("http://127.0.0.1:$port/api/v1/tables/t-2?billingGroupId=bg-2a")
+            .header("Authorization", "Bearer $waiterToken").get().build()
+        http.newCall(get2aReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val t2Data = JSONObject(resp.body!!.string()).getJSONObject("data")
+            val active = t2Data.getJSONObject("activeSession")
+            assertEquals("sess-2a", active.getString("id"))
+            assertEquals(1, active.getJSONArray("items").length())
+            assertEquals(2, active.getJSONArray("items").getJSONObject(0).getInt("quantity"))
+            assertEquals("320.00", active.getString("estimatedTotal"))
+        }
+
+        // 5. Waiter can add items to Table 2A, send KOT, and cannot cancel non-empty session
+        val (addCode, _) = postJson(
+            "/api/v1/tables/sessions/sess-2a/items",
+            """{"items":[{"productId":"p1","quantity":1}]}""",
+            token = waiterToken
+        )
+        assertEquals(200, addCode)
+
+        val (nonEmptyCancelCode, _) = postJson(
+            "/api/v1/tables/sessions/sess-2a/cancel",
+            """{"reason":"Test"}""",
+            token = waiterToken
+        )
+        assertEquals(409, nonEmptyCancelCode)
+
+        // 6. Available Table 2B can be opened and cancelled safely if empty
+        val (open2bCode, open2bBody) = postJson(
+            "/api/v1/tables/t-2/open",
+            """{"billingGroupId":"bg-2b"}""",
+            token = waiterToken
+        )
+        assertEquals(200, open2bCode)
+        val sess2bId = JSONObject(open2bBody).getJSONObject("data").getString("sessionId")
+
+        val (cancel2bCode, cancel2bBody) = postJson(
+            "/api/v1/tables/sessions/$sess2bId/cancel",
+            """{"reason":"Guest left"}""",
+            token = waiterToken
+        )
+        assertEquals(200, cancel2bCode)
+        assertTrue(JSONObject(cancel2bBody).getJSONObject("data").getBoolean("isFullCancel"))
+
+        http.newCall(Request.Builder().url("http://127.0.0.1:$port/api/v1/tables/t-2?billingGroupId=bg-2b")
+            .header("Authorization", "Bearer $waiterToken").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertTrue(JSONObject(resp.body!!.string()).getJSONObject("data").isNull("activeSession"))
+        }
+    }
 }

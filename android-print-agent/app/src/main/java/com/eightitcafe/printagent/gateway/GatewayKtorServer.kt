@@ -374,13 +374,17 @@ class GatewayKtorServer(
                 // --- Gateway Diagnostics ---
                 get("/api/v1/gateway/diagnostics") {
                     withAuthed(call) { user ->
-                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "CASHIER"))
+                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "CASHIER", "WAITER"))
                         val pending = ((driver.query("SELECT COUNT(*) AS c FROM sync_outbox WHERE status IN ('PENDING','RETRY_REQUIRED')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
                         val invCount = ((driver.query("SELECT COUNT(*) AS c FROM invoices").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
                         val pendingPrints = ((driver.query("SELECT COUNT(*) AS c FROM print_jobs WHERE status IN ('PENDING','RETRY_WAIT','CLAIMED')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
                         val failedPrints = ((driver.query("SELECT COUNT(*) AS c FROM print_jobs WHERE status IN ('FAILED','UNCERTAIN')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
                         JSONObject().apply {
                             put("pendingOutbox", pending)
+                            put("pendingSyncOperations", pending)
+                            put("cloudConnectivity", GatewayForegroundService.isCloudReachable)
+                            put("localDatabaseAvailable", true)
+                            put("lastSuccessfulSyncAt", GatewayForegroundService.lastSyncSummary)
                             put("invoiceCount", invCount)
                             put("wsClients", wsSessions.size)
                             put("pendingPrintJobs", pendingPrints)
@@ -876,7 +880,9 @@ class GatewayKtorServer(
                 }
                 post("/api/v1/tables/sessions/{id}/cancel") {
                     withAuthed(call) { user ->
-                        val data = tableAndKotEngine.releaseSession(user, call.parameters["id"]!!)
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val reason = if (body.has("reason") && !body.isNull("reason")) body.optString("reason") else null
+                        val data = tableAndKotEngine.cancelSession(user, call.parameters["id"]!!, reason)
                         publishCommittedEvent(user.companyId, "table.updated", data)
                         data
                     }
