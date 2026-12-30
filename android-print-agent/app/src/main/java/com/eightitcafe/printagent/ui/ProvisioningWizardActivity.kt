@@ -204,15 +204,34 @@ class ProvisioningWizardActivity : AppCompatActivity() {
                 val snapHybridCfg = envelope.optJSONObject("snapshot")?.optJSONObject("hybridConfig")
                 val serverAuthorityMode = snapHybridCfg?.optString("authority_mode", "PROVISIONING")?.ifBlank { "PROVISIONING" } ?: "PROVISIONING"
                 val driver = AndroidGatewaySqlDriver(this@ProvisioningWizardActivity)
+                var remainingPending = 0L
+                var pendingDetail = ""
                 try {
                     GatewayMigrations.migrateUp(driver)
-                    CloudBootstrapImporter(driver).importCloudProvisionEnvelope(
-                        envelope = envelope,
-                        cloudBaseUrl = baseUrl,
-                        gatewayId = creds.gatewayId,
-                        authorityGeneration = authGen,
-                        authorityMode = serverAuthorityMode
-                    )
+                    val existingStateGwId = driver.query("SELECT gateway_id FROM gateway_state WHERE id = 1")
+                        .firstOrNull()?.get("gateway_id") as? String
+                    if (resumedCreds != null && existingStateGwId == creds.gatewayId) {
+                        appendStep("5b/6 Existing local gateway database detected — syncing pending outbox instead of re-bootstrapping...")
+                        val syncRes = com.eightitcafe.printagent.gateway.AndroidSyncWorker(driver, client).syncOnce(creds)
+                        appendStep("Sync result: pushed=${syncRes.pushedCount}, acked=${syncRes.acknowledgedCount}, cfg=v${syncRes.configVersion}")
+                        val remRows = driver.query(
+                            "SELECT operation_type, attempt_count, last_error FROM sync_outbox WHERE status IN ('PENDING','RETRY_REQUIRED') ORDER BY operation_seq ASC"
+                        )
+                        remainingPending = remRows.size.toLong()
+                        if (remRows.isNotEmpty()) {
+                            val first = remRows[0]
+                            pendingDetail = "Pending: ${first["operation_type"]} (attempts=${first["attempt_count"]}, err=${first["last_error"] ?: "none"})"
+                            appendStep(pendingDetail)
+                        }
+                    } else {
+                        CloudBootstrapImporter(driver).importCloudProvisionEnvelope(
+                            envelope = envelope,
+                            cloudBaseUrl = baseUrl,
+                            gatewayId = creds.gatewayId,
+                            authorityGeneration = authGen,
+                            authorityMode = serverAuthorityMode
+                        )
+                    }
                 } finally {
                     driver.close()
                 }
@@ -225,8 +244,13 @@ class ProvisioningWizardActivity : AppCompatActivity() {
                 } else {
                     startService(svcIntent)
                 }
+                GatewayForegroundService.triggerSyncNow()
                 runOnUiThread {
-                    tvStatus.text = "Provisioning complete! Local gateway is active."
+                    tvStatus.text = if (remainingPending > 0L) {
+                        "Gateway resumed ($remainingPending pending op). $pendingDetail"
+                    } else {
+                        "Provisioning complete! Local gateway is active."
+                    }
                 }
                 appendStep("Completed successfully. Local gateway started automatically — you can now open POS.")
             } catch (e: Exception) {

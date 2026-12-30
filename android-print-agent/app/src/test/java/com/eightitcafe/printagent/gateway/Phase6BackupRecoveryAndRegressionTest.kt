@@ -328,4 +328,64 @@ class Phase6BackupRecoveryAndRegressionTest {
             driver.close()
         }
     }
+
+    @Test
+    fun resumingExistingGatewayWithPendingOutboxSynchronizesIdempotentlyWithoutRebootstrapError(): Unit = runBlocking {
+        val port = freePort()
+        val pushedOps = mutableListOf<String>()
+        val srv: ApplicationEngine = embeddedServer(CIO, port = port, host = "127.0.0.1") {
+            routing {
+                post("/api/v1/sync/heartbeat") {
+                    call.respondText("""{"success":true,"data":{"gatewayId":"gw-1","authorityGeneration":1,"latestConfigVersion":1,"pendingAdminCommandCount":0}}""", ContentType.Application.Json)
+                }
+                post("/api/v1/sync/push") {
+                    pushedOps.add("op-upgrade-1")
+                    call.respondText("""{"success":true,"data":{"acknowledgedSeq":1,"results":[{"operationId":"op-upgrade-1","operationSeq":1,"status":"DUPLICATE_IGNORED"}]}}""", ContentType.Application.Json)
+                }
+            }
+        }.start(wait = false)
+
+        val db = File.createTempFile("p62_upgrade_outbox_", ".db").apply { deleteOnExit() }
+        val driver = openDriver(db)
+        try {
+            driver.exec("INSERT INTO gateway_state (id, gateway_id, company_id, outlet_id, gateway_name, cloud_base_url, authority_mode, authority_generation, config_version, updated_at) VALUES (1, 'gw-1', 'c-1', 'o-1', 'Tab 1', 'http://127.0.0.1:$port', 'HYBRID_ACTIVE', 1, 1, '2026-12-30T00:00:00Z')")
+            driver.exec("INSERT INTO sync_outbox (operation_id, operation_seq, gateway_id, company_id, outlet_id, authority_generation, aggregate_type, aggregate_id, operation_type, payload_json, payload_sha256, status, attempt_count, last_error, created_at) VALUES ('op-upgrade-1', 1, 'gw-1', 'c-1', 'o-1', 1, 'INVOICE', 'inv-1', 'INVOICE_BUNDLE_SYNC', '{}', 'abc', 'RETRY_REQUIRED', 2, 'Timeout', '2026-12-30T01:00:00Z')")
+
+            // 1. Re-bootstrap guard MUST still block while pending outbox exists
+            var guardBlocked = false
+            try {
+                val snap = JSONObject("""{"company":{"id":"c-1"},"outlet":{"id":"o-1","name":"Main"},"brands":[],"categories":[],"taxRates":[],"products":[],"restaurantTables":[],"tableBillingGroups":[],"printers":[],"inventoryItems":[],"productRecipes":[],"expenseCategories":[]}""")
+                val sha = CloudBootstrapImporter.sha256Hex(CloudBootstrapImporter.stableStringify(snap).toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+                val env = JSONObject().apply {
+                    put("snapshotId", "s1")
+                    put("schemaVersion", "060")
+                    put("configVersion", 1)
+                    put("snapshotSha256", sha)
+                    put("snapshot", snap)
+                }
+                CloudBootstrapImporter(driver).importCloudProvisionEnvelope(
+                    envelope = env,
+                    cloudBaseUrl = "http://127.0.0.1:$port",
+                    gatewayId = "gw-1",
+                    authorityGeneration = 1L,
+                    authorityMode = "HYBRID_ACTIVE"
+                )
+            } catch (e: GatewaySecurityException) {
+                guardBlocked = e.code == "UNSYNCHRONIZED_LOCAL_DATA" && e.httpStatus == 409
+            }
+            assertTrue(guardBlocked)
+
+            // 2. Resuming existing gateway syncs idempotently & acknowledges without deleting or duplicating
+            val creds = GatewayCloudCredentials("http://127.0.0.1:$port", "gw-1", "cred", "c-1", "o-1")
+            val res = AndroidSyncWorker(driver, AndroidCloudSyncClient()).syncOnce(creds)
+            assertTrue(res.cloudReachable)
+            assertEquals(1, res.acknowledgedCount)
+            assertEquals(1, pushedOps.size)
+            val rem = (driver.query("SELECT COUNT(*) AS c FROM sync_outbox WHERE status IN ('PENDING','RETRY_REQUIRED')")[0]["c"] as Number).toLong()
+            assertEquals(0L, rem)
+        } finally {
+            driver.close()
+            srv.stop(100, 300)
+        }
+    }
 }
