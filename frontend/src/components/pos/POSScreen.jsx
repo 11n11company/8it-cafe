@@ -10,19 +10,13 @@ import { useAuth } from '../../context/AuthContext';
 import { api } from '../../services/api';
 import { ClipboardList, Square, SquareCheck, ChefHat, Printer, AlertCircle, Clock, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 
-function generateParcelRef() {
-  const d = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const r = Math.random().toString(36).substring(2, 6).toUpperCase();
-  return `PCL-${d}-${r}`;
-}
-
 export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
   const { company, hasRole } = useAuth();
   const isAdmin = hasRole('ADMIN');
 
   // Order Type & Parcel State
   const [orderType, setOrderType] = useState('PARCEL');
-  const [parcelOrderNumber, setParcelOrderNumber] = useState(() => generateParcelRef());
+  const [parcelOrderNumber, setParcelOrderNumber] = useState('');
   const [isSendingParcelKot, setIsSendingParcelKot] = useState(false);
 
   // Catalogs state - unified across 8itcafe and Seri's Hub
@@ -252,7 +246,7 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
     setIsSendingParcelKot(true);
     try {
       const payload = {
-        parcelOrderNumber,
+        parcelOrderNumber: parcelOrderNumber || null,
         items: cart.map(i => ({
           productId: i.product.id,
           quantity: i.quantity,
@@ -262,10 +256,14 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
 
       const res = await api.kot.sendParcelKot(payload);
       if (res && res.data) {
+        const assignedRef = res.data.parcelOrderNumber || res.data.parcel_order_number;
+        if (assignedRef) setParcelOrderNumber(assignedRef);
+        if (res.data.invoiceId && !activeDraftInvoiceId) setActiveDraftInvoiceId(res.data.invoiceId);
+        if (res.data.invoiceNumber && !activeDraftInvoiceNumber) setActiveDraftInvoiceNumber(res.data.invoiceNumber);
         if (res.data.printerOnline === false || (res.data.message && res.data.message.includes('waiting for kitchen printer'))) {
-          alert(`KOT queued — waiting for kitchen printer\n\nParcel Order Ref: ${res.data.parcelOrderNumber || parcelOrderNumber}\nTicket #${res.data.kotNumber || res.data.kotId} is accepted in the backend queue and will print when the kitchen printer reconnects.`);
+          alert(`KOT queued — waiting for kitchen printer\n\nParcel Order Ref: ${assignedRef || parcelOrderNumber}\nTicket #${res.data.kotNumber || res.data.kotId} is accepted in the backend queue and will print when the kitchen printer reconnects.`);
         } else {
-          alert(`✓ PARCEL KOT #${res.data.kotNumber || res.data.kotId} successfully dispatched to kitchen!\nParcel Order Ref: ${res.data.parcelOrderNumber || parcelOrderNumber}\nKitchen items sent: ${res.data.itemCount || kitchenItems.length}`);
+          alert(`✓ PARCEL KOT #${res.data.kotNumber || res.data.kotId} successfully dispatched to kitchen!\nParcel Order Ref: ${assignedRef || parcelOrderNumber}\nKitchen items sent: ${res.data.itemCount || kitchenItems.length}`);
         }
       }
     } catch (err) {
@@ -330,7 +328,7 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
 
     try {
       const payload = {
-        parcelOrderNumber,
+        parcelOrderNumber: parcelOrderNumber || null,
         invoiceId: activeDraftInvoiceId || null,
         items: cart.map((i) => ({
           productId: i.product.id,
@@ -340,6 +338,12 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
       };
 
       const res = await api.kot.sendParcelKot(payload);
+      if (res?.data) {
+        const assignedRef = res.data.parcelOrderNumber || res.data.parcel_order_number;
+        if (assignedRef) setParcelOrderNumber(assignedRef);
+        if (res.data.invoiceId && !activeDraftInvoiceId) setActiveDraftInvoiceId(res.data.invoiceId);
+        if (res.data.invoiceNumber && !activeDraftInvoiceNumber) setActiveDraftInvoiceNumber(res.data.invoiceNumber);
+      }
       const isQueuedWaiting = res?.data?.printerOnline === false ||
         (res?.data?.message && res.data.message.includes('waiting for kitchen printer'));
 
@@ -381,7 +385,7 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
     setCalcError(null);
     setActiveDraftInvoiceId(null);
     setActiveDraftInvoiceNumber(null);
-    setParcelOrderNumber(generateParcelRef());
+    setParcelOrderNumber('');
     if (onClearActiveDraft) onClearActiveDraft();
   };
 
@@ -399,7 +403,7 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
       const res = await api.billing.createInvoice({
         items: itemsPayload,
         orderType: 'PARCEL',
-        parcelOrderNumber
+        parcelOrderNumber: parcelOrderNumber || null
       });
       alert(`Draft saved successfully!\nInvoice #: ${res.data.invoice_number}`);
       handleClearCart();

@@ -18,7 +18,8 @@ const {
   enrollGateway,
   authenticateGateway,
   rotateGatewayCredential,
-  revokeGateway
+  revokeGateway,
+  recordGatewayLanUrl
 } = require('../services/hybrid-gateway.service');
 const { buildCloudProvisioningSnapshot } = require('../services/hybrid-provisioning.service');
 const {
@@ -26,6 +27,8 @@ const {
   pullSyncConfiguration,
   getSyncReconciliation
 } = require('../services/hybrid-sync.service');
+const { issueConnectionTicket } = require('../services/realtime-events.service');
+const { isRealtimeEnabled } = require('../realtime/ws-hub');
 
 function handleHybridError(res, err, next) {
   if (err instanceof HybridError || err?.name === 'HybridError') {
@@ -185,6 +188,7 @@ function createSyncRouter(options = {}) {
 
   router.use(syncLimiter);
   router.use(express.json({ limit: '512kb' }));
+  const authenticate = createAuthMiddleware({ dbPool });
 
   // Gateway enrollment using Admin-issued one-time enrollment token
   router.post('/enroll', async (req, res, next) => {
@@ -257,15 +261,166 @@ function createSyncRouter(options = {}) {
     }
   });
 
-  router.post('/heartbeat', requireGatewayAuth, async (req, res) => {
-    res.json({
-      success: true,
-      data: {
-        gatewayId: req.gateway.id,
-        authorityGeneration: req.gateway.authorityGeneration,
-        serverTime: new Date().toISOString()
+  router.post('/ws-ticket', requireGatewayAuth, async (req, res, next) => {
+    try {
+      if (!isRealtimeEnabled()) {
+        return res.status(503).json({
+          success: false,
+          error: { code: 'REALTIME_DISABLED', message: 'Real-time WebSocket is disabled.' }
+        });
       }
-    });
+      const ticketData = await issueConnectionTicket(dbPool, {
+        companyId: req.gateway.companyId,
+        userId: req.gateway.id,
+        principalType: 'GATEWAY',
+        roleCode: 'ADMIN',
+        tokenVersion: 1,
+        origin: null
+      });
+      return res.status(200).json({ success: true, data: ticketData });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/heartbeat', requireGatewayAuth, async (req, res, next) => {
+    try {
+      if (req.body?.lanBaseUrl) {
+        recordGatewayLanUrl(req.gateway.id, req.body.lanBaseUrl);
+      }
+      const [cfgRes, cmdRes] = await Promise.all([
+        dbPool.query(
+          `SELECT authority_mode, config_version
+           FROM outlet_hybrid_configs
+           WHERE company_id = $1 AND outlet_id = $2
+           LIMIT 1`,
+          [req.gateway.companyId, req.gateway.outletId]
+        ),
+        dbPool.query(
+          `SELECT COUNT(*)::int AS pending_count
+           FROM hybrid_admin_commands
+           WHERE company_id = $1 AND outlet_id = $2
+             AND status = 'PENDING_GATEWAY'
+             AND expires_at > clock_timestamp()`,
+          [req.gateway.companyId, req.gateway.outletId]
+        )
+      ]);
+      const cfg = cfgRes.rows[0] || {};
+      res.json({
+        success: true,
+        data: {
+          gatewayId: req.gateway.id,
+          authorityGeneration: req.gateway.authorityGeneration,
+          authorityMode: cfg.authority_mode || null,
+          latestConfigVersion: Number(cfg.config_version || 0),
+          pendingAdminCommandCount: Number(cmdRes.rows[0]?.pending_count || 0),
+          serverTime: new Date().toISOString()
+        }
+      });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
+  router.get('/commands', requireGatewayAuth, async (req, res, next) => {
+    try {
+      await dbPool.query(
+        `UPDATE hybrid_admin_commands
+         SET status = 'EXPIRED', error_message = COALESCE(error_message, 'Command expired before gateway execution')
+         WHERE company_id = $1 AND outlet_id = $2 AND status = 'PENDING_GATEWAY' AND expires_at <= clock_timestamp()`,
+        [req.gateway.companyId, req.gateway.outletId]
+      );
+      const cmdRes = await dbPool.query(
+        `SELECT id, command_type, aggregate_type, aggregate_id, payload_json, authority_generation,
+                requested_by, requested_role, expires_at, created_at
+         FROM hybrid_admin_commands
+         WHERE company_id = $1
+           AND outlet_id = $2
+           AND status = 'PENDING_GATEWAY'
+           AND (target_gateway_id IS NULL OR target_gateway_id = $3)
+           AND authority_generation = $4
+           AND expires_at > clock_timestamp()
+         ORDER BY created_at ASC
+         LIMIT 25`,
+        [req.gateway.companyId, req.gateway.outletId, req.gateway.id, Number(req.gateway.authorityGeneration || 1)]
+      );
+      res.json({ success: true, data: { commands: cmdRes.rows } });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
+  router.post('/commands/:id/ack', requireGatewayAuth, async (req, res, next) => {
+    try {
+      const status = String(req.body?.status || 'EXECUTED').toUpperCase();
+      if (!['EXECUTED', 'REJECTED'].includes(status)) {
+        return res.status(400).json({ success: false, error: { code: 'INVALID_STATUS', message: 'Status must be EXECUTED or REJECTED.' } });
+      }
+      const upd = await dbPool.query(
+        `UPDATE hybrid_admin_commands
+         SET status = $1,
+             result_json = $2,
+             error_message = $3,
+             executed_at = clock_timestamp()
+         WHERE id = $4 AND company_id = $5 AND outlet_id = $6 AND status = 'PENDING_GATEWAY'
+         RETURNING id, command_type, status`,
+        [
+          status,
+          req.body?.result ? JSON.stringify(req.body.result) : null,
+          req.body?.errorMessage || null,
+          req.params.id,
+          req.gateway.companyId,
+          req.gateway.outletId
+        ]
+      );
+      try {
+        const realtimeEvents = require('../services/realtime-events.service');
+        realtimeEvents.publishEvent({
+          companyId: req.gateway.companyId,
+          eventType: 'admin.command.updated',
+          payload: { id: req.params.id, status, commandType: upd.rows[0]?.command_type || null }
+        });
+      } catch {}
+      res.json({ success: true, data: { id: req.params.id, status } });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
+  router.get('/commands/admin-list', authenticate, authorizeRoles('ADMIN', 'STORE_MANAGER'), async (req, res, next) => {
+    try {
+      const limit = Math.min(Math.max(Number(req.query.limit || 25), 1), 100);
+      const listRes = await dbPool.query(
+        `SELECT id, command_type, aggregate_type, aggregate_id, status, error_message, result_json,
+                authority_generation, requested_by, requested_role, expires_at, created_at, executed_at
+         FROM hybrid_admin_commands
+         WHERE company_id = $1
+         ORDER BY created_at DESC
+         LIMIT $2`,
+        [req.tenant.companyId, limit]
+      );
+      res.json({ success: true, data: listRes.rows });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
+  router.get('/commands/:id/status', authenticate, authorizeRoles('ADMIN', 'STORE_MANAGER'), async (req, res, next) => {
+    try {
+      const rowRes = await dbPool.query(
+        `SELECT id, command_type, aggregate_type, aggregate_id, status, error_message, result_json,
+                authority_generation, expires_at, created_at, executed_at
+         FROM hybrid_admin_commands
+         WHERE id = $1 AND company_id = $2`,
+        [req.params.id, req.tenant.companyId]
+      );
+      if (rowRes.rowCount === 0) {
+        return res.status(404).json({ success: false, error: { code: 'COMMAND_NOT_FOUND', message: 'Command not found.' } });
+      }
+      res.json({ success: true, data: rowRes.rows[0] });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
   });
 
   // Idempotent private expense attachment registration & verified upload

@@ -58,12 +58,16 @@ class GatewayKtorServer(
     var caCertificatePemProvider: (() -> String?)? = null,
     var allowedCorsOrigins: Set<String> = emptySet(),
     var cloudSessionVerifier: ((cloudBaseUrl: String, token: String) -> JSONObject?)? = null,
-    var cloudLoginVerifier: ((cloudBaseUrl: String, username: String, password: String, companyId: String?) -> CloudLoginResult)? = null
+    var cloudLoginVerifier: ((cloudBaseUrl: String, username: String, password: String, companyId: String?) -> CloudLoginResult)? = null,
+    var backupDirProvider: (() -> java.io.File)? = null,
+    var backupKeyProvider: (() -> ByteArray)? = null
 ) {
     private var engine: ApplicationEngine? = null
     private val wsSessions = CopyOnWriteArrayList<DefaultWebSocketSession>()
     private val eventSeq = AtomicLong(0L)
     private val eventReplay = ConcurrentLinkedDeque<JSONObject>()
+    private val qrGuestSessions = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+    private val qrOrderIdempotency = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
     private val sequenceAllocator = GatewaySequenceAllocator(driver)
 
     val inventoryEngine = AndroidInventoryEngine(driver)
@@ -219,6 +223,16 @@ class GatewayKtorServer(
                     }
                 }
 
+                get("/ca.crt") {
+                    val pem = caCertificatePemProvider?.invoke()
+                    if (pem.isNullOrBlank()) {
+                        call.respondText("TLS certificate not active", ContentType.Text.Plain, HttpStatusCode.NotFound)
+                    } else {
+                        call.response.header(HttpHeaders.ContentDisposition, "attachment; filename=\"8it-gateway-ca.crt\"")
+                        call.respondText(pem, ContentType.parse("application/x-pem-file"))
+                    }
+                }
+
                 get("/api/v1/ready") {
                     val gw = driver.query("SELECT gateway_id, authority_mode FROM gateway_state WHERE id = 1")
                     val ready = gw.isNotEmpty()
@@ -364,19 +378,96 @@ class GatewayKtorServer(
                 // --- Gateway Diagnostics ---
                 get("/api/v1/gateway/diagnostics") {
                     withAuthed(call) { user ->
-                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "CASHIER"))
+                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "CASHIER", "WAITER"))
                         val pending = ((driver.query("SELECT COUNT(*) AS c FROM sync_outbox WHERE status IN ('PENDING','RETRY_REQUIRED')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
                         val invCount = ((driver.query("SELECT COUNT(*) AS c FROM invoices").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
                         val pendingPrints = ((driver.query("SELECT COUNT(*) AS c FROM print_jobs WHERE status IN ('PENDING','RETRY_WAIT','CLAIMED')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
                         val failedPrints = ((driver.query("SELECT COUNT(*) AS c FROM print_jobs WHERE status IN ('FAILED','UNCERTAIN')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
                         JSONObject().apply {
                             put("pendingOutbox", pending)
+                            put("pendingSyncOperations", pending)
+                            put("cloudConnectivity", GatewayForegroundService.isCloudReachable)
+                            put("cloudWebSocketConnected", GatewayForegroundService.isCloudWsConnected)
+                            put("localDatabaseAvailable", true)
+                            put("lastSuccessfulSyncAt", GatewayForegroundService.lastSyncSummary)
                             put("invoiceCount", invCount)
                             put("wsClients", wsSessions.size)
                             put("pendingPrintJobs", pendingPrints)
                             put("failedOrUncertainPrintJobs", failedPrints)
+                            put("lastBackupStatus", GatewayForegroundService.lastBackupStatus)
+                            put("lastBackupAt", GatewayForegroundService.lastBackupAt ?: JSONObject.NULL)
+                            put("lastBackupError", GatewayForegroundService.lastBackupError ?: JSONObject.NULL)
                         }
                     }
+                }
+                get("/api/v1/gateway/backups") {
+                    withAuthed(call) { user ->
+                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER"))
+                        val backupDir = backupDirProvider?.invoke()
+                            ?: throw GatewaySecurityException("BACKUP_DIR_UNAVAILABLE", 503, "Backup directory not configured.")
+                        val key = backupKeyProvider?.invoke()
+                            ?: throw GatewaySecurityException("BACKUP_KEY_UNAVAILABLE", 503, "Backup key not configured.")
+                        val mgr = GatewayBackupManager(driver, key)
+                        val items = mgr.listBackups(backupDir)
+                        JSONObject().apply {
+                            put("lastBackupStatus", GatewayForegroundService.lastBackupStatus)
+                            put("lastBackupAt", GatewayForegroundService.lastBackupAt ?: JSONObject.NULL)
+                            put("lastBackupError", GatewayForegroundService.lastBackupError ?: JSONObject.NULL)
+                            put("backups", JSONArray(items))
+                        }
+                    }
+                }
+                post("/api/v1/gateway/backups/create") {
+                    withAuthed(call) { user ->
+                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER"))
+                        val backupDir = backupDirProvider?.invoke()
+                            ?: throw GatewaySecurityException("BACKUP_DIR_UNAVAILABLE", 503, "Backup directory not configured.")
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val passphrase = body.optString("passphrase", "").trim()
+                        val salt = java.security.SecureRandom().let { r -> ByteArray(16).also { r.nextBytes(it) } }
+                        val key = if (passphrase.isNotEmpty()) {
+                            GatewayBackupManager.deriveRecoveryKey(passphrase, salt)
+                        } else {
+                            backupKeyProvider?.invoke()
+                                ?: throw GatewaySecurityException("BACKUP_KEY_UNAVAILABLE", 503, "Backup key not configured.")
+                        }
+                        val saltHex = if (passphrase.isNotEmpty()) salt.joinToString("") { "%02x".format(it) } else null
+                        val mgr = GatewayBackupManager(driver, key)
+                        val res = mgr.createEncryptedBackup(backupDir, recoverySaltHex = saltHex)
+                        mgr.pruneBackups(backupDir, 14)
+                        JSONObject().apply {
+                            put("fileName", res.backupFile.name)
+                            put("manifestName", res.manifestFile.name)
+                            put("sha256", res.sha256)
+                            put("invoiceCount", res.invoiceCount)
+                            put("lastOutboxSeq", res.lastOutboxSeq)
+                            put("authorityGeneration", res.authorityGeneration)
+                            if (passphrase.isNotEmpty()) {
+                                put("pbkdf2SaltHex", salt.joinToString("") { "%02x".format(it) })
+                            }
+                        }
+                    }
+                }
+                get("/api/v1/gateway/backups/{fileName}/download") {
+                    val token = call.request.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ")?.trim() ?: ""
+                    if (token.isEmpty()) {
+                        call.respondText("""{"success":false,"error":{"code":"UNAUTHORIZED","message":"Authentication required."}}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
+                        return@get
+                    }
+                    val user = securityManager.verifyJwt(token)
+                    AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER"))
+                    val fileName = call.parameters["fileName"] ?: ""
+                    if (!fileName.matches(Regex("^gateway-backup-[A-Za-z0-9_-]+\\.(enc|manifest\\.json)$"))) {
+                        call.respondText("""{"success":false,"error":{"code":"INVALID_FILENAME","message":"Invalid backup file name."}}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                        return@get
+                    }
+                    val backupDir = backupDirProvider?.invoke()
+                    val target = backupDir?.let { java.io.File(it, fileName) }
+                    if (target == null || !target.exists()) {
+                        call.respondText("""{"success":false,"error":{"code":"NOT_FOUND","message":"Backup file not found."}}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        return@get
+                    }
+                    call.respondBytes(target.readBytes(), ContentType.Application.OctetStream)
                 }
 
                 // --- Catalog & Company Master Data ---
@@ -386,7 +477,11 @@ class GatewayKtorServer(
                         JSONObject().apply {
                             put("id", user.companyId)
                             put("outletId", user.outletId)
-                            put("name", gw?.get("company_name") ?: "8it Cafe")
+                            put("name", "Seri's Hub & 8it Cafe")
+                            put("legal_name", gw?.get("company_name") ?: "8itcafe")
+                            put("trade_name", gw?.get("company_name") ?: "8itcafe")
+                            put("gstin", gw?.get("company_gstin") ?: "32AAACA0000A1Z0")
+                            put("address_line1", gw?.get("company_address") ?: "Swagathamad Kottakkal Kerala")
                             put("mode", "LOCAL_GATEWAY")
                         }
                     }
@@ -556,6 +651,16 @@ class GatewayKtorServer(
                 get("/api/v1/billing/invoices/{id}") {
                     withAuthed(call) { user -> billingEngine.getInvoice(user.companyId, call.parameters["id"]!!) }
                 }
+                delete("/api/v1/billing/invoices/{id}") {
+                    withAuthed(call) { user ->
+                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER"))
+                        val raw = call.receiveText().trim()
+                        val reason = if (raw.isNotBlank()) JSONObject(raw).optString("reason", "") else null
+                        val res = billingEngine.deleteEligibleInvoice(user.companyId, user.userId, call.parameters["id"]!!, reason)
+                        publishCommittedEvent(user.companyId, "invoice.deleted", res)
+                        res
+                    }
+                }
                 post("/api/v1/billing/invoices") {
                     withAuthed(call) { user ->
                         val body = JSONObject(call.receiveText())
@@ -571,7 +676,8 @@ class GatewayKtorServer(
                             customerName = if (body.has("customerName")) body.optString("customerName") else null,
                             tableSessionId = if (body.has("tableSessionId")) body.optString("tableSessionId") else null,
                             printerId = if (body.has("printerId")) body.optString("printerId") else null,
-                            idempotencyKey = idem
+                            idempotencyKey = idem,
+                            parcelOrderNumber = if (body.has("parcelOrderNumber") && !body.isNull("parcelOrderNumber")) body.optString("parcelOrderNumber") else null
                         )
                         drainPrints(user.companyId)
                         publishCommittedEvent(user.companyId, "invoice.created", JSONObject().apply {
@@ -782,7 +888,15 @@ class GatewayKtorServer(
                         val body = JSONObject(call.receiveText())
                         val tenders = parseTenders(body.getJSONArray("tenders"))
                         val sessionId = call.parameters["id"]!!
-                        val data = tableAndKotEngine.checkoutCombinedSessions(user, listOf(sessionId), tenders, body.optString("customerName", "Table Bill"), call.request.headers["X-Idempotency-Key"])
+                        val custName = if (!body.isNull("customerName")) body.optString("customerName", "").trim().ifBlank { null } else null
+                        val data = tableAndKotEngine.checkoutCombinedSessions(
+                            user = user,
+                            sessionIds = listOf(sessionId),
+                            tenders = tenders,
+                            consolidatedLabel = null,
+                            idempotencyKey = call.request.headers["X-Idempotency-Key"],
+                            customerName = custName
+                        )
                         drainPrints(user.companyId)
                         publishCommittedEvent(user.companyId, "invoice.created", data)
                         data
@@ -834,7 +948,8 @@ class GatewayKtorServer(
                             items = items,
                             customerName = if (body.has("customerName")) body.optString("customerName") else null,
                             printerId = if (body.has("printerId")) body.optString("printerId") else null,
-                            idempotencyKey = call.request.headers["X-Idempotency-Key"]
+                            idempotencyKey = call.request.headers["X-Idempotency-Key"],
+                            existingParcelOrderNumber = if (body.has("parcelOrderNumber") && !body.isNull("parcelOrderNumber")) body.optString("parcelOrderNumber") else null
                         )
                         drainPrints(user.companyId)
                         publishCommittedEvent(user.companyId, "kot.created", JSONObject().apply {
@@ -852,16 +967,16 @@ class GatewayKtorServer(
                 }
                 post("/api/v1/tables/sessions/{id}/cancel") {
                     withAuthed(call) { user ->
-                        val data = tableAndKotEngine.releaseSession(user, call.parameters["id"]!!)
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val reason = if (body.has("reason") && !body.isNull("reason")) body.optString("reason") else null
+                        val data = tableAndKotEngine.cancelSession(user, call.parameters["id"]!!, reason)
                         publishCommittedEvent(user.companyId, "table.updated", data)
                         data
                     }
                 }
                 post("/api/v1/tables/sessions/{id}/reopen") {
                     withAuthed(call) { user ->
-                        val sessionId = call.parameters["id"]!!
-                        driver.exec("UPDATE table_sessions SET status = 'OCCUPIED', closed_at = NULL WHERE id = ? AND company_id = ?", arrayOf(sessionId, user.companyId))
-                        val data = JSONObject().apply { put("sessionId", sessionId); put("status", "OCCUPIED") }
+                        val data = tableAndKotEngine.reopenSession(user, call.parameters["id"]!!)
                         publishCommittedEvent(user.companyId, "table.updated", data)
                         data
                     }
@@ -901,10 +1016,163 @@ class GatewayKtorServer(
                     withAuthed(call) { JSONArray() }
                 }
                 get("/api/v1/digital-menu/orders") {
-                    withAuthed(call) { JSONArray() }
+                    withAuthed(call) { user ->
+                        val rows = driver.query(
+                            """
+                            SELECT o.*, t.table_number AS table_number, bg.display_label AS group_label
+                            FROM digital_menu_orders o
+                            LEFT JOIN restaurant_tables t ON t.id = o.table_id
+                            LEFT JOIN table_billing_groups bg ON bg.id = o.billing_group_id
+                            WHERE o.company_id = ? AND o.status IN ('PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER')
+                            ORDER BY o.created_at DESC LIMIT 50
+                            """.trimIndent(),
+                            arrayOf(user.companyId)
+                        )
+                        JSONArray().apply {
+                            for (r in rows) {
+                                put(JSONObject().apply {
+                                    put("id", r["id"])
+                                    put("tableId", r["table_id"])
+                                    put("tableNumber", r["table_number"])
+                                    put("billingGroupId", r["billing_group_id"])
+                                    put("billingGroupLabel", r["group_label"])
+                                    put("customerName", r["customer_name"])
+                                    put("items", JSONArray((r["items_json"] as? String) ?: "[]"))
+                                    put("status", r["status"])
+                                    put("notes", r["notes"])
+                                    put("createdAt", r["created_at"])
+                                })
+                            }
+                        }
+                    }
+                }
+                post("/api/v1/digital-menu/orders/{id}/approve") {
+                    withAuthed(call) { user ->
+                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "WAITER", "CASHIER"))
+                        val orderId = call.parameters["id"]!!
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val rows = driver.query("SELECT * FROM digital_menu_orders WHERE id = ? AND company_id = ?", arrayOf(orderId, user.companyId))
+                        if (rows.isEmpty()) throw GatewaySecurityException("ORDER_NOT_FOUND", 404, "Digital menu order not found.")
+                        val ord = rows[0]
+                        if (ord["status"] != "PENDING_APPROVAL" && ord["status"] != "REVISION_PENDING_CUSTOMER") {
+                            throw GatewaySecurityException("ALREADY_PROCESSED", 409, "Order already ${ord["status"]}.")
+                        }
+                        val tableId = ord["table_id"] as String
+                        val bgId = body.optString("billingGroupId", "").ifBlank { ord["billing_group_id"] as? String ?: "" }.ifBlank { null }
+                        val custName = ord["customer_name"] as? String
+                        val openRes = tableAndKotEngine.openTableSession(user, tableId, bgId, custName)
+                        val sessionId = openRes.getString("sessionId")
+                        val itemsArr = JSONArray(ord["items_json"] as String)
+                        val kotRes = tableAndKotEngine.addOrderItemsAndSendKot(user, sessionId, parseLineItems(itemsArr), null)
+                        drainPrints(user.companyId)
+                        driver.exec(
+                            "UPDATE digital_menu_orders SET status = 'APPROVED', billing_group_id = ?, table_session_id = ?, updated_at = ? WHERE id = ?",
+                            arrayOf(bgId, sessionId, Instant.now().toString(), orderId)
+                        )
+                        val gTok = ord["guest_token"] as? String
+                        if (!gTok.isNullOrBlank()) {
+                            qrGuestSessions[gTok]?.apply {
+                                put("authorizedTableSessionId", sessionId)
+                                if (bgId != null) put("authorizedBillingGroupId", bgId)
+                            }
+                        }
+                        val out = JSONObject().apply {
+                            put("orderId", orderId)
+                            put("status", "APPROVED")
+                            put("sessionId", sessionId)
+                            put("kotNumber", kotRes.optString("kotNumber"))
+                        }
+                        publishCommittedEvent(user.companyId, "digital_order.updated", out)
+                        publishCommittedEvent(user.companyId, "table.updated", out)
+                        out
+                    }
+                }
+                post("/api/v1/digital-menu/orders/{id}/revise") {
+                    withAuthed(call) { user ->
+                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "WAITER", "CASHIER"))
+                        val orderId = call.parameters["id"]!!
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val rows = driver.query("SELECT * FROM digital_menu_orders WHERE id = ? AND company_id = ?", arrayOf(orderId, user.companyId))
+                        if (rows.isEmpty()) throw GatewaySecurityException("ORDER_NOT_FOUND", 404, "Digital menu order not found.")
+                        val itemsArr = body.optJSONArray("items") ?: JSONArray(rows[0]["items_json"] as? String ?: "[]")
+                        val waiterNotes = body.optString("waiterNotes", body.optString("notes", ""))
+                        driver.exec(
+                            "UPDATE digital_menu_orders SET items_json = ?, notes = ?, status = 'REVISION_PENDING_CUSTOMER', updated_at = ? WHERE id = ? AND company_id = ?",
+                            arrayOf(itemsArr.toString(), waiterNotes.ifBlank { null }, Instant.now().toString(), orderId, user.companyId)
+                        )
+                        val out = JSONObject().apply { put("orderId", orderId); put("status", "REVISION_PENDING_CUSTOMER") }
+                        publishCommittedEvent(user.companyId, "digital_order.updated", out)
+                        out
+                    }
+                }
+                post("/api/v1/digital-menu/orders/{id}/reject") {
+                    withAuthed(call) { user ->
+                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "WAITER", "CASHIER"))
+                        val orderId = call.parameters["id"]!!
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val reason = body.optString("reason", "").ifBlank { null }
+                        driver.exec(
+                            "UPDATE digital_menu_orders SET status = 'REJECTED', notes = COALESCE(?, notes), updated_at = ? WHERE id = ? AND company_id = ?",
+                            arrayOf(reason, Instant.now().toString(), orderId, user.companyId)
+                        )
+                        val out = JSONObject().apply { put("orderId", orderId); put("status", "REJECTED") }
+                        publishCommittedEvent(user.companyId, "digital_order.updated", out)
+                        out
+                    }
                 }
                 get("/api/v1/digital-menu/service-calls") {
-                    withAuthed(call) { JSONArray() }
+                    withAuthed(call) { user ->
+                        val rows = driver.query(
+                            """
+                            SELECT s.*, t.table_number AS table_number
+                            FROM digital_menu_service_calls s
+                            LEFT JOIN restaurant_tables t ON t.id = s.table_id
+                            WHERE s.company_id = ? AND s.status IN ('OPEN', 'ACKNOWLEDGED')
+                            ORDER BY s.created_at DESC LIMIT 50
+                            """.trimIndent(),
+                            arrayOf(user.companyId)
+                        )
+                        JSONArray().apply {
+                            for (r in rows) {
+                                put(JSONObject().apply {
+                                    put("id", r["id"])
+                                    put("tableId", r["table_id"])
+                                    put("tableNumber", r["table_number"])
+                                    put("customerName", r["customer_name"])
+                                    put("callType", r["call_type"])
+                                    put("status", r["status"])
+                                    put("createdAt", r["created_at"])
+                                })
+                            }
+                        }
+                    }
+                }
+                post("/api/v1/digital-menu/service-calls/{id}/acknowledge") {
+                    withAuthed(call) { user ->
+                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "WAITER", "CASHIER"))
+                        val callId = call.parameters["id"]!!
+                        driver.exec(
+                            "UPDATE digital_menu_service_calls SET status = 'ACKNOWLEDGED' WHERE id = ? AND company_id = ? AND status = 'OPEN'",
+                            arrayOf(callId, user.companyId)
+                        )
+                        val out = JSONObject().apply { put("id", callId); put("status", "ACKNOWLEDGED") }
+                        publishCommittedEvent(user.companyId, "service_call.updated", out)
+                        out
+                    }
+                }
+                post("/api/v1/digital-menu/service-calls/{id}/resolve") {
+                    withAuthed(call) { user ->
+                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "WAITER", "CASHIER"))
+                        val callId = call.parameters["id"]!!
+                        val nowIso = Instant.now().toString()
+                        driver.exec(
+                            "UPDATE digital_menu_service_calls SET status = 'RESOLVED', resolved_at = ? WHERE id = ? AND company_id = ?",
+                            arrayOf(nowIso, callId, user.companyId)
+                        )
+                        val out = JSONObject().apply { put("id", callId); put("status", "RESOLVED") }
+                        publishCommittedEvent(user.companyId, "service_call.updated", out)
+                        out
+                    }
                 }
 
                 // --- Inventory, Suppliers, Expenses & Reports ---
@@ -976,7 +1244,21 @@ class GatewayKtorServer(
                 }
                 get("/api/v1/inventory/cashier/context") {
                     withAuthed(call) { user ->
-                        val items = driver.query("SELECT * FROM inventory_items WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
+                        val items = driver.query(
+                            """
+                            SELECT ii.*,
+                                   '' AS uom_code,
+                                   '' AS uom_name,
+                                   ROUND(COALESCE(SUM(sb.quantity_on_hand_millis), 0) / 1000.0, 3) AS total_on_hand,
+                                   ROUND(COALESCE(SUM(sb.reserved_quantity_millis), 0) / 1000.0, 3) AS total_reserved,
+                                   ROUND(COALESCE(ii.minimum_stock_millis, 0) / 1000.0, 3) AS minimum_stock
+                            FROM inventory_items ii
+                            LEFT JOIN stock_balances sb ON sb.inventory_item_id = ii.id AND sb.company_id = ii.company_id
+                            WHERE ii.company_id = ? AND ii.is_active = 1
+                            GROUP BY ii.id
+                            """.trimIndent(),
+                            arrayOf(user.companyId)
+                        )
                         val locs = driver.query("SELECT * FROM stock_locations WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
                         val suppliers = driver.query("SELECT * FROM suppliers WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
                         val uoms = driver.query("SELECT * FROM units_of_measurement WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
@@ -994,36 +1276,99 @@ class GatewayKtorServer(
                 post("/api/v1/inventory/wastage-adjustments") {
                     withAuthed(call) { user ->
                         val body = JSONObject(call.receiveText())
-                        val deltaMillis = if (body.has("deltaMillis")) body.getLong("deltaMillis") else -(kotlin.math.abs(body.getDouble("quantity") * 1000.0)).toLong()
-                        val data = inventoryEngine.recordStockMovement(
-                            user = user,
-                            inventoryItemId = body.getString("inventoryItemId"),
-                            locationId = body.getString("locationId"),
-                            movementType = body.optString("movementType", "WASTAGE"),
-                            deltaMillis = deltaMillis,
-                            unitCostMicros = body.optLong("unitCostMicros", 0L)
-                        )
-                        publishCommittedEvent(user.companyId, "inventory.updated", data)
-                        data
+                        val defaultLoc = driver.query("SELECT id FROM stock_locations WHERE company_id = ? AND is_active = 1 LIMIT 1", arrayOf(user.companyId))
+                            .firstOrNull()?.get("id")?.toString() ?: ""
+                        val locationId = body.optString("locationId", "").ifBlank { defaultLoc }
+                        val results = JSONArray()
+                        if (body.has("items")) {
+                            val arr = body.getJSONArray("items")
+                            for (i in 0 until arr.length()) {
+                                val it = arr.getJSONObject(i)
+                                val deltaMillis = if (it.has("deltaMillis")) it.getLong("deltaMillis") else -(kotlin.math.abs(it.optDouble("quantity", 0.0) * 1000.0)).toLong()
+                                results.put(inventoryEngine.recordStockMovement(
+                                    user = user,
+                                    inventoryItemId = it.getString("inventoryItemId"),
+                                    locationId = locationId,
+                                    movementType = body.optString("adjustmentType", body.optString("movementType", "WASTAGE")),
+                                    deltaMillis = deltaMillis,
+                                    unitCostMicros = it.optLong("unitCostMicros", 0L)
+                                ))
+                            }
+                        } else {
+                            val deltaMillis = if (body.has("deltaMillis")) body.getLong("deltaMillis") else -(kotlin.math.abs(body.getDouble("quantity") * 1000.0)).toLong()
+                            results.put(inventoryEngine.recordStockMovement(
+                                user = user,
+                                inventoryItemId = body.getString("inventoryItemId"),
+                                locationId = locationId,
+                                movementType = body.optString("movementType", "WASTAGE"),
+                                deltaMillis = deltaMillis,
+                                unitCostMicros = body.optLong("unitCostMicros", 0L)
+                            ))
+                        }
+                        val out = if (results.length() == 1) results.getJSONObject(0) else JSONObject().put("items", results)
+                        publishCommittedEvent(user.companyId, "inventory.updated", out)
+                        out
+                    }
+                }
+                post("/api/v1/inventory/stock-counts/submit") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        val defaultLoc = driver.query("SELECT id FROM stock_locations WHERE company_id = ? AND is_active = 1 LIMIT 1", arrayOf(user.companyId))
+                            .firstOrNull()?.get("id")?.toString() ?: ""
+                        val locationId = body.optString("locationId", "").ifBlank { defaultLoc }
+                        val lines = body.optJSONArray("lines") ?: JSONArray()
+                        val recorded = JSONArray()
+                        for (i in 0 until lines.length()) {
+                            val ln = lines.getJSONObject(i)
+                            val itemId = ln.getString("inventoryItemId")
+                            val actualMillis = (ln.getDouble("countedQuantity") * 1000.0).toLong()
+                            val curMillis = ((driver.query(
+                                "SELECT COALESCE(quantity_on_hand_millis, 0) AS q FROM stock_balances WHERE company_id = ? AND inventory_item_id = ? AND location_id = ?",
+                                arrayOf(user.companyId, itemId, locationId)
+                            ).firstOrNull()?.get("q") as? Number)?.toLong()) ?: 0L
+                            val diffMillis = actualMillis - curMillis
+                            if (diffMillis != 0L) {
+                                recorded.put(inventoryEngine.recordStockMovement(
+                                    user = user,
+                                    inventoryItemId = itemId,
+                                    locationId = locationId,
+                                    movementType = "CYCLE_COUNT",
+                                    deltaMillis = diffMillis,
+                                    unitCostMicros = 0L
+                                ))
+                            }
+                        }
+                        val resObj = JSONObject().apply {
+                            put("submitted", true)
+                            put("adjustedCount", recorded.length())
+                        }
+                        publishCommittedEvent(user.companyId, "inventory.updated", resObj)
+                        resObj
                     }
                 }
                 post("/api/v1/inventory/purchases") {
                     withAuthed(call) { user ->
                         val body = JSONObject(call.receiveText())
+                        val defaultLoc = driver.query("SELECT id FROM stock_locations WHERE company_id = ? AND is_active = 1 LIMIT 1", arrayOf(user.companyId))
+                            .firstOrNull()?.get("id")?.toString() ?: ""
+                        val locationId = body.optString("locationId", "").ifBlank { defaultLoc }
+                        val supplierId = body.optString("supplierId", "").ifBlank { "DIRECT" }
                         val itemsArr = body.getJSONArray("items")
                         val items = (0 until itemsArr.length()).map { i ->
                             val o = itemsArr.getJSONObject(i)
-                            val qtyMillis = if (o.has("quantityOrderedMillis")) o.getLong("quantityOrderedMillis") else (o.getDouble("qtyBase") * 1000.0).toLong()
+                            val rawQty = if (o.has("qtyBase")) o.getDouble("qtyBase") else o.optDouble("quantity", 0.0)
+                            val qtyMillis = if (o.has("quantityOrderedMillis")) o.getLong("quantityOrderedMillis") else (rawQty * 1000.0).toLong()
                             val recMillis = if (o.has("quantityReceivedMillis")) o.getLong("quantityReceivedMillis") else qtyMillis
-                            val costMicros = if (o.has("unitCostMicros")) o.getLong("unitCostMicros") else o.optLong("unitCostPaise", 0L) * 100L
+                            val costMicros = if (o.has("unitCostMicros")) o.getLong("unitCostMicros") else if (o.has("unitCostPaise")) o.getLong("unitCostPaise") * 100L else (o.optDouble("unitCost", 0.0) * 1000000.0).toLong()
                             PurchaseLineInput(o.getString("inventoryItemId"), qtyMillis, recMillis, costMicros)
                         }
+                        val receiveNow = if (body.has("receiveNow")) body.getBoolean("receiveNow") else body.optString("status", "RECEIVED") == "RECEIVED"
                         val data = supplierAndExpenseEngine.createAndReceivePurchase(
                             user = user,
-                            supplierId = body.getString("supplierId"),
-                            locationId = body.getString("locationId"),
+                            supplierId = supplierId,
+                            locationId = locationId,
                             lines = items,
-                            receiveNow = body.optBoolean("receiveNow", true)
+                            receiveNow = receiveNow
                         )
                         publishCommittedEvent(user.companyId, "inventory.updated", data)
                         data
@@ -1087,11 +1432,44 @@ class GatewayKtorServer(
                 }
                 get("/api/v1/printers/alerts") {
                     withAuthed(call) { user ->
-                        val rows = driver.query(
-                            "SELECT * FROM print_jobs WHERE company_id = ? AND status IN ('FAILED','RETRY_REQUIRED') ORDER BY created_at DESC LIMIT 20",
-                            arrayOf(user.companyId)
-                        )
-                        JSONArray(rows)
+                        val bridge = printBridge
+                        if (bridge != null) {
+                            bridge.getPrintAlerts(user)
+                        } else {
+                            JSONArray()
+                        }
+                    }
+                }
+                post("/api/v1/printers/jobs/{id}/retry") {
+                    withAuthed(call) { user ->
+                        val bridge = printBridge ?: throw GatewaySecurityException("PRINT_BRIDGE_UNAVAILABLE", 503, "Print bridge not initialized.")
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val confirmUncertain = body.optBoolean("confirmUncertain", false)
+                        val jobId = call.parameters["id"]!!
+                        val retried = bridge.retryPrintJob(user, jobId, confirmUncertain)
+                        drainPrints(user.companyId)
+                        val afterRow = driver.query(
+                            "SELECT status, last_error, updated_at FROM print_jobs WHERE id = ? AND company_id = ?",
+                            arrayOf(jobId, user.companyId)
+                        ).firstOrNull()
+                        val finalStatus = (afterRow?.get("status") as? String) ?: "PENDING"
+                        val lastErr = (afterRow?.get("last_error") as? String)?.trim()?.ifBlank { null }
+                        if (finalStatus in setOf("FAILED", "RETRY_WAIT", "RETRY_REQUIRED", "UNCERTAIN")) {
+                            throw GatewaySecurityException(
+                                if (finalStatus == "UNCERTAIN") "PRINT_DELIVERY_UNCERTAIN" else "PRINT_RETRY_FAILED",
+                                502,
+                                lastErr ?: "Printer unreachable or offline"
+                            )
+                        }
+                        retried.apply {
+                            put("status", finalStatus)
+                            put("last_error", JSONObject.NULL)
+                            if (afterRow?.get("updated_at") != null) put("updated_at", afterRow["updated_at"])
+                        }
+                        if (finalStatus == "COMPLETED") {
+                            publishCommittedEvent(user.companyId, "print_job.completed", retried)
+                        }
+                        retried
                     }
                 }
                 get("/api/v1/printers/monitoring") {
@@ -1131,13 +1509,431 @@ class GatewayKtorServer(
                     }
                 }
 
-                // --- Public QR Menu Disabled Offline ---
-                get("/api/v1/public/menu/{...}") {
-                    call.respondText(
-                        """{"success":false,"error":{"code":"NOT_SUPPORTED_OFFLINE","message":"Digital QR menu requires internet. Please ask a waiter for assistance."}}""",
-                        ContentType.Application.Json,
-                        HttpStatusCode.NotImplemented
+                // --- Local Offline Customer QR Digital Menu ---
+                get("/api/v1/public/menu/{tableToken}") {
+                    val token = call.parameters["tableToken"] ?: ""
+                    val tbl = driver.query(
+                        "SELECT * FROM restaurant_tables WHERE (qr_token = ? OR id = ?) AND is_active = 1 LIMIT 1",
+                        arrayOf(token, token)
+                    ).firstOrNull()
+                    if (tbl == null) {
+                        call.respondText("""{"success":false,"error":{"code":"TABLE_NOT_FOUND","message":"Invalid table QR code."}}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        return@get
+                    }
+                    val compId = tbl["company_id"] as String
+                    val tableId = tbl["id"] as String
+                    val groups = driver.query(
+                        """
+                        SELECT bg.id, bg.display_label, bg.group_index,
+                               (SELECT ts.id FROM table_sessions ts WHERE ts.billing_group_id = bg.id AND ts.closed_at IS NULL AND ts.status NOT IN ('COMPLETED','CANCELLED','CLOSED') LIMIT 1) AS active_session_id
+                        FROM table_billing_groups bg
+                        WHERE bg.table_id = ? AND bg.is_active = 1
+                        ORDER BY bg.group_index ASC
+                        """.trimIndent(),
+                        arrayOf(tableId)
                     )
+                    val billingGroupsArr = JSONArray().apply {
+                        for (g in groups) {
+                            val activeSessId = g["active_session_id"] as? String
+                            put(JSONObject().apply {
+                                put("id", g["id"])
+                                put("displayLabel", g["display_label"])
+                                put("isAvailable", activeSessId == null)
+                                put("occupancyStatus", if (activeSessId == null) "AVAILABLE" else "OCCUPIED")
+                            })
+                        }
+                    }
+                    val guestTok = call.request.headers["X-Guest-Token"]?.trim()?.ifBlank { null }
+                    val restoredSession = if (guestTok != null) {
+                        val cached = qrGuestSessions[guestTok]
+                        val pendingOrder = driver.query(
+                            "SELECT * FROM digital_menu_orders WHERE guest_token = ? AND table_id = ? AND status IN ('PENDING_APPROVAL','REVISION_PENDING_CUSTOMER','APPROVED') ORDER BY created_at DESC LIMIT 1",
+                            arrayOf(guestTok, tableId)
+                        ).firstOrNull()
+                        if (cached != null && cached.optString("tableId") == tableId) {
+                            JSONObject(cached.toString())
+                        } else if (pendingOrder != null) {
+                            JSONObject().apply {
+                                put("guestSessionId", guestTok)
+                                put("guestToken", guestTok)
+                                put("customerName", pendingOrder["customer_name"] ?: JSONObject.NULL)
+                                put("tableNumber", tbl["table_number"])
+                                put("tableName", tbl["name"])
+                                put("billingGroupCount", kotlin.math.max(1, groups.size))
+                                put("requestedBillingGroupId", pendingOrder["billing_group_id"] ?: JSONObject.NULL)
+                                put("authorizedTableSessionId", pendingOrder["table_session_id"] ?: JSONObject.NULL)
+                                put("authorizedBillingGroupId", if (pendingOrder["table_session_id"] != null) pendingOrder["billing_group_id"] else JSONObject.NULL)
+                                put("sessionStatus", if (pendingOrder["table_session_id"] != null) "OCCUPIED" else "RESERVED")
+                            }
+                        } else null
+                    } else null
+
+                    val prods = driver.query("SELECT id, brand_id, category_id, name, base_price_paise, is_kot_eligible FROM products WHERE company_id = ? AND is_active = 1", arrayOf(compId))
+                    val cats = driver.query("SELECT id, brand_id, name FROM categories WHERE company_id = ? AND is_active = 1", arrayOf(compId))
+                    val payload = JSONObject().apply {
+                        put("success", true)
+                        put("data", JSONObject().apply {
+                            put("brandName", "Seri's Hub & 8it Cafe")
+                            put("tableNumber", tbl["table_number"])
+                            put("tableName", tbl["name"])
+                            put("billingGroupCount", kotlin.math.max(1, groups.size))
+                            put("billingGroups", billingGroupsArr)
+                            put("restoredSession", restoredSession ?: JSONObject.NULL)
+                            put("digitalOrderingEnabled", true)
+                            put("browseOnlyMode", false)
+                            put("orderingInstructions", "Select your items and submit. A waiter will confirm your table before sending to the kitchen.")
+                            put("callWaiterEnabled", true)
+                            put("callWaiterMessage", "Your waiter has been notified. Please wait, someone will assist you shortly.")
+                            put("callWaiterCooldownSeconds", 60)
+                            put("table", JSONObject().apply {
+                                put("id", tableId)
+                                put("tableNumber", tbl["table_number"])
+                                put("name", tbl["name"])
+                            })
+                            put("categories", JSONArray(cats))
+                            put("products", JSONArray().apply {
+                                for (p in prods) {
+                                    put(JSONObject().apply {
+                                        put("id", p["id"])
+                                        put("brand_id", p["brand_id"])
+                                        put("category_id", p["category_id"])
+                                        put("name", p["name"])
+                                        put("price", AndroidPosSupport.formatPaise((p["base_price_paise"] as Number).toLong()))
+                                    })
+                                }
+                            })
+                        })
+                    }
+                    call.respondText(payload.toString(), ContentType.Application.Json)
+                }
+                post("/api/v1/public/menu/{tableToken}/confirm-table") {
+                    val token = call.parameters["tableToken"] ?: ""
+                    val tbl = driver.query(
+                        "SELECT * FROM restaurant_tables WHERE (qr_token = ? OR id = ?) AND is_active = 1 LIMIT 1",
+                        arrayOf(token, token)
+                    ).firstOrNull()
+                    if (tbl == null) {
+                        call.respondText("""{"success":false,"error":{"code":"TABLE_NOT_FOUND","message":"Invalid table QR code."}}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                    val compId = tbl["company_id"] as String
+                    val tableId = tbl["id"] as String
+                    val existingTok = call.request.headers["X-Guest-Token"]?.trim()?.ifBlank { null }
+                    val guestTok = existingTok ?: UUID.randomUUID().toString()
+                    val cleanName = body.optString("customerName", "").trim().ifBlank { null }
+                    val reqGroupId = if (body.has("requestedBillingGroupId") && !body.isNull("requestedBillingGroupId")) body.optString("requestedBillingGroupId", "").ifBlank { null } else null
+                    val groups = driver.query("SELECT id, display_label FROM table_billing_groups WHERE table_id = ? AND is_active = 1 ORDER BY group_index ASC", arrayOf(tableId))
+                    val resolvedGroupId = reqGroupId ?: (groups.firstOrNull()?.get("id") as? String)
+                    val resolvedGroupLabel = groups.firstOrNull { it["id"] == resolvedGroupId }?.get("display_label") as? String
+                    val sessObj = JSONObject().apply {
+                        put("guestSessionId", guestTok)
+                        put("guestToken", guestTok)
+                        put("tableId", tableId)
+                        put("companyId", compId)
+                        put("customerName", cleanName ?: JSONObject.NULL)
+                        put("tableNumber", tbl["table_number"])
+                        put("tableName", tbl["name"])
+                        put("billingGroupCount", kotlin.math.max(1, groups.size))
+                        put("requestedBillingGroupId", resolvedGroupId ?: JSONObject.NULL)
+                        put("requestedGroupLabel", resolvedGroupLabel ?: JSONObject.NULL)
+                        put("authorizedTableSessionId", JSONObject.NULL)
+                        put("authorizedBillingGroupId", JSONObject.NULL)
+                    }
+                    qrGuestSessions[guestTok] = sessObj
+                    if (cleanName != null) {
+                        publishCommittedEvent(compId, "table.updated", JSONObject().apply {
+                            put("tableId", tableId)
+                            put("tableNumber", tbl["table_number"])
+                            put("customerName", cleanName)
+                            put("action", "qr_visitor_named")
+                        })
+                    }
+                    call.respondText(JSONObject().apply { put("success", true); put("data", sessObj) }.toString(), ContentType.Application.Json)
+                }
+                get("/api/v1/public/menu/{tableToken}/catalog") {
+                    val token = call.parameters["tableToken"] ?: ""
+                    val tbl = driver.query(
+                        "SELECT * FROM restaurant_tables WHERE (qr_token = ? OR id = ?) AND is_active = 1 LIMIT 1",
+                        arrayOf(token, token)
+                    ).firstOrNull()
+                    if (tbl == null) {
+                        call.respondText("""{"success":false,"error":{"code":"TABLE_NOT_FOUND","message":"Invalid table QR code."}}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        return@get
+                    }
+                    val compId = tbl["company_id"] as String
+                    val prods = driver.query("SELECT id, brand_id, category_id, name, base_price_paise, is_kot_eligible FROM products WHERE company_id = ? AND is_active = 1", arrayOf(compId))
+                    val cats = driver.query("SELECT id, brand_id, name FROM categories WHERE company_id = ? AND is_active = 1", arrayOf(compId))
+                    val out = JSONObject().apply {
+                        put("categories", JSONArray(cats))
+                        put("products", JSONArray().apply {
+                            for (p in prods) {
+                                put(JSONObject().apply {
+                                    put("id", p["id"])
+                                    put("brand_id", p["brand_id"])
+                                    put("category_id", p["category_id"])
+                                    put("name", p["name"])
+                                    put("price", AndroidPosSupport.formatPaise((p["base_price_paise"] as Number).toLong()))
+                                })
+                            }
+                        })
+                    }
+                    call.respondText(JSONObject().apply { put("success", true); put("data", out) }.toString(), ContentType.Application.Json)
+                }
+                get("/api/v1/public/menu/{tableToken}/session") {
+                    val token = call.parameters["tableToken"] ?: ""
+                    val tbl = driver.query(
+                        "SELECT * FROM restaurant_tables WHERE (qr_token = ? OR id = ?) AND is_active = 1 LIMIT 1",
+                        arrayOf(token, token)
+                    ).firstOrNull()
+                    if (tbl == null) {
+                        call.respondText("""{"success":false,"error":{"code":"TABLE_NOT_FOUND","message":"Invalid table QR code."}}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        return@get
+                    }
+                    val guestTok = call.request.headers["X-Guest-Token"]?.trim()?.ifBlank { null }
+                    if (guestTok == null) {
+                        call.respondText("""{"success":false,"error":{"code":"UNAUTHORIZED","message":"Guest session token is required."}}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
+                        return@get
+                    }
+                    val tableId = tbl["id"] as String
+                    val orderRows = driver.query(
+                        "SELECT * FROM digital_menu_orders WHERE table_id = ? AND guest_token = ? ORDER BY created_at DESC LIMIT 50",
+                        arrayOf(tableId, guestTok)
+                    )
+                    val cached = qrGuestSessions[guestTok]?.takeIf { it.optString("tableId") == tableId }
+                    if (cached == null && orderRows.isEmpty()) {
+                        call.respondText("""{"success":false,"error":{"code":"UNAUTHORIZED","message":"Guest session expired or closed."}}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
+                        return@get
+                    }
+                    val ordersArr = JSONArray().apply {
+                        for (r in orderRows) {
+                            put(JSONObject().apply {
+                                put("id", r["id"])
+                                put("status", r["status"])
+                                put("items", JSONArray((r["items_json"] as? String) ?: "[]"))
+                                put("notes", r["notes"])
+                                put("createdAt", r["created_at"])
+                                put("updatedAt", r["updated_at"])
+                            })
+                        }
+                    }
+                    val sessJson = cached ?: JSONObject().apply {
+                        put("guestSessionId", guestTok)
+                        put("customerName", orderRows.firstOrNull()?.get("customer_name") ?: JSONObject.NULL)
+                        put("tableNumber", tbl["table_number"])
+                        put("tableName", tbl["name"])
+                        put("authorizedTableSessionId", orderRows.firstOrNull()?.get("table_session_id") ?: JSONObject.NULL)
+                        put("authorizedBillingGroupId", orderRows.firstOrNull()?.get("billing_group_id") ?: JSONObject.NULL)
+                        put("sessionStatus", if (orderRows.firstOrNull()?.get("table_session_id") != null) "OCCUPIED" else "RESERVED")
+                    }
+                    val out = JSONObject().apply {
+                        put("session", sessJson)
+                        put("currentBill", JSONObject.NULL)
+                        put("orders", ordersArr)
+                    }
+                    call.respondText(JSONObject().apply { put("success", true); put("data", out) }.toString(), ContentType.Application.Json)
+                }
+                get("/api/v1/public/menu/{tableToken}/orders") {
+                    val token = call.parameters["tableToken"] ?: ""
+                    val tbl = driver.query(
+                        "SELECT * FROM restaurant_tables WHERE (qr_token = ? OR id = ?) AND is_active = 1 LIMIT 1",
+                        arrayOf(token, token)
+                    ).firstOrNull()
+                    if (tbl == null) {
+                        call.respondText("""{"success":false,"error":{"code":"TABLE_NOT_FOUND","message":"Invalid table QR code."}}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        return@get
+                    }
+                    val guestTok = call.request.headers["X-Guest-Token"]?.trim()?.ifBlank { null }
+                    if (guestTok == null) {
+                        call.respondText("""{"success":false,"error":{"code":"UNAUTHORIZED","message":"Guest session token is required."}}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
+                        return@get
+                    }
+                    val rows = driver.query(
+                        "SELECT * FROM digital_menu_orders WHERE table_id = ? AND guest_token = ? ORDER BY created_at DESC LIMIT 50",
+                        arrayOf(tbl["id"], guestTok)
+                    )
+                    val arr = JSONArray().apply {
+                        for (r in rows) {
+                            put(JSONObject().apply {
+                                put("id", r["id"])
+                                put("status", r["status"])
+                                put("items", JSONArray((r["items_json"] as? String) ?: "[]"))
+                                put("notes", r["notes"])
+                                put("createdAt", r["created_at"])
+                            })
+                        }
+                    }
+                    call.respondText(JSONObject().apply { put("success", true); put("data", arr) }.toString(), ContentType.Application.Json)
+                }
+                post("/api/v1/public/menu/{tableToken}/orders") {
+                    val token = call.parameters["tableToken"] ?: ""
+                    val tbl = driver.query(
+                        "SELECT * FROM restaurant_tables WHERE (qr_token = ? OR id = ?) AND is_active = 1 LIMIT 1",
+                        arrayOf(token, token)
+                    ).firstOrNull()
+                    if (tbl == null) {
+                        call.respondText("""{"success":false,"error":{"code":"TABLE_NOT_FOUND","message":"Invalid table QR code."}}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    val compId = tbl["company_id"] as String
+                    val idempKey = call.request.headers["X-Idempotency-Key"]?.trim()?.ifBlank { null }
+                    if (idempKey != null) {
+                        val existing = qrOrderIdempotency["$compId:${tbl["id"]}:$idempKey"]
+                        if (existing != null) {
+                            call.respondText(JSONObject().apply { put("success", true); put("data", existing) }.toString(), ContentType.Application.Json)
+                            return@post
+                        }
+                    }
+                    val body = JSONObject(call.receiveText())
+                    val guestTok = call.request.headers["X-Guest-Token"]?.trim()?.ifBlank { null }
+                    val orderId = UUID.randomUUID().toString()
+                    val nowIso = Instant.now().toString()
+                    val itemsArr = body.optJSONArray("items") ?: JSONArray()
+                    val notesVal = if (body.has("specialInstructions") && !body.isNull("specialInstructions")) body.optString("specialInstructions") else if (body.has("notes")) body.optString("notes") else null
+                    val bgId = if (body.has("requestedBillingGroupId") && !body.isNull("requestedBillingGroupId")) body.optString("requestedBillingGroupId") else if (body.has("billingGroupId")) body.optString("billingGroupId") else null
+                    val custName = if (body.has("customerName") && !body.isNull("customerName")) body.optString("customerName") else qrGuestSessions[guestTok ?: ""]?.optString("customerName")?.ifBlank { null }
+                    driver.exec(
+                        "INSERT INTO digital_menu_orders (id, company_id, table_id, billing_group_id, customer_name, guest_token, items_json, status, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?)",
+                        arrayOf(
+                            orderId, compId, tbl["id"],
+                            bgId,
+                            custName,
+                            guestTok,
+                            itemsArr.toString(),
+                            notesVal,
+                            nowIso, nowIso
+                        )
+                    )
+                    val out = JSONObject().apply {
+                        put("id", orderId)
+                        put("tableId", tbl["id"])
+                        put("status", "PENDING_APPROVAL")
+                    }
+                    if (idempKey != null) {
+                        qrOrderIdempotency["$compId:${tbl["id"]}:$idempKey"] = out
+                    }
+                    publishCommittedEvent(compId, "digital_order.created", out)
+                    call.respondText(JSONObject().apply { put("success", true); put("data", out) }.toString(), ContentType.Application.Json)
+                }
+                post("/api/v1/public/menu/{tableToken}/orders/{requestId}/confirm-revision") {
+                    val token = call.parameters["tableToken"] ?: ""
+                    val reqId = call.parameters["requestId"] ?: ""
+                    val guestTok = call.request.headers["X-Guest-Token"]?.trim()?.ifBlank { null }
+                    val tbl = driver.query("SELECT * FROM restaurant_tables WHERE (qr_token = ? OR id = ?) AND is_active = 1 LIMIT 1", arrayOf(token, token)).firstOrNull()
+                    if (tbl == null || guestTok == null) {
+                        call.respondText("""{"success":false,"error":{"code":"UNAUTHORIZED","message":"Unauthorized."}}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
+                        return@post
+                    }
+                    val ord = driver.query("SELECT * FROM digital_menu_orders WHERE id = ? AND table_id = ? AND guest_token = ?", arrayOf(reqId, tbl["id"], guestTok)).firstOrNull()
+                    if (ord == null) {
+                        call.respondText("""{"success":false,"error":{"code":"ORDER_NOT_FOUND","message":"Order not found."}}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    driver.exec("UPDATE digital_menu_orders SET status = 'PENDING_APPROVAL', updated_at = ? WHERE id = ?", arrayOf(Instant.now().toString(), reqId))
+                    val out = JSONObject().apply { put("id", reqId); put("status", "PENDING_APPROVAL") }
+                    publishCommittedEvent(tbl["company_id"] as String, "digital_order.updated", out)
+                    call.respondText(JSONObject().apply { put("success", true); put("data", out) }.toString(), ContentType.Application.Json)
+                }
+                post("/api/v1/public/menu/{tableToken}/orders/{requestId}/cancel") {
+                    val token = call.parameters["tableToken"] ?: ""
+                    val reqId = call.parameters["requestId"] ?: ""
+                    val guestTok = call.request.headers["X-Guest-Token"]?.trim()?.ifBlank { null }
+                    val tbl = driver.query("SELECT * FROM restaurant_tables WHERE (qr_token = ? OR id = ?) AND is_active = 1 LIMIT 1", arrayOf(token, token)).firstOrNull()
+                    if (tbl == null || guestTok == null) {
+                        call.respondText("""{"success":false,"error":{"code":"UNAUTHORIZED","message":"Unauthorized."}}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
+                        return@post
+                    }
+                    val ord = driver.query("SELECT * FROM digital_menu_orders WHERE id = ? AND table_id = ? AND guest_token = ?", arrayOf(reqId, tbl["id"], guestTok)).firstOrNull()
+                    if (ord == null) {
+                        call.respondText("""{"success":false,"error":{"code":"ORDER_NOT_FOUND","message":"Order not found."}}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    driver.exec("UPDATE digital_menu_orders SET status = 'CANCELLED', updated_at = ? WHERE id = ?", arrayOf(Instant.now().toString(), reqId))
+                    val out = JSONObject().apply { put("id", reqId); put("status", "CANCELLED") }
+                    publishCommittedEvent(tbl["company_id"] as String, "digital_order.updated", out)
+                    call.respondText(JSONObject().apply { put("success", true); put("data", out) }.toString(), ContentType.Application.Json)
+                }
+                post("/api/v1/public/menu/{tableToken}/service-calls") {
+                    val token = call.parameters["tableToken"] ?: ""
+                    val tbl = driver.query(
+                        "SELECT * FROM restaurant_tables WHERE (qr_token = ? OR id = ?) AND is_active = 1 LIMIT 1",
+                        arrayOf(token, token)
+                    ).firstOrNull()
+                    if (tbl == null) {
+                        call.respondText("""{"success":false,"error":{"code":"TABLE_NOT_FOUND","message":"Invalid table QR code."}}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                    val compId = tbl["company_id"] as String
+                    val callId = UUID.randomUUID().toString()
+                    val nowIso = Instant.now().toString()
+                    driver.exec(
+                        "INSERT INTO digital_menu_service_calls (id, company_id, table_id, customer_name, call_type, status, created_at) VALUES (?, ?, ?, ?, ?, 'OPEN', ?)",
+                        arrayOf(
+                            callId, compId, tbl["id"],
+                            if (body.has("customerName")) body.optString("customerName") else null,
+                            body.optString("callType", "WAITER"),
+                            nowIso
+                        )
+                    )
+                    val out = JSONObject().apply { put("id", callId); put("tableId", tbl["id"]); put("status", "OPEN") }
+                    publishCommittedEvent(compId, "service_call.created", out)
+                    call.respondText(JSONObject().apply { put("success", true); put("data", out) }.toString(), ContentType.Application.Json)
+                }
+                post("/api/v1/public/menu/{tableToken}/service-call") {
+                    val token = call.parameters["tableToken"] ?: ""
+                    val tbl = driver.query(
+                        "SELECT * FROM restaurant_tables WHERE (qr_token = ? OR id = ?) AND is_active = 1 LIMIT 1",
+                        arrayOf(token, token)
+                    ).firstOrNull()
+                    if (tbl == null) {
+                        call.respondText("""{"success":false,"error":{"code":"TABLE_NOT_FOUND","message":"Invalid table QR code."}}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                    val compId = tbl["company_id"] as String
+                    val callId = UUID.randomUUID().toString()
+                    val nowIso = Instant.now().toString()
+                    driver.exec(
+                        "INSERT INTO digital_menu_service_calls (id, company_id, table_id, customer_name, call_type, status, created_at) VALUES (?, ?, ?, ?, ?, 'OPEN', ?)",
+                        arrayOf(
+                            callId, compId, tbl["id"],
+                            if (body.has("customerName")) body.optString("customerName") else null,
+                            body.optString("callType", "WAITER"),
+                            nowIso
+                        )
+                    )
+                    val out = JSONObject().apply { put("id", callId); put("tableId", tbl["id"]); put("status", "OPEN") }
+                    publishCommittedEvent(compId, "service_call.created", out)
+                    call.respondText(JSONObject().apply { put("success", true); put("data", out) }.toString(), ContentType.Application.Json)
+                }
+                get("/api/v1/public/menu/{tableToken}/service-calls/active") {
+                    val token = call.parameters["tableToken"] ?: ""
+                    val tbl = driver.query(
+                        "SELECT * FROM restaurant_tables WHERE (qr_token = ? OR id = ?) AND is_active = 1 LIMIT 1",
+                        arrayOf(token, token)
+                    ).firstOrNull()
+                    if (tbl == null) {
+                        call.respondText("""{"success":false,"error":{"code":"TABLE_NOT_FOUND","message":"Invalid table QR code."}}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        return@get
+                    }
+                    val callId = call.request.queryParameters["callId"]?.trim()?.ifBlank { null }
+                    val row = if (callId != null) {
+                        driver.query("SELECT * FROM digital_menu_service_calls WHERE id = ? AND table_id = ? LIMIT 1", arrayOf(callId, tbl["id"])).firstOrNull()
+                    } else {
+                        driver.query("SELECT * FROM digital_menu_service_calls WHERE table_id = ? AND status IN ('OPEN','ACKNOWLEDGED') ORDER BY created_at DESC LIMIT 1", arrayOf(tbl["id"])).firstOrNull()
+                    }
+                    val data = row?.let {
+                        JSONObject().apply {
+                            put("id", it["id"])
+                            put("tableId", it["table_id"])
+                            put("status", it["status"])
+                            put("callType", it["call_type"])
+                            put("createdAt", it["created_at"])
+                            put("resolvedAt", it["resolved_at"] ?: JSONObject.NULL)
+                        }
+                    }
+                    call.respondText(JSONObject().apply { put("success", true); put("data", data ?: JSONObject.NULL) }.toString(), ContentType.Application.Json)
                 }
 
                 // --- Authenticated WebSocket ---

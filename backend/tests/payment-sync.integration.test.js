@@ -233,17 +233,15 @@ describe('Complete Payment Synchronization Acceptance Scenarios', () => {
   // Scenario 1: Complete a parcel payment. Admin dashboard sales increase.
   // -------------------------------------------------------------------------
   it('1. Complete a parcel payment. Admin dashboard sales increase.', async () => {
-    parcelRef = `PCL-SYNC-${Date.now().toString(36).toUpperCase()}`;
-
     // Cashier dispatches KOT to kitchen first (mandatory safeguard)
-    await apiRequest('/api/v1/kot/parcel', {
+    const kot1Res = await apiRequest('/api/v1/kot/parcel', {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: parcelRef,
         items: [{ productId: prodCappuccinoId, quantity: 1 }]
       }
     });
+    parcelRef = kot1Res.body.data.parcelOrderNumber;
 
     // Cashier completes checkout for 1 Cappuccino (₹120 + ₹6 GST = ₹126.00)
     const checkoutRes = await apiRequest('/api/v1/billing/invoices', {
@@ -409,17 +407,16 @@ describe('Complete Payment Synchronization Acceptance Scenarios', () => {
   // -------------------------------------------------------------------------
   it('6. A duplicate checkout request does not double-count sales.', async () => {
     const idempKey = `idemp-dup-${Date.now()}`;
-    const parcelOrderNo6 = `PCL-IDEMP-${Date.now()}`;
 
     // Dispatch KOT first
-    await apiRequest('/api/v1/kot/parcel', {
+    const kot6Res = await apiRequest('/api/v1/kot/parcel', {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: parcelOrderNo6,
         items: [{ productId: prodCappuccinoId, quantity: 1 }]
       }
     });
+    const parcelOrderNo6 = kot6Res.body.data.parcelOrderNumber;
 
     const payload = {
       orderType: 'PARCEL',
@@ -510,15 +507,14 @@ describe('Complete Payment Synchronization Acceptance Scenarios', () => {
     assert.notStrictEqual(t2Before.status, 'AVAILABLE');
 
     // Complete a normal parcel counter checkout
-    const parcelOrderNo8 = `PCL-ISO-${Date.now()}`;
-    await apiRequest('/api/v1/kot/parcel', {
+    const kot8Res = await apiRequest('/api/v1/kot/parcel', {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: parcelOrderNo8,
         items: [{ productId: prodCappuccinoId, quantity: 1 }]
       }
     });
+    const parcelOrderNo8 = kot8Res.body.data.parcelOrderNumber;
 
     const parcelRes = await apiRequest('/api/v1/billing/invoices', {
       method: 'POST',

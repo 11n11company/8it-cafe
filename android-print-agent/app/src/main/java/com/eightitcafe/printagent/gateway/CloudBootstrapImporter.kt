@@ -87,8 +87,14 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
 
         val nowIso = Instant.now().toString()
         val outletName = outlet.optString("name", "Android POS Gateway")
-        val seriesPrefix = snapshot.optString("invoiceSeriesPrefix", gatewaySeries).ifBlank { gatewaySeries }
+        val rawSeries = if (!snapshot.isNull("invoiceSeriesPrefix")) snapshot.optString("invoiceSeriesPrefix", "") else ""
+        val seriesPrefix = rawSeries.trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            ?: gatewaySeries.trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            ?: "G1"
         val cleanCloudUrl = cloudBaseUrl.trimEnd('/')
+        val compObj = snapshot.optJSONObject("company")
+        val companyGstin = compObj?.takeIf { !it.isNull("gstin") }?.optString("gstin", "")?.trim()?.ifBlank { null }
+        val companyAddress = compObj?.takeIf { !it.isNull("address_line1") }?.optString("address_line1", "")?.trim()?.ifBlank { null }
 
         driver.inImmediateTransaction {
             driver.upsert(
@@ -98,23 +104,29 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
                 insertSql = """
                     INSERT INTO gateway_state (
                         id, gateway_id, company_id, outlet_id, gateway_name, gateway_series,
-                        cloud_base_url, authority_generation, config_version, authority_mode, updated_at
-                    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        cloud_base_url, authority_generation, config_version, authority_mode,
+                        company_gstin, company_address, updated_at
+                    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """.trimIndent(),
                 insertArgs = arrayOf(
                     gatewayId, companyId, outletId, outletName, seriesPrefix,
-                    cleanCloudUrl, authorityGeneration, configVersion, authorityMode, nowIso
+                    cleanCloudUrl, authorityGeneration, configVersion, authorityMode,
+                    companyGstin, companyAddress, nowIso
                 ),
                 updateSql = """
                     UPDATE gateway_state SET
                         gateway_id = ?, company_id = ?, outlet_id = ?, gateway_name = ?,
                         gateway_series = ?, cloud_base_url = ?, authority_generation = ?,
-                        config_version = ?, authority_mode = ?, updated_at = ?
+                        config_version = ?, authority_mode = ?,
+                        company_gstin = COALESCE(?, company_gstin),
+                        company_address = COALESCE(?, company_address),
+                        updated_at = ?
                     WHERE id = 1
                 """.trimIndent(),
                 updateArgs = arrayOf(
                     gatewayId, companyId, outletId, outletName, seriesPrefix,
-                    cleanCloudUrl, authorityGeneration, configVersion, authorityMode, nowIso
+                    cleanCloudUrl, authorityGeneration, configVersion, authorityMode,
+                    companyGstin, companyAddress, nowIso
                 )
             )
 
@@ -197,13 +209,24 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
         val snapshot = pullData.optJSONObject("snapshot") ?: return newVersion
         val nowIso = Instant.now().toString()
 
+        val compObj = snapshot.optJSONObject("company")
+        val companyGstin = compObj?.takeIf { !it.isNull("gstin") }?.optString("gstin", "")?.trim()?.ifBlank { null }
+        val companyAddress = compObj?.takeIf { !it.isNull("address_line1") }?.optString("address_line1", "")?.trim()?.ifBlank { null }
+
         driver.inImmediateTransaction {
             upsertMasterCatalog(companyId, snapshot, nowIso)
             upsertStaffAuthorizations(companyId, outletId, snapshot, nowIso)
             upsertCutoverTransactions(companyId, snapshot, nowIso)
             driver.exec(
-                "UPDATE gateway_state SET config_version = ?, updated_at = ? WHERE id = 1",
-                arrayOf(newVersion, nowIso)
+                """
+                UPDATE gateway_state SET
+                    config_version = ?,
+                    company_gstin = COALESCE(?, company_gstin),
+                    company_address = COALESCE(?, company_address),
+                    updated_at = ?
+                WHERE id = 1
+                """.trimIndent(),
+                arrayOf(newVersion, companyGstin, companyAddress, nowIso)
             )
         }
         return newVersion
@@ -307,14 +330,15 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
             val name = rt.optString("name", "Table $tNum")
             val bgCount = rt.optInt("billing_group_count", 1)
             val active = if (rt.optBoolean("is_active", true)) 1 else 0
+            val qrToken = if (!rt.isNull("qr_token")) rt.optString("qr_token", "").trim().ifBlank { null } else null
             driver.upsert(
                 table = "restaurant_tables",
                 whereClause = "id = ?",
                 whereArgs = arrayOf(id),
-                insertSql = "INSERT INTO restaurant_tables (id, company_id, table_number, name, billing_group_count, is_active) VALUES (?, ?, ?, ?, ?, ?)",
-                insertArgs = arrayOf(id, companyId, tNum, name, bgCount, active),
-                updateSql = "UPDATE restaurant_tables SET name = ?, billing_group_count = ?, is_active = ? WHERE id = ?",
-                updateArgs = arrayOf(name, bgCount, active, id)
+                insertSql = "INSERT INTO restaurant_tables (id, company_id, table_number, name, billing_group_count, qr_token, is_active) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                insertArgs = arrayOf(id, companyId, tNum, name, bgCount, qrToken, active),
+                updateSql = "UPDATE restaurant_tables SET name = ?, billing_group_count = ?, qr_token = COALESCE(?, qr_token), is_active = ? WHERE id = ?",
+                updateArgs = arrayOf(name, bgCount, qrToken, active, id)
             )
         }
 

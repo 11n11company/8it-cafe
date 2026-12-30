@@ -24,15 +24,30 @@ class GatewayBackupManager(
     private val driver: GatewaySqlDriver,
     private val aesKey256: ByteArray
 ) {
-    fun createEncryptedBackup(outputDir: File, timestampTag: String = System.currentTimeMillis().toString()): GatewayBackupResult {
+    fun createEncryptedBackup(
+        outputDir: File,
+        timestampTag: String = System.currentTimeMillis().toString(),
+        minFreeBytesBuffer: Long = 10L * 1024L * 1024L,
+        recoverySaltHex: String? = null
+    ): GatewayBackupResult {
         outputDir.mkdirs()
         driver.checkpointWal()
+
+        val dbFile = File(driver.databasePath())
+        val dbBytes = dbFile.readBytes()
+        val requiredSpace = (dbBytes.size.toLong() * 2L) + minFreeBytesBuffer
+        val usableSpace = outputDir.usableSpace
+        if (usableSpace > 0L && usableSpace < requiredSpace) {
+            throw GatewaySecurityException(
+                "INSUFFICIENT_STORAGE",
+                507,
+                "Insufficient storage for backup: ${usableSpace / (1024 * 1024)} MB available, ${requiredSpace / (1024 * 1024)} MB required."
+            )
+        }
 
         val invCount = ((driver.query("SELECT COUNT(*) AS c FROM invoices").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
         val outboxSeq = ((driver.query("SELECT COALESCE(MAX(operation_seq), 0) AS m FROM sync_outbox").firstOrNull()?.get("m") as? Number)?.toLong()) ?: 0L
         val authGen = ((driver.query("SELECT authority_generation AS g FROM gateway_state WHERE id = 1").firstOrNull()?.get("g") as? Number)?.toLong()) ?: 1L
-
-        val dbBytes = File(driver.databasePath()).readBytes()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey256, "AES"))
         val iv = cipher.iv
@@ -55,6 +70,9 @@ class GatewayBackupManager(
             put("lastOutboxSeq", outboxSeq)
             put("authorityGeneration", authGen)
             put("createdAtEpochMs", System.currentTimeMillis())
+            if (!recoverySaltHex.isNullOrBlank()) {
+                put("pbkdf2SaltHex", recoverySaltHex)
+            }
         }
         val manifestFile = File(outputDir, "gateway-backup-$timestampTag.manifest.json")
         manifestFile.writeText(manifest.toString(2))
@@ -101,6 +119,67 @@ class GatewayBackupManager(
         File("${targetDbFile.absolutePath}-wal").delete()
         File("${targetDbFile.absolutePath}-shm").delete()
         targetDbFile.writeBytes(plainDb)
+    }
+
+    fun verifyBackup(backupFile: File, manifestFile: File): JSONObject {
+        if (!backupFile.exists() || !manifestFile.exists()) {
+            throw GatewaySecurityException("BACKUP_NOT_FOUND", 404, "Backup or manifest file missing.")
+        }
+        val manifest = JSONObject(manifestFile.readText())
+        val expectedSha = manifest.getString("sha256").lowercase()
+        val payload = backupFile.readBytes()
+        if (payload.size < 16) {
+            throw GatewaySecurityException("CORRUPTED_BACKUP", 400, "Backup payload is truncated or invalid.")
+        }
+        val actualSha = sha256Hex(payload)
+        if (actualSha != expectedSha) {
+            throw GatewaySecurityException("BACKUP_CHECKSUM_MISMATCH", 400, "Backup integrity check failed.")
+        }
+        val ivLen = payload[0].toInt() and 0xFF
+        if (ivLen <= 0 || 1 + ivLen >= payload.size) {
+            throw GatewaySecurityException("CORRUPTED_BACKUP", 400, "Invalid backup IV header.")
+        }
+        val iv = payload.copyOfRange(1, 1 + ivLen)
+        val enc = payload.copyOfRange(1 + ivLen, payload.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey256, "AES"), GCMParameterSpec(128, iv))
+        val plainDb = cipher.doFinal(enc)
+        val sqliteMagic = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+        if (plainDb.size < sqliteMagic.size || !plainDb.copyOfRange(0, sqliteMagic.size).contentEquals(sqliteMagic)) {
+            throw GatewaySecurityException("CORRUPTED_BACKUP", 400, "Decrypted backup is not a valid SQLite database.")
+        }
+        return manifest.apply {
+            put("verified", true)
+            put("decryptedBytes", plainDb.size)
+        }
+    }
+
+    fun listBackups(backupDir: File): List<JSONObject> {
+        if (!backupDir.exists()) return emptyList()
+        val manifests = backupDir.listFiles { f -> f.isFile && f.name.endsWith(".manifest.json") } ?: return emptyList()
+        return manifests.mapNotNull { mf ->
+            runCatching {
+                val obj = JSONObject(mf.readText())
+                obj.put("manifestName", mf.name)
+                obj.put("exists", File(backupDir, obj.optString("fileName", "")).exists())
+                obj
+            }.getOrNull()
+        }.sortedByDescending { it.optLong("createdAtEpochMs", 0L) }
+    }
+
+    fun pruneBackups(backupDir: File, maxRetained: Int = 14): Int {
+        val keep = maxRetained.coerceAtLeast(1)
+        val items = listBackups(backupDir)
+        if (items.size <= keep) return 0
+        var removed = 0
+        for (item in items.drop(keep)) {
+            val encFile = File(backupDir, item.optString("fileName", ""))
+            val mfFile = File(backupDir, item.optString("manifestName", ""))
+            if (encFile.exists()) encFile.delete()
+            if (mfFile.exists()) mfFile.delete()
+            removed++
+        }
+        return removed
     }
 
     private fun sha256Hex(bytes: ByteArray): String =

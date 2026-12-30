@@ -63,6 +63,7 @@ const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const child = spawn(npmCmd, ['run', 'backend:test:integration'], {
   cwd: path.resolve(__dirname, '../..'),
   env: process.env,
+  shell: process.platform === 'win32',
   stdio: ['ignore', 'pipe', 'pipe']
 });
 

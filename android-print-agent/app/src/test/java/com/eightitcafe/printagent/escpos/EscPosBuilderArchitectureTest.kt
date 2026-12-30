@@ -33,7 +33,7 @@ class EscPosBuilderArchitectureTest {
 
         // Verifies content and 48-char divider presence
         assertTrue(text.contains("KITCHEN ORDER TICKET"))
-        assertTrue(text.contains("Table 12"))
+        assertTrue(text.contains("REF: TABLE 12"))
         assertTrue(text.contains("KOT-0042"))
         assertTrue(text.contains("Crispy Chicken Burger"))
         assertTrue(text.contains("=".repeat(48)))
@@ -62,7 +62,7 @@ class EscPosBuilderArchitectureTest {
         val bytes = builder.buildKot(payload)
         val text = String(bytes, Charsets.UTF_8)
 
-        assertTrue(text.contains("Table 5"))
+        assertTrue(text.contains("REF: TABLE 05"))
         assertTrue(text.contains("=".repeat(32)))
         assertFalse(text.contains("=".repeat(48)))
     }
@@ -163,9 +163,8 @@ class EscPosBuilderArchitectureTest {
         assertTrue(text.contains("KOT-PCL-00023"))
         assertTrue(text.contains("REF: PCL-20261128-XXXX"))
         assertTrue(text.contains("CASHIER: Shibil"))
-        assertTrue(text.contains("[ BRAND: 8BIT CAFE ]"))
+        assertFalse(text.contains("[ BRAND:"))
         assertTrue(text.contains("Classic Cold Brew"))
-        assertTrue(text.contains("[ BRAND: SERI'S HUB ]"))
         assertTrue(text.contains("Grilled Chicken Club Sandwich"))
         assertTrue(text.contains("* Note: Extra spicy *"))
         assertTrue(text.contains("[ END OF KITCHEN ORDER ]"))
@@ -198,7 +197,7 @@ class EscPosBuilderArchitectureTest {
         val text = String(bytes, Charsets.UTF_8)
 
         assertTrue(text.contains("Seri's Hub & 8it Cafe"))
-        assertTrue(text.contains("Swagathamad Kottakkal Malappuram Kerala"))
+        assertTrue(text.contains("Swagathamad Kottakkal Kerala"))
         assertTrue(text.contains("CUSTOMER: John"))
         val headerIdx = text.indexOf("Seri's Hub & 8it Cafe")
         assertTrue(headerIdx >= 0)

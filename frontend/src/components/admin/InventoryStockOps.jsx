@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { ChevronDown, ChevronUp, Plus, Trash2 } from 'lucide-react';
 import { Button } from '../common/Button';
 import { Modal } from '../common/Modal';
 import { Badge } from '../common/Badge';
@@ -7,8 +8,8 @@ import { TableScrollContainer } from '../common/PagePrimitives';
 import { useRealtime } from '../../context/RealtimeContext';
 import { api } from '../../services/api';
 
-export function InventoryStockOps({ activeSection = 'suppliers' }) {
-  const { subscribe: subscribeRealtime } = useRealtime();
+export function InventoryStockOps({ activeSection = 'suppliers', preselectedItemId = '', onStockUpdated } = {}) {
+  const { subscribe: subscribeRealtime } = useRealtime() || {};
   const [shortagePolicy, setShortagePolicy] = useState('WARNING_ONLY');
   const [locations, setLocations] = useState([]);
   const [selectedLocation, setSelectedLocation] = useState('');
@@ -23,7 +24,27 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
   const [notice, setNotice] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Opening Stock form
+  // Simplified inline Add Stock (Daily Purchase) form
+  const [showAddDetails, setShowAddDetails] = useState(false);
+  const [quickSupplierOpen, setQuickSupplierOpen] = useState(false);
+  const [quickSupName, setQuickSupName] = useState('');
+  const [quickSupPhone, setQuickSupPhone] = useState('');
+  const [poForm, setPoForm] = useState({
+    supplierId: '',
+    locationId: '',
+    invoiceReference: '',
+    purchaseDate: new Date().toISOString().slice(0, 10),
+    status: 'RECEIVED',
+    paymentStatus: 'UNPAID',
+    notes: '',
+    lines: [{ inventoryItemId: preselectedItemId || '', quantity: '', uomId: '', totalCost: '', expiryDate: '' }]
+  });
+
+  // Inline Daily Stock Check state (keyed by item.id -> { actual: '', reason: '' })
+  const [checkEntries, setCheckEntries] = useState({});
+  const [checkNotes, setCheckNotes] = useState('');
+
+  // Opening Stock form (kept for legacy section='opening' callers)
   const [openingForm, setOpeningForm] = useState({
     inventoryItemId: '',
     locationId: '',
@@ -40,30 +61,8 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
   const [payModal, setPayModal] = useState({ open: false, supplier: null });
   const [payForm, setPayForm] = useState({ amount: '', paymentMethod: 'BANK_TRANSFER', referenceNumber: '', notes: '' });
 
-  // Purchase modal
-  const [poModalOpen, setPoModalOpen] = useState(false);
-  const [poForm, setPoForm] = useState({
-    supplierId: '',
-    locationId: '',
-    invoiceReference: '',
-    purchaseDate: new Date().toISOString().slice(0, 10),
-    status: 'RECEIVED',
-    paymentStatus: 'UNPAID',
-    notes: '',
-    lines: [{ inventoryItemId: '', quantity: '', uomId: '', unitCost: '', expiryDate: '' }]
-  });
-
   // Complete Costing modal
   const [costModal, setCostModal] = useState({ open: false, purchase: null, lineCosts: {} });
-
-  // Stock count modal
-  const [cntModalOpen, setCntModalOpen] = useState(false);
-  const [cntForm, setCntForm] = useState({
-    locationId: '',
-    countType: 'PERIODIC',
-    notes: '',
-    lines: [{ inventoryItemId: '', countedQuantity: '', uomId: '', reason: '' }]
-  });
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -71,7 +70,7 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
     try {
       const [locRes, itemRes, uomRes, supRes, purRes, cntRes, dashRes, polRes] = await Promise.all([
         api.inventory.listLocations().catch(() => ({ data: [] })),
-        api.inventory.listItems({ limit: 100 }).catch(() => ({ data: [] })),
+        api.inventory.listItems({ limit: 200 }).catch(() => ({ data: [] })),
         api.inventory.listUoms().catch(() => ({ data: [] })),
         api.inventory.listSuppliers().catch(() => ({ data: [] })),
         api.inventory.listPurchases(selectedLocation ? { locationId: selectedLocation } : {}).catch(() => ({ data: [] })),
@@ -81,13 +80,18 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
       ]);
       const locs = locRes?.data || [];
       setLocations(locs);
-      setItems(itemRes?.data || []);
+      const itemList = itemRes?.data || [];
+      setItems(itemList);
       setUoms(uomRes?.data || []);
       setSuppliers(supRes?.data || []);
       setPurchases(purRes?.data || []);
       setStockCounts(cntRes?.data || []);
       setDashboard(dashRes?.data || null);
       if (polRes?.data?.policy) setShortagePolicy(polRes.data.policy);
+      setPoForm((prev) => ({
+        ...prev,
+        locationId: prev.locationId || locs[0]?.id || ''
+      }));
     } catch (err) {
       setError(err.message || 'Failed to load stock operations');
     } finally {
@@ -98,6 +102,22 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (preselectedItemId && items.length > 0) {
+      const it = items.find((x) => x.id === preselectedItemId);
+      setPoForm((prev) => ({
+        ...prev,
+        lines: [{
+          inventoryItemId: preselectedItemId,
+          quantity: prev.lines[0]?.quantity || '',
+          uomId: it?.purchase_uom_id || it?.uom_id || '',
+          totalCost: prev.lines[0]?.totalCost || '',
+          expiryDate: ''
+        }]
+      }));
+    }
+  }, [preselectedItemId, items]);
 
   useEffect(() => {
     if (!subscribeRealtime) return undefined;
@@ -114,7 +134,6 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
     }
   };
 
-  // Opening Stock Handler
   const handleInitOpeningStock = async (e) => {
     e.preventDefault();
     if (!openingForm.inventoryItemId || !openingForm.quantity) {
@@ -139,6 +158,7 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
         notes: ''
       });
       await loadData();
+      if (onStockUpdated) onStockUpdated();
     } catch (err) {
       setError(err.message || 'Failed to initialize opening stock');
     } finally {
@@ -146,7 +166,25 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
     }
   };
 
-  // Supplier Handlers
+  const handleQuickCreateSupplier = async () => {
+    if (!quickSupName.trim()) return;
+    try {
+      const res = await api.inventory.createSupplier({
+        name: quickSupName.trim(),
+        phone: quickSupPhone.trim() || undefined
+      });
+      await loadData();
+      if (res?.data?.id) {
+        setPoForm((p) => ({ ...p, supplierId: res.data.id }));
+      }
+      setQuickSupName('');
+      setQuickSupPhone('');
+      setQuickSupplierOpen(false);
+    } catch (err) {
+      setError(err.message || 'Failed to add supplier');
+    }
+  };
+
   const handleSaveSupplier = async () => {
     if (!supForm.name.trim()) {
       setError('Supplier name is required.');
@@ -185,26 +223,55 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
     }
   };
 
-  // Purchase Handlers
-  const handleCreatePurchase = async () => {
-    if (poForm.lines.some((l) => !l.inventoryItemId || !l.quantity)) {
-      setError('Every purchase line requires an ingredient and quantity.');
+  const handleCreatePurchase = async (e) => {
+    if (e) e.preventDefault();
+    const validLines = poForm.lines.filter((l) => l.inventoryItemId && Number(l.quantity) > 0);
+    if (validLines.length === 0 || validLines.length !== poForm.lines.length) {
+      setError('Every item row must have an ingredient and a positive quantity.');
       return;
     }
     setSubmitting(true);
     setError(null);
     try {
-      await api.inventory.createPurchase({
-        ...poForm,
-        locationId: poForm.locationId || selectedLocation || undefined,
-        supplierId: poForm.supplierId || undefined,
-        items: poForm.lines
+      const mappedItems = validLines.map((ln) => {
+        const qty = Number(ln.quantity);
+        const total = Number(ln.totalCost || 0);
+        const unitCost = qty > 0 && total > 0 ? (total / qty).toFixed(4) : '';
+        return {
+          inventoryItemId: ln.inventoryItemId,
+          quantity: ln.quantity,
+          uomId: ln.uomId || undefined,
+          unitCost,
+          expiryDate: ln.expiryDate || undefined
+        };
       });
-      setPoModalOpen(false);
-      setNotice(poForm.status === 'RECEIVED' ? 'Goods received and stock updated.' : 'Purchase order created (stock unchanged until received).');
+
+      await api.inventory.createPurchase({
+        supplierId: poForm.supplierId || undefined,
+        locationId: poForm.locationId || selectedLocation || locations[0]?.id || undefined,
+        invoiceReference: poForm.invoiceReference || undefined,
+        purchaseDate: poForm.purchaseDate,
+        status: poForm.status,
+        paymentStatus: poForm.paymentStatus,
+        notes: poForm.notes || undefined,
+        items: mappedItems
+      });
+
+      setNotice(
+        poForm.status === 'RECEIVED'
+          ? 'Stock added and inventory updated.'
+          : 'Purchase order saved (stock will increase when goods are received).'
+      );
+      setPoForm((prev) => ({
+        ...prev,
+        invoiceReference: '',
+        notes: '',
+        lines: [{ inventoryItemId: '', quantity: '', uomId: '', totalCost: '', expiryDate: '' }]
+      }));
       await loadData();
+      if (onStockUpdated) onStockUpdated();
     } catch (err) {
-      setError(err.message || 'Failed to save purchase');
+      setError(err.message || 'Failed to save stock purchase');
     } finally {
       setSubmitting(false);
     }
@@ -215,8 +282,9 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
     setError(null);
     try {
       await api.inventory.receivePurchase(id);
-      setNotice('Purchase order marked as received and stock updated.');
+      setNotice('Goods received and stock updated.');
       await loadData();
+      if (onStockUpdated) onStockUpdated();
     } catch (err) {
       setError(err.message || 'Failed to receive purchase order');
     } finally {
@@ -257,24 +325,60 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
     }
   };
 
-  // Stock Count Handlers
-  const handleSubmitCount = async () => {
-    if (cntForm.lines.some((l) => !l.inventoryItemId || l.countedQuantity === '')) {
-      setError('Each count line requires an ingredient and counted quantity.');
+  // Daily Stock Check Submit (only submits rows where user actually entered a quantity — never treats blank as zero!)
+  const filledCheckLines = useMemo(() => {
+    return items
+      .filter((it) => {
+        const entry = checkEntries[it.id];
+        return entry && entry.actual !== '' && entry.actual !== null && entry.actual !== undefined;
+      })
+      .map((it) => {
+        const entry = checkEntries[it.id];
+        const expected = Number(it.total_on_hand || 0);
+        const actual = Number(entry.actual);
+        const diff = actual - expected;
+        return {
+          item: it,
+          expected,
+          actual,
+          diff,
+          reason: entry.reason || ''
+        };
+      });
+  }, [items, checkEntries]);
+
+  const handleSubmitInlineStockCheck = async (e) => {
+    e.preventDefault();
+    if (filledCheckLines.length === 0) {
+      setError('Enter the actual physical quantity for at least one ingredient.');
+      return;
+    }
+    const missingReason = filledCheckLines.find((l) => Math.abs(l.diff) > 0.0001 && !l.reason.trim());
+    if (missingReason) {
+      setError(`Please enter a short reason for the difference on "${missingReason.item.name}".`);
       return;
     }
     setSubmitting(true);
     setError(null);
     try {
       await api.inventory.submitStockCount({
-        ...cntForm,
-        locationId: cntForm.locationId || selectedLocation || undefined
+        locationId: selectedLocation || locations[0]?.id || undefined,
+        countType: 'DAILY',
+        notes: checkNotes || 'Daily physical stock check',
+        lines: filledCheckLines.map((l) => ({
+          inventoryItemId: l.item.id,
+          countedQuantity: l.actual,
+          uomId: l.item.uom_id || undefined,
+          reason: l.reason.trim() || 'Matched expected stock'
+        }))
       });
-      setCntModalOpen(false);
-      setNotice('Physical stock count submitted.');
+      setNotice(`Daily stock check submitted for ${filledCheckLines.length} ingredient(s).`);
+      setCheckEntries({});
+      setCheckNotes('');
       await loadData();
+      if (onStockUpdated) onStockUpdated();
     } catch (err) {
-      setError(err.message || 'Failed to submit stock count');
+      setError(err.message || 'Failed to submit stock check');
     } finally {
       setSubmitting(false);
     }
@@ -285,10 +389,11 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
     setError(null);
     try {
       await api.inventory.reviewStockCount(sessionId, { decision });
-      setNotice(`Stock count ${decision.toLowerCase()}.`);
+      setNotice(`Stock check ${decision === 'APPROVED' ? 'approved and applied' : 'rejected'}.`);
       await loadData();
+      if (onStockUpdated) onStockUpdated();
     } catch (err) {
-      setError(err.message || 'Failed to review stock count');
+      setError(err.message || 'Failed to review stock check');
     } finally {
       setSubmitting(false);
     }
@@ -299,110 +404,42 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
       {error && <Alert type="danger" message={error} onClose={() => setError(null)} />}
       {notice && <Alert type="success" message={notice} onClose={() => setNotice(null)} />}
 
-      {/* Outlet Filter Bar */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <span className="text-xs font-bold">Outlet / Location:</span>
-          <select
-            className="input"
-            style={{ width: 'auto', padding: '6px 10px' }}
-            value={selectedLocation}
-            onChange={(e) => setSelectedLocation(e.target.value)}
-          >
-            <option value="">All Outlets (Consolidated)</option>
-            {locations.map((l) => (
-              <option key={l.id} value={l.id}>{l.name}</option>
-            ))}
-          </select>
-        </div>
-        {loading && <span className="text-xs text-muted">Refreshing...</span>}
-      </div>
-
-      {/* OUTLET DASHBOARD */}
+      {/* DASHBOARD SHORTAGE POLICY & RESERVATIONS */}
       {activeSection === 'dashboard' && dashboard && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-          <div className="stat-card-row">
-            <div className="stat-card">
-              <span className="stat-card-title">Inventory Valuation</span>
-              <span className="stat-card-val mono">₹{dashboard.totalValuation}</span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-card-title">Opening Stock Value</span>
-              <span className="stat-card-val mono">₹{dashboard.openingStockValue}</span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-card-title">Received Stock Value</span>
-              <span className="stat-card-val mono">₹{dashboard.receivedStockValue}</span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-card-title">Consumed (Sales)</span>
-              <span className="stat-card-val mono">₹{dashboard.consumedStockValue}</span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-card-title">Wastage</span>
-              <span className="stat-card-val mono" style={{ color: 'var(--color-danger)' }}>₹{dashboard.wastageValue}</span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-card-title">Pending Count Reviews</span>
-              <span className="stat-card-val mono">{dashboard.pendingCountReviews}</span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-card-title">Active Reservations</span>
-              <span className="stat-card-val mono">{dashboard.activeReservationsCount ?? 0}</span>
-            </div>
-          </div>
-          <div className="card" style={{ padding: '14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-            <div>
-              <strong className="text-xs">Stock Shortage Policy</strong>
-              <div className="text-xs text-muted">Controls order acceptance when available stock is insufficient.</div>
-            </div>
-            <select className="input" style={{ width: 'auto', padding: '6px 10px' }} value={shortagePolicy} onChange={(e) => handlePolicyChange(e.target.value)}>
-              <option value="WARNING_ONLY">Warning Only (Recommended)</option>
-              <option value="BLOCK_ORDER">Block New Orders on Shortage</option>
-              <option value="DISABLED">Tracking Disabled</option>
+        <div className="card" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+            <strong>Stock Shortage Policy</strong>
+            <select className="input" style={{ width: 'auto' }} value={shortagePolicy} onChange={(e) => handlePolicyChange(e.target.value)}>
+              <option value="WARNING_ONLY">Warning Only (Non-Blocking)</option>
+              <option value="ALLOW_NEGATIVE">Allow Negative Stock</option>
+              <option value="BLOCK_WHEN_OUT">Block When Out of Stock</option>
             </select>
           </div>
-          {dashboard.incompleteCostingReceipts > 0 && (
-            <Alert
-              type="warning"
-              message={`${dashboard.incompleteCostingReceipts} goods receipt(s) are missing cost information. Review them in Stock Purchases to complete valuation.`}
-            />
-          )}
+          <div className="text-xs text-muted">
+            Active Reservations: <strong>{dashboard.activeReservations?.length || 0}</strong>
+          </div>
         </div>
       )}
 
-      {/* OPENING STOCK */}
+      {/* OPENING STOCK (legacy direct access) */}
       {activeSection === 'opening' && (
         <div className="card" style={{ padding: '20px' }}>
-          <h3 style={{ margin: '0 0 4px', fontSize: '1.05rem', fontWeight: 700 }}>Opening Stock Initialization</h3>
-          <p className="text-xs text-muted" style={{ marginBottom: '14px' }}>
-            Enter initial ingredient quantities and opening costs once per outlet. Recorded via the stock ledger without creating an expense.
-          </p>
-          <form onSubmit={handleInitOpeningStock} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
-            <select
-              className="input"
-              value={openingForm.inventoryItemId}
-              onChange={(e) => {
-                const it = items.find((x) => x.id === e.target.value);
-                setOpeningForm({ ...openingForm, inventoryItemId: e.target.value, uomId: it?.uom_id || '' });
-              }}
-              required
-            >
+          <h3 style={{ margin: '0 0 6px', fontSize: '1.05rem', fontWeight: 700 }}>Opening Stock Initialization</h3>
+          <form onSubmit={handleInitOpeningStock} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px', marginTop: '12px' }}>
+            <select className="input" value={openingForm.inventoryItemId} onChange={(e) => {
+              const it = items.find((x) => x.id === e.target.value);
+              setOpeningForm({ ...openingForm, inventoryItemId: e.target.value, uomId: it?.uom_id || '' });
+            }} required>
               <option value="">Select Ingredient *</option>
-              {items.map((it) => <option key={it.id} value={it.id}>{it.name} ({it.sku})</option>)}
+              {items.map((it) => <option key={it.id} value={it.id}>{it.name}</option>)}
             </select>
-            <select className="input" value={openingForm.locationId} onChange={(e) => setOpeningForm({ ...openingForm, locationId: e.target.value })}>
-              <option value="">Default Outlet</option>
-              {locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
-            </select>
-            <input className="input" type="number" step="0.0001" placeholder="Opening Qty *" value={openingForm.quantity} onChange={(e) => setOpeningForm({ ...openingForm, quantity: e.target.value })} required />
+            <input className="input" type="number" step="0.01" placeholder="Opening Qty *" value={openingForm.quantity} onChange={(e) => setOpeningForm({ ...openingForm, quantity: e.target.value })} required />
             <select className="input" value={openingForm.uomId} onChange={(e) => setOpeningForm({ ...openingForm, uomId: e.target.value })}>
-              <option value="">Base Unit</option>
+              <option value="">Unit</option>
               {uoms.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.code})</option>)}
             </select>
             <input className="input" type="number" step="0.01" placeholder="Unit Cost (₹)" value={openingForm.unitCost} onChange={(e) => setOpeningForm({ ...openingForm, unitCost: e.target.value })} />
-            <input className="input" type="date" value={openingForm.effectiveDate} onChange={(e) => setOpeningForm({ ...openingForm, effectiveDate: e.target.value })} />
-            <Button type="submit" variant="primary" disabled={submitting}>Initialize Opening Stock</Button>
+            <Button type="submit" variant="primary" disabled={submitting}>Save Opening Stock</Button>
           </form>
         </div>
       )}
@@ -413,7 +450,7 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
             <div>
               <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Supplier Management</h3>
-              <p className="text-xs text-muted" style={{ margin: '2px 0 0' }}>Manage suppliers, payment terms, purchase history, and outstanding balances.</p>
+              <p className="text-xs text-muted" style={{ margin: '2px 0 0' }}>Manage suppliers, phone numbers, purchase history, and outstanding payments.</p>
             </div>
             <Button
               variant="primary"
@@ -431,8 +468,7 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
               <thead>
                 <tr>
                   <th>Supplier</th>
-                  <th>Contact</th>
-                  <th>Terms</th>
+                  <th>Phone</th>
                   <th>Purchases</th>
                   <th>Outstanding</th>
                   <th>Status</th>
@@ -441,13 +477,12 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
               </thead>
               <tbody>
                 {suppliers.length === 0 ? (
-                  <tr><td colSpan="7" className="text-muted text-center">No suppliers added yet.</td></tr>
+                  <tr><td colSpan="6" className="text-muted text-center">No suppliers added yet.</td></tr>
                 ) : suppliers.map((s) => (
                   <tr key={s.id}>
                     <td style={{ fontWeight: 600 }}>{s.name}</td>
-                    <td className="text-xs">{s.contact_person || '—'} {s.phone ? `(${s.phone})` : ''}</td>
-                    <td className="text-xs">{s.payment_terms || '—'}</td>
-                    <td className="text-xs">{s.purchases_count} (₹{Number(s.total_purchased || 0).toFixed(2)})</td>
+                    <td className="text-xs">{s.phone || s.contact_person || '—'}</td>
+                    <td className="text-xs">{s.purchases_count || 0} (₹{Number(s.total_purchased || 0).toFixed(2)})</td>
                     <td className="mono" style={{ fontWeight: 600 }}>₹{Number(s.outstanding_payable || 0).toFixed(2)}</td>
                     <td><Badge variant={s.is_active ? 'success' : 'secondary'}>{s.is_active ? 'Active' : 'Inactive'}</Badge></td>
                     <td style={{ textAlign: 'right', display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
@@ -468,143 +503,386 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
         </div>
       )}
 
-      {/* STOCK PURCHASES & RECEIVING */}
+      {/* ADD STOCK — SIMPLIFIED DAILY PURCHASE WORKFLOW */}
       {activeSection === 'purchases' && (
-        <div className="card" style={{ padding: '20px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-            <div>
-              <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Stock Purchases &amp; Goods Receipts</h3>
-              <p className="text-xs text-muted" style={{ margin: '2px 0 0' }}>Record supplier purchases, receive incoming goods with unit conversions, and complete missing costs.</p>
-            </div>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                setPoForm({
-                  supplierId: suppliers[0]?.id || '',
-                  locationId: selectedLocation || locations[0]?.id || '',
-                  invoiceReference: '',
-                  purchaseDate: new Date().toISOString().slice(0, 10),
-                  status: 'RECEIVED',
-                  paymentStatus: 'UNPAID',
-                  notes: '',
-                  lines: [{ inventoryItemId: items[0]?.id || '', quantity: '1', uomId: items[0]?.purchase_uom_id || items[0]?.uom_id || '', unitCost: '', expiryDate: '' }]
-                });
-                setPoModalOpen(true);
-              }}
-            >
-              + New Purchase / Receipt
-            </Button>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div className="card" style={{ padding: '20px' }}>
+            <h3 style={{ margin: '0 0 4px', fontSize: '1.05rem', fontWeight: 700 }}>Add Stock (Daily Purchase)</h3>
+            <p className="text-xs text-muted" style={{ margin: '0 0 14px' }}>
+              Select the ingredient, quantity purchased, unit, and total cost. Stock updates immediately when received.
+            </p>
+
+            <form onSubmit={handleCreatePurchase} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {poForm.lines.map((ln, idx) => {
+                const it = items.find((x) => x.id === ln.inventoryItemId);
+                const currentQty = Number(it?.total_on_hand || 0);
+                const addQty = Number(ln.quantity || 0);
+                const totalCost = Number(ln.totalCost || 0);
+                const unitCost = addQty > 0 && totalCost > 0 ? (totalCost / addQty).toFixed(2) : null;
+                const unitLabel = uoms.find((u) => u.id === ln.uomId)?.code || it?.uom_code || '';
+                return (
+                  <div key={idx} style={{ padding: '12px', border: '1px solid var(--color-border)', borderRadius: '10px', background: '#fafafa' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px', alignItems: 'end' }}>
+                      <div>
+                        <label className="text-xs font-bold">1. Ingredient *</label>
+                        <select
+                          className="input"
+                          value={ln.inventoryItemId}
+                          onChange={(e) => {
+                            const picked = items.find((x) => x.id === e.target.value);
+                            const next = [...poForm.lines];
+                            next[idx] = {
+                              ...next[idx],
+                              inventoryItemId: e.target.value,
+                              uomId: picked?.purchase_uom_id || picked?.uom_id || next[idx].uomId
+                            };
+                            setPoForm({ ...poForm, lines: next });
+                          }}
+                          required
+                        >
+                          <option value="">Select ingredient...</option>
+                          {items.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-xs font-bold">2. Quantity Purchased *</label>
+                        <input
+                          className="input"
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          placeholder="e.g. 5"
+                          value={ln.quantity}
+                          onChange={(e) => {
+                            const next = [...poForm.lines];
+                            next[idx].quantity = e.target.value;
+                            setPoForm({ ...poForm, lines: next });
+                          }}
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-bold">3. Measurement Unit</label>
+                        <select
+                          className="input"
+                          value={ln.uomId}
+                          onChange={(e) => {
+                            const next = [...poForm.lines];
+                            next[idx].uomId = e.target.value;
+                            setPoForm({ ...poForm, lines: next });
+                          }}
+                        >
+                          <option value="">Default unit</option>
+                          {uoms.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.code})</option>)}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-xs font-bold">4. Total Cost (₹)</label>
+                        <input
+                          className="input"
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          placeholder="e.g. 390"
+                          value={ln.totalCost}
+                          onChange={(e) => {
+                            const next = [...poForm.lines];
+                            next[idx].totalCost = e.target.value;
+                            setPoForm({ ...poForm, lines: next });
+                          }}
+                        />
+                      </div>
+                      {poForm.lines.length > 1 && (
+                        <div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="danger"
+                            onClick={() => setPoForm({ ...poForm, lines: poForm.lines.filter((_, i) => i !== idx) })}
+                          >
+                            <Trash2 size={14} />
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+
+                    {it && addQty > 0 && (
+                      <div style={{ marginTop: '8px', fontSize: '0.82rem', color: '#065f46', background: '#ecfdf5', padding: '6px 10px', borderRadius: '6px' }}>
+                        Current stock: <strong>{currentQty.toFixed(2)} {it.uom_code || ''}</strong> · Adding: <strong>{addQty} {unitLabel}</strong> · New stock: <strong>{(currentQty + addQty).toFixed(2)} {it.uom_code || ''}</strong>
+                        {unitCost && <> · Unit cost: <strong>₹{unitCost}/{unitLabel || 'unit'}</strong></>}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setPoForm({
+                    ...poForm,
+                    lines: [...poForm.lines, { inventoryItemId: '', quantity: '', uomId: '', totalCost: '', expiryDate: '' }]
+                  })}
+                >
+                  <Plus size={14} style={{ marginRight: '4px' }} /> Add Another Item
+                </Button>
+
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <select className="input" style={{ width: 'auto', minWidth: '180px' }} value={poForm.supplierId} onChange={(e) => setPoForm({ ...poForm, supplierId: e.target.value })}>
+                    <option value="">Supplier (Optional)</option>
+                    {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setQuickSupplierOpen((v) => !v)}
+                    style={{ background: 'none', border: 'none', color: 'var(--color-primary, #16a34a)', fontSize: '0.8rem', fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    + Quick Supplier
+                  </button>
+                  <Button type="submit" variant="primary" disabled={submitting}>
+                    {submitting ? 'Saving...' : '5. Save Stock'}
+                  </Button>
+                </div>
+              </div>
+
+              {quickSupplierOpen && (
+                <div style={{ display: 'flex', gap: '8px', padding: '10px', background: '#f9fafb', borderRadius: '8px', flexWrap: 'wrap' }}>
+                  <input className="input" style={{ flex: '1 1 180px' }} placeholder="Supplier name *" value={quickSupName} onChange={(e) => setQuickSupName(e.target.value)} />
+                  <input className="input" style={{ flex: '1 1 150px' }} placeholder="Phone (optional)" value={quickSupPhone} onChange={(e) => setQuickSupPhone(e.target.value)} />
+                  <Button type="button" size="sm" variant="primary" onClick={handleQuickCreateSupplier}>Save Supplier</Button>
+                </div>
+              )}
+
+              {/* Expandable Additional Details */}
+              <button
+                type="button"
+                onClick={() => setShowAddDetails((v) => !v)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '8px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--color-border)',
+                  background: '#ffffff',
+                  cursor: 'pointer',
+                  fontSize: '0.84rem',
+                  fontWeight: 600
+                }}
+              >
+                <span>Additional Details (Purchase Order mode, Bill #, Date, Payment, Notes)</span>
+                {showAddDetails ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+              </button>
+
+              {showAddDetails && (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px', padding: '12px', border: '1px solid var(--color-border)', borderRadius: '8px' }}>
+                  <div>
+                    <label className="text-xs font-bold">Receiving Stage</label>
+                    <select className="input" value={poForm.status} onChange={(e) => setPoForm({ ...poForm, status: e.target.value })}>
+                      <option value="RECEIVED">Goods Received Now (Increases Stock)</option>
+                      <option value="ORDERED">Purchase Order Only (Receive Later)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold">Supplier Invoice / Bill #</label>
+                    <input className="input" placeholder="e.g. INV-441" value={poForm.invoiceReference} onChange={(e) => setPoForm({ ...poForm, invoiceReference: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold">Purchase Date</label>
+                    <input className="input" type="date" value={poForm.purchaseDate} onChange={(e) => setPoForm({ ...poForm, purchaseDate: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold">Payment Status</label>
+                    <select className="input" value={poForm.paymentStatus} onChange={(e) => setPoForm({ ...poForm, paymentStatus: e.target.value })}>
+                      <option value="UNPAID">Unpaid / Credit</option>
+                      <option value="PAID">Paid</option>
+                    </select>
+                  </div>
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <label className="text-xs font-bold">Notes</label>
+                    <input className="input" placeholder="Optional notes..." value={poForm.notes} onChange={(e) => setPoForm({ ...poForm, notes: e.target.value })} />
+                  </div>
+                </div>
+              )}
+            </form>
           </div>
-          <TableScrollContainer>
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>PO #</th>
-                  <th>Supplier</th>
-                  <th>Invoice Ref</th>
-                  <th>Date</th>
-                  <th>Status</th>
-                  <th>Costing</th>
-                  <th>Total</th>
-                  <th style={{ textAlign: 'right' }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {purchases.length === 0 ? (
-                  <tr><td colSpan="8" className="text-muted text-center">No stock purchases recorded yet.</td></tr>
-                ) : purchases.map((p) => (
-                  <tr key={p.id}>
-                    <td><code>{p.purchase_number}</code></td>
-                    <td>{p.supplier_name || 'Direct / Cash'}</td>
-                    <td className="text-xs">{p.invoice_reference || '—'}</td>
-                    <td className="text-xs">{String(p.purchase_date).slice(0, 10)}</td>
-                    <td><Badge variant={p.status === 'RECEIVED' ? 'success' : 'warning'}>{p.status}</Badge></td>
-                    <td>
-                      {p.costing_incomplete ? <Badge variant="warning">Cost Missing</Badge> : <Badge variant="success">Complete</Badge>}
-                    </td>
-                    <td className="mono">₹{Number(p.total_amount || 0).toFixed(2)}</td>
-                    <td style={{ textAlign: 'right', display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
-                      {p.status === 'ORDERED' && (
-                        <Button size="sm" variant="primary" disabled={submitting} onClick={() => handleReceivePo(p.id)}>Receive Goods</Button>
-                      )}
-                      {p.costing_incomplete && (
-                        <Button size="sm" variant="secondary" onClick={() => openCostCompletion(p)}>Complete Costing</Button>
-                      )}
-                    </td>
+
+          <div className="card" style={{ padding: '20px' }}>
+            <h4 style={{ margin: '0 0 12px', fontSize: '0.95rem', fontWeight: 700 }}>Recent Purchases &amp; Goods Receipts</h4>
+            <TableScrollContainer>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>PO #</th>
+                    <th>Supplier</th>
+                    <th>Bill Ref</th>
+                    <th>Date</th>
+                    <th>Status</th>
+                    <th>Costing</th>
+                    <th>Total</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </TableScrollContainer>
+                </thead>
+                <tbody>
+                  {purchases.length === 0 ? (
+                    <tr><td colSpan="8" className="text-muted text-center">No stock purchases recorded yet.</td></tr>
+                  ) : purchases.map((p) => (
+                    <tr key={p.id}>
+                      <td><code>{p.purchase_number}</code></td>
+                      <td>{p.supplier_name || 'Direct Purchase'}</td>
+                      <td className="text-xs">{p.invoice_reference || '—'}</td>
+                      <td className="text-xs">{String(p.purchase_date).slice(0, 10)}</td>
+                      <td><Badge variant={p.status === 'RECEIVED' ? 'success' : 'warning'}>{p.status}</Badge></td>
+                      <td>{p.costing_incomplete ? <Badge variant="warning">Cost Missing</Badge> : <Badge variant="success">Complete</Badge>}</td>
+                      <td className="mono">₹{Number(p.total_amount || 0).toFixed(2)}</td>
+                      <td style={{ textAlign: 'right', display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
+                        {p.status === 'ORDERED' && (
+                          <Button size="sm" variant="primary" disabled={submitting} onClick={() => handleReceivePo(p.id)}>Receive Goods</Button>
+                        )}
+                        {p.costing_incomplete && (
+                          <Button size="sm" variant="secondary" onClick={() => openCostCompletion(p)}>Complete Costing</Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableScrollContainer>
+          </div>
         </div>
       )}
 
-      {/* PHYSICAL STOCK COUNTS & ADMIN APPROVAL */}
+      {/* DAILY STOCK CHECK — SIMPLE EXPECTED / ACTUAL / DIFFERENCE TABLE */}
       {activeSection === 'counts' && (
-        <div className="card" style={{ padding: '20px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-            <div>
-              <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Physical Stock Counts &amp; Reconciliation</h3>
-              <p className="text-xs text-muted" style={{ margin: '2px 0 0' }}>Review cashier-submitted stock counts or run a periodic physical count.</p>
-            </div>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                setCntForm({
-                  locationId: selectedLocation || locations[0]?.id || '',
-                  countType: 'PERIODIC',
-                  notes: '',
-                  lines: [{ inventoryItemId: items[0]?.id || '', countedQuantity: '', uomId: items[0]?.uom_id || '', reason: '' }]
-                });
-                setCntModalOpen(true);
-              }}
-            >
-              + New Stock Count
-            </Button>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div className="card" style={{ padding: '20px' }}>
+            <h3 style={{ margin: '0 0 4px', fontSize: '1.05rem', fontWeight: 700 }}>Daily Stock Check</h3>
+            <p className="text-xs text-muted" style={{ margin: '0 0 14px' }}>
+              Enter the actual quantity physically available. Blank rows are skipped and never treated as zero.
+            </p>
+            <form onSubmit={handleSubmitInlineStockCheck} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <TableScrollContainer>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Ingredient</th>
+                      <th className="text-right">Expected Stock</th>
+                      <th style={{ width: '150px' }}>Actual Stock</th>
+                      <th className="text-right">Difference</th>
+                      <th>Reason (if different)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {items.length === 0 ? (
+                      <tr><td colSpan="5" className="text-muted text-center">No ingredients available to count.</td></tr>
+                    ) : items.map((it) => {
+                      const entry = checkEntries[it.id] || { actual: '', reason: '' };
+                      const expected = Number(it.total_on_hand || 0);
+                      const hasVal = entry.actual !== '' && entry.actual !== null && entry.actual !== undefined;
+                      const diff = hasVal ? Number(entry.actual) - expected : null;
+                      return (
+                        <tr key={it.id}>
+                          <td style={{ fontWeight: 600 }}>{it.name}</td>
+                          <td className="text-right mono">{expected.toFixed(2)} {it.uom_code || ''}</td>
+                          <td>
+                            <input
+                              className="input"
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              placeholder="Enter qty..."
+                              value={entry.actual}
+                              onChange={(e) => setCheckEntries((prev) => ({
+                                ...prev,
+                                [it.id]: { ...entry, actual: e.target.value }
+                              }))}
+                            />
+                          </td>
+                          <td className="text-right mono" style={{ fontWeight: 700, color: diff === null ? 'var(--color-text-muted)' : (diff < 0 ? 'var(--color-danger)' : (diff > 0 ? 'var(--color-success)' : 'inherit')) }}>
+                            {diff === null ? '—' : `${diff > 0 ? '+' : ''}${diff.toFixed(2)} ${it.uom_code || ''}`}
+                          </td>
+                          <td>
+                            {diff !== null && Math.abs(diff) > 0.0001 ? (
+                              <input
+                                className="input"
+                                placeholder="Why is it different? *"
+                                value={entry.reason}
+                                onChange={(e) => setCheckEntries((prev) => ({
+                                  ...prev,
+                                  [it.id]: { ...entry, reason: e.target.value }
+                                }))}
+                                required
+                              />
+                            ) : (
+                              <span className="text-xs text-muted">{diff === 0 ? 'Matched' : 'Leave blank to skip'}</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </TableScrollContainer>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                <input
+                  className="input"
+                  style={{ flex: '1 1 240px', maxWidth: '400px' }}
+                  placeholder="Optional check notes..."
+                  value={checkNotes}
+                  onChange={(e) => setCheckNotes(e.target.value)}
+                />
+                <Button type="submit" variant="primary" disabled={submitting || filledCheckLines.length === 0}>
+                  {submitting ? 'Submitting...' : `Submit Stock Check (${filledCheckLines.length})`}
+                </Button>
+              </div>
+            </form>
           </div>
-          <TableScrollContainer>
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Session</th>
-                  <th>Outlet</th>
-                  <th>Type</th>
-                  <th>Lines</th>
-                  <th>Total Variance</th>
-                  <th>Approval</th>
-                  <th style={{ textAlign: 'right' }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {stockCounts.length === 0 ? (
-                  <tr><td colSpan="7" className="text-muted text-center">No stock count sessions recorded yet.</td></tr>
-                ) : stockCounts.map((sc) => (
-                  <tr key={sc.id}>
-                    <td><code>{sc.session_code}</code></td>
-                    <td>{sc.location_name}</td>
-                    <td className="text-xs">{sc.count_type}</td>
-                    <td>{sc.lines_count}</td>
-                    <td className="mono">{Number(sc.total_abs_variance || 0).toFixed(2)}</td>
-                    <td>
-                      <Badge variant={sc.approval_status === 'PENDING_APPROVAL' ? 'warning' : (sc.approval_status === 'REJECTED' ? 'danger' : 'success')}>
-                        {sc.approval_status}
-                      </Badge>
-                    </td>
-                    <td style={{ textAlign: 'right', display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
-                      {sc.approval_status === 'PENDING_APPROVAL' && (
-                        <>
-                          <Button size="sm" variant="primary" disabled={submitting} onClick={() => handleReviewCount(sc.id, 'APPROVED')}>Approve</Button>
-                          <Button size="sm" variant="secondary" disabled={submitting} onClick={() => handleReviewCount(sc.id, 'REJECTED')}>Reject</Button>
-                        </>
-                      )}
-                    </td>
+
+          <div className="card" style={{ padding: '20px' }}>
+            <h4 style={{ margin: '0 0 12px', fontSize: '0.95rem', fontWeight: 700 }}>Stock Check History &amp; Approvals</h4>
+            <TableScrollContainer>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Session</th>
+                    <th>Type</th>
+                    <th>Items Checked</th>
+                    <th>Total Variance</th>
+                    <th>Status</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </TableScrollContainer>
+                </thead>
+                <tbody>
+                  {stockCounts.length === 0 ? (
+                    <tr><td colSpan="6" className="text-muted text-center">No stock checks recorded yet.</td></tr>
+                  ) : stockCounts.map((sc) => (
+                    <tr key={sc.id}>
+                      <td><code>{sc.session_code}</code></td>
+                      <td className="text-xs">{sc.count_type}</td>
+                      <td>{sc.lines_count}</td>
+                      <td className="mono">{Number(sc.total_abs_variance || 0).toFixed(2)}</td>
+                      <td>
+                        <Badge variant={sc.approval_status === 'PENDING_APPROVAL' ? 'warning' : (sc.approval_status === 'REJECTED' ? 'danger' : 'success')}>
+                          {sc.approval_status}
+                        </Badge>
+                      </td>
+                      <td style={{ textAlign: 'right', display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
+                        {sc.approval_status === 'PENDING_APPROVAL' && (
+                          <>
+                            <Button size="sm" variant="primary" disabled={submitting} onClick={() => handleReviewCount(sc.id, 'APPROVED')}>Approve</Button>
+                            <Button size="sm" variant="secondary" disabled={submitting} onClick={() => handleReviewCount(sc.id, 'REJECTED')}>Reject</Button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableScrollContainer>
+          </div>
         </div>
       )}
 
@@ -654,67 +932,6 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
         </div>
       </Modal>
 
-      {/* NEW PURCHASE MODAL */}
-      <Modal
-        isOpen={poModalOpen}
-        onClose={() => setPoModalOpen(false)}
-        title="New Stock Purchase / Goods Receipt"
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setPoModalOpen(false)}>Cancel</Button>
-            <Button variant="primary" disabled={submitting} onClick={handleCreatePurchase}>Save Purchase</Button>
-          </>
-        }
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-            <select className="input" value={poForm.supplierId} onChange={(e) => setPoForm({ ...poForm, supplierId: e.target.value })}>
-              <option value="">Direct Purchase (No Supplier)</option>
-              {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
-            <input className="input" placeholder="Supplier Invoice Ref" value={poForm.invoiceReference} onChange={(e) => setPoForm({ ...poForm, invoiceReference: e.target.value })} />
-            <select className="input" value={poForm.status} onChange={(e) => setPoForm({ ...poForm, status: e.target.value })}>
-              <option value="RECEIVED">Goods Received Now</option>
-              <option value="ORDERED">Purchase Order (Unreceived)</option>
-            </select>
-            <input className="input" type="date" value={poForm.purchaseDate} onChange={(e) => setPoForm({ ...poForm, purchaseDate: e.target.value })} />
-          </div>
-          {poForm.lines.map((ln, idx) => (
-            <div key={idx} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr', gap: '6px' }}>
-              <select className="input" value={ln.inventoryItemId} onChange={(e) => {
-                const next = [...poForm.lines];
-                next[idx].inventoryItemId = e.target.value;
-                setPoForm({ ...poForm, lines: next });
-              }}>
-                <option value="">Ingredient...</option>
-                {items.map((it) => <option key={it.id} value={it.id}>{it.name}</option>)}
-              </select>
-              <input className="input" type="number" step="0.01" placeholder="Qty" value={ln.quantity} onChange={(e) => {
-                const next = [...poForm.lines];
-                next[idx].quantity = e.target.value;
-                setPoForm({ ...poForm, lines: next });
-              }} />
-              <select className="input" value={ln.uomId} onChange={(e) => {
-                const next = [...poForm.lines];
-                next[idx].uomId = e.target.value;
-                setPoForm({ ...poForm, lines: next });
-              }}>
-                <option value="">Unit</option>
-                {uoms.map((u) => <option key={u.id} value={u.id}>{u.code}</option>)}
-              </select>
-              <input className="input" type="number" step="0.01" placeholder="Cost (₹)" value={ln.unitCost} onChange={(e) => {
-                const next = [...poForm.lines];
-                next[idx].unitCost = e.target.value;
-                setPoForm({ ...poForm, lines: next });
-              }} />
-            </div>
-          ))}
-          <Button size="sm" variant="secondary" onClick={() => setPoForm({ ...poForm, lines: [...poForm.lines, { inventoryItemId: '', quantity: '1', uomId: '', unitCost: '', expiryDate: '' }] })}>
-            + Add Line
-          </Button>
-        </div>
-      </Modal>
-
       {/* COMPLETE COSTING MODAL */}
       <Modal
         isOpen={costModal.open}
@@ -745,55 +962,6 @@ export function InventoryStockOps({ activeSection = 'suppliers' }) {
             ))}
           </div>
         )}
-      </Modal>
-
-      {/* STOCK COUNT MODAL */}
-      <Modal
-        isOpen={cntModalOpen}
-        onClose={() => setCntModalOpen(false)}
-        title="Submit Physical Stock Count"
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setCntModalOpen(false)}>Cancel</Button>
-            <Button variant="primary" disabled={submitting} onClick={handleSubmitCount}>Submit Count</Button>
-          </>
-        }
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          {cntForm.lines.map((ln, idx) => (
-            <div key={idx} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 2fr', gap: '6px' }}>
-              <select className="input" value={ln.inventoryItemId} onChange={(e) => {
-                const next = [...cntForm.lines];
-                next[idx].inventoryItemId = e.target.value;
-                setCntForm({ ...cntForm, lines: next });
-              }}>
-                <option value="">Ingredient...</option>
-                {items.map((it) => <option key={it.id} value={it.id}>{it.name} (Exp: {Number(it.total_on_hand || 0)} {it.uom_code})</option>)}
-              </select>
-              <input className="input" type="number" step="0.01" placeholder="Counted" value={ln.countedQuantity} onChange={(e) => {
-                const next = [...cntForm.lines];
-                next[idx].countedQuantity = e.target.value;
-                setCntForm({ ...cntForm, lines: next });
-              }} />
-              <select className="input" value={ln.uomId} onChange={(e) => {
-                const next = [...cntForm.lines];
-                next[idx].uomId = e.target.value;
-                setCntForm({ ...cntForm, lines: next });
-              }}>
-                <option value="">Unit</option>
-                {uoms.map((u) => <option key={u.id} value={u.id}>{u.code}</option>)}
-              </select>
-              <input className="input" placeholder="Reason" value={ln.reason} onChange={(e) => {
-                const next = [...cntForm.lines];
-                next[idx].reason = e.target.value;
-                setCntForm({ ...cntForm, lines: next });
-              }} />
-            </div>
-          ))}
-          <Button size="sm" variant="secondary" onClick={() => setCntForm({ ...cntForm, lines: [...cntForm.lines, { inventoryItemId: '', countedQuantity: '', uomId: '', reason: '' }] })}>
-            + Add Ingredient
-          </Button>
-        </div>
       </Modal>
     </div>
   );

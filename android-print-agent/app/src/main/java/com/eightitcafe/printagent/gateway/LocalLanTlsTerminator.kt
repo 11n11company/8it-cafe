@@ -1,6 +1,7 @@
 package com.eightitcafe.printagent.gateway
 
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.math.BigInteger
@@ -15,52 +16,70 @@ import java.security.Signature
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.Date
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLSocket
 import kotlin.concurrent.thread
 
 /**
  * Pure-JVM Local TLS 1.2/1.3 Terminator forwarding LAN HTTPS & WSS connections
- * to the loopback Ktor CIO server (127.0.0.1:<httpPort>) using a per-device
- * KeyPair and self-signed X.509 certificate with SAN IP/DNS entries.
- * Never uses trust-all SSL or hardcoded static key material.
+ * to the loopback Ktor CIO server (127.0.0.1:<httpPort>) using a persistent
+ * per-device Gateway Root CA and a dynamically signed LAN server certificate
+ * with SAN IP/DNS + ExtendedKeyUsage(serverAuth).
+ * Never uses trust-all SSL or crashes on failed/stalled client handshakes.
  */
 class LocalLanTlsTerminator(
     private val targetHttpPort: Int,
     private val tlsListenPort: Int = 8444,
-    private val lanIp: String = GatewayKtorServer.detectLocalLanIp()
+    @Volatile private var lanIp: String = GatewayKtorServer.detectLocalLanIp(),
+    private val caKeyStoreFile: File? = null
 ) {
     @Volatile
     private var running = false
     private var serverSocket: SSLServerSocket? = null
+    private var executor: ExecutorService? = null
+    private val sslContextRef = AtomicReference<SSLContext>()
 
+    private lateinit var caKeyPair: KeyPair
     lateinit var certificate: X509Certificate
+        private set
+    lateinit var serverCertificate: X509Certificate
         private set
 
     fun start(): Int {
         if (running) return serverSocket?.localPort ?: tlsListenPort
-        val ksPass = CharArray(24).also {
-            val rnd = SecureRandom()
-            val chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-            for (i in it.indices) it[i] = chars[rnd.nextInt(chars.length)]
-        }
-        val kpGen = KeyPairGenerator.getInstance("RSA").apply { initialize(2048, SecureRandom()) }
-        val keyPair = kpGen.generateKeyPair()
-        val cert = generateSelfSignedCert(keyPair, lanIp)
-        certificate = cert
+        loadOrCreateCa()
+        rebuildSslContext(lanIp)
 
-        val ks = KeyStore.getInstance("PKCS12").apply {
-            load(null, null)
-            setKeyEntry("gateway-lan", keyPair.private, ksPass, arrayOf(cert))
+        val tf = ThreadFactory { r ->
+            Thread(r, "LanTlsProxy").apply {
+                isDaemon = true
+                uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, _ -> }
+            }
         }
-        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
-            init(ks, ksPass)
-        }
-        val sslCtx = SSLContext.getInstance("TLS").apply {
-            init(kmf.keyManagers, null, SecureRandom())
-        }
-        val srv = (sslCtx.serverSocketFactory.createServerSocket(tlsListenPort, 50, InetAddress.getByName("0.0.0.0")) as SSLServerSocket).apply {
+        val pool = ThreadPoolExecutor(
+            4,
+            64,
+            60L,
+            TimeUnit.SECONDS,
+            SynchronousQueue(),
+            tf,
+            ThreadPoolExecutor.AbortPolicy()
+        )
+        executor = pool
+
+        val srv = (sslContextRef.get().serverSocketFactory.createServerSocket(
+            tlsListenPort,
+            64,
+            InetAddress.getByName("0.0.0.0")
+        ) as SSLServerSocket).apply {
             enabledProtocols = supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
         }
         serverSocket = srv
@@ -70,10 +89,12 @@ class LocalLanTlsTerminator(
             while (running) {
                 try {
                     val client = srv.accept()
-                    thread(isDaemon = true, name = "LanTlsProxy") {
-                        proxySocket(client)
+                    try {
+                        pool.execute { proxySocket(client) }
+                    } catch (_: Throwable) {
+                        try { client.close() } catch (_: Throwable) {}
                     }
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     if (!running) break
                 }
             }
@@ -81,10 +102,81 @@ class LocalLanTlsTerminator(
         return srv.localPort
     }
 
+    @Synchronized
+    fun updateLanIp(newIp: String) {
+        val clean = newIp.trim()
+        if (clean.isEmpty() || clean == "127.0.0.1" || clean == lanIp) return
+        lanIp = clean
+        if (running) {
+            try {
+                stop()
+                start()
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun loadOrCreateCa() {
+        val storePass = "8it-gateway-ca-local".toCharArray()
+        if (caKeyStoreFile != null && caKeyStoreFile.exists()) {
+            try {
+                val ks = KeyStore.getInstance("PKCS12")
+                caKeyStoreFile.inputStream().use { ks.load(it, storePass) }
+                val priv = ks.getKey("gateway-ca", storePass) as? PrivateKey
+                val cert = ks.getCertificate("gateway-ca") as? X509Certificate
+                if (priv != null && cert != null && cert.notAfter.after(Date())) {
+                    caKeyPair = KeyPair(cert.publicKey, priv)
+                    certificate = cert
+                    return
+                }
+            } catch (_: Throwable) {}
+        }
+        val kpGen = KeyPairGenerator.getInstance("RSA").apply { initialize(2048, SecureRandom()) }
+        val kp = kpGen.generateKeyPair()
+        val caCert = generateCaCert(kp)
+        caKeyPair = kp
+        certificate = caCert
+        if (caKeyStoreFile != null) {
+            try {
+                caKeyStoreFile.parentFile?.mkdirs()
+                val ks = KeyStore.getInstance("PKCS12").apply {
+                    load(null, null)
+                    setKeyEntry("gateway-ca", kp.private, storePass, arrayOf(caCert))
+                }
+                caKeyStoreFile.outputStream().use { ks.store(it, storePass) }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun rebuildSslContext(activeIp: String) {
+        val srvPass = CharArray(24).also {
+            val rnd = SecureRandom()
+            val chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+            for (i in it.indices) it[i] = chars[rnd.nextInt(chars.length)]
+        }
+        val kpGen = KeyPairGenerator.getInstance("RSA").apply { initialize(2048, SecureRandom()) }
+        val srvKp = kpGen.generateKeyPair()
+        val srvCert = generateServerCert(srvKp, caKeyPair, activeIp)
+        serverCertificate = srvCert
+
+        val ks = KeyStore.getInstance("PKCS12").apply {
+            load(null, null)
+            setKeyEntry("gateway-lan", srvKp.private, srvPass, arrayOf(srvCert, certificate))
+        }
+        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+            init(ks, srvPass)
+        }
+        val ctx = SSLContext.getInstance("TLS").apply {
+            init(kmf.keyManagers, null, SecureRandom())
+        }
+        sslContextRef.set(ctx)
+    }
+
     fun stop() {
         running = false
-        try { serverSocket?.close() } catch (_: Exception) {}
+        try { serverSocket?.close() } catch (_: Throwable) {}
         serverSocket = null
+        try { executor?.shutdownNow() } catch (_: Throwable) {}
+        executor = null
     }
 
     fun certificatePem(): String {
@@ -99,15 +191,23 @@ class LocalLanTlsTerminator(
 
     private fun proxySocket(tlsClient: Socket) {
         try {
+            val ssl = tlsClient as? SSLSocket
+            if (ssl != null) {
+                // Swap to latest SSLContext parameters if LAN IP changed, and bound handshake wait
+                ssl.soTimeout = 15_000
+                ssl.startHandshake()
+                ssl.soTimeout = 0
+            }
             Socket("127.0.0.1", targetHttpPort).use { localBackend ->
                 tlsClient.use { client ->
-                    val t1 = thread(isDaemon = true) { copyStream(client.getInputStream(), localBackend.getOutputStream()) }
+                    val pool = executor
+                    val future = pool?.submit { copyStream(client.getInputStream(), localBackend.getOutputStream()) }
                     copyStream(localBackend.getInputStream(), client.getOutputStream())
-                    t1.join(2000)
+                    try { future?.get(2, TimeUnit.SECONDS) } catch (_: Throwable) {}
                 }
             }
-        } catch (_: Exception) {
-            try { tlsClient.close() } catch (_: Exception) {}
+        } catch (_: Throwable) {
+            try { tlsClient.close() } catch (_: Throwable) {}
         }
     }
 
@@ -120,27 +220,66 @@ class LocalLanTlsTerminator(
                 output.write(buf, 0, n)
                 output.flush()
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     companion object {
-        /**
-         * Generates a minimal DER-encoded X.509 v3 self-signed certificate with SAN
-         * (IP:<lanIp>, IP:127.0.0.1, DNS:8it-gateway.local) using pure Java security APIs.
-         */
-        fun generateSelfSignedCert(keyPair: KeyPair, lanIp: String): X509Certificate {
+        private fun caDn() = derSeq(
+            derSet(derSeq(derOid("2.5.4.3"), derUtf8("8it Cafe Local Gateway CA"))),
+            derSet(derSeq(derOid("2.5.4.10"), derUtf8("8it Cafe")))
+        )
+
+        private fun serverDn() = derSeq(
+            derSet(derSeq(derOid("2.5.4.3"), derUtf8("8it-gateway.local"))),
+            derSet(derSeq(derOid("2.5.4.10"), derUtf8("8it Cafe Local Gateway")))
+        )
+
+        fun generateCaCert(caKeyPair: KeyPair): X509Certificate {
+            val now = System.currentTimeMillis()
+            val notBefore = Date(now - 60_000L)
+            val notAfter = Date(now + 3650L * 24 * 60 * 60 * 1000L)
+            val serial = BigInteger(64, SecureRandom()).abs().max(BigInteger.ONE)
+            val sigAlg = derSeq(derOid("1.2.840.113549.1.1.11"), byteArrayOf(0x05, 0x00))
+
+            // BasicConstraints: critical=TRUE, cA=TRUE
+            val bcExt = derSeq(
+                derOid("2.5.29.19"),
+                byteArrayOf(0x01, 0x01, 0xFF.toByte()),
+                derOctet(derSeq(byteArrayOf(0x01, 0x01, 0xFF.toByte())))
+            )
+            // KeyUsage: critical=TRUE, keyCertSign (0x04) | cRLSign (0x02) -> unusedBits=1, 0x06
+            val kuExt = derSeq(
+                derOid("2.5.29.15"),
+                byteArrayOf(0x01, 0x01, 0xFF.toByte()),
+                derOctet(tlv(0x03, byteArrayOf(0x01, 0x06)))
+            )
+            val extensions = derExplicit(3, derSeq(bcExt, kuExt))
+
+            val tbs = derSeq(
+                derExplicit(0, derInt(BigInteger.valueOf(2))),
+                derInt(serial),
+                sigAlg,
+                caDn(),
+                derSeq(derUtcTime(notBefore), derUtcTime(notAfter)),
+                caDn(),
+                caKeyPair.public.encoded,
+                extensions
+            )
+            val sig = Signature.getInstance("SHA256withRSA").apply {
+                initSign(caKeyPair.private)
+                update(tbs)
+            }.sign()
+            val fullCert = derSeq(tbs, sigAlg, derBitString(sig))
+            return CertificateFactory.getInstance("X.509")
+                .generateCertificate(ByteArrayInputStream(fullCert)) as X509Certificate
+        }
+
+        fun generateServerCert(serverKeyPair: KeyPair, caKeyPair: KeyPair, lanIp: String): X509Certificate {
             val now = System.currentTimeMillis()
             val notBefore = Date(now - 60_000L)
             val notAfter = Date(now + 365L * 24 * 60 * 60 * 1000L)
-            val serial = BigInteger(64, SecureRandom()).abs()
-
-            // Minimal ASN.1 DER X.509 v3 builder
-            val dn = derSeq(
-                derSet(derSeq(derOid("2.5.4.3"), derUtf8("8it-gateway.local"))),
-                derSet(derSeq(derOid("2.5.4.10"), derUtf8("8it Cafe Local Gateway")))
-            )
-            val validity = derSeq(derUtcTime(notBefore), derUtcTime(notAfter))
-            val sigAlg = derSeq(derOid("1.2.840.113549.1.1.11"), byteArrayOf(0x05, 0x00)) // sha256WithRSAEncryption
+            val serial = BigInteger(64, SecureRandom()).abs().max(BigInteger.ONE)
+            val sigAlg = derSeq(derOid("1.2.840.113549.1.1.11"), byteArrayOf(0x05, 0x00))
 
             val sanItems = mutableListOf(
                 derTagged(2, "8it-gateway.local".toByteArray()),
@@ -153,26 +292,43 @@ class LocalLanTlsTerminator(
             } catch (_: Exception) {}
             val sanExt = derSeq(derOid("2.5.29.17"), derOctet(derSeq(*sanItems.toTypedArray())))
             val bcExt = derSeq(derOid("2.5.29.19"), byteArrayOf(0x01, 0x01, 0xFF.toByte()), derOctet(derSeq()))
-            val extensions = derExplicit(3, derSeq(sanExt, bcExt))
+            // KeyUsage: digitalSignature (0x80) | keyEncipherment (0x20) -> 0xA0
+            val kuExt = derSeq(
+                derOid("2.5.29.15"),
+                byteArrayOf(0x01, 0x01, 0xFF.toByte()),
+                derOctet(tlv(0x03, byteArrayOf(0x05, 0xA0.toByte())))
+            )
+            // ExtendedKeyUsage: id-kp-serverAuth (1.3.6.1.5.5.7.3.1)
+            val ekuExt = derSeq(
+                derOid("2.5.29.37"),
+                derOctet(derSeq(derOid("1.3.6.1.5.5.7.3.1")))
+            )
+            val extensions = derExplicit(3, derSeq(sanExt, bcExt, kuExt, ekuExt))
 
             val tbs = derSeq(
-                derExplicit(0, derInt(BigInteger.valueOf(2))), // v3
+                derExplicit(0, derInt(BigInteger.valueOf(2))),
                 derInt(serial),
                 sigAlg,
-                dn,
-                validity,
-                dn,
-                keyPair.public.encoded,
+                caDn(),
+                derSeq(derUtcTime(notBefore), derUtcTime(notAfter)),
+                serverDn(),
+                serverKeyPair.public.encoded,
                 extensions
             )
             val sig = Signature.getInstance("SHA256withRSA").apply {
-                initSign(keyPair.private)
+                initSign(caKeyPair.private)
                 update(tbs)
             }.sign()
             val fullCert = derSeq(tbs, sigAlg, derBitString(sig))
             return CertificateFactory.getInstance("X.509")
                 .generateCertificate(ByteArrayInputStream(fullCert)) as X509Certificate
         }
+
+        /**
+         * Backward-compatible helper for unit tests.
+         */
+        fun generateSelfSignedCert(keyPair: KeyPair, lanIp: String): X509Certificate =
+            generateServerCert(keyPair, keyPair, lanIp)
 
         private fun derLen(len: Int): ByteArray = when {
             len < 128 -> byteArrayOf(len.toByte())

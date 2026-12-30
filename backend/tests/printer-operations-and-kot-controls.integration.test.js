@@ -419,6 +419,8 @@ describe('Phase 6 Priority 4 — Printer Operations, KOT Controls & Receipt Accu
     assert.equal(parcelRes.status, 201);
     const origKotId = parcelRes.body.data.kotId;
     const origKotNum = parcelRes.body.data.kotNumber;
+    const assignedParcelRef = parcelRes.body.data.parcelOrderNumber;
+    assert.match(assignedParcelRef, /^PCL-\d{8}-\d{4}$/);
 
     // Reprint the ticket
     const reprintRes = await apiRequest(`/api/v1/kot/tickets/${origKotId}/reprint`, {
@@ -443,7 +445,7 @@ describe('Phase 6 Priority 4 — Printer Operations, KOT Controls & Receipt Accu
     assert.ok(payload.watermark.includes('DUPLICATE REPRINT'));
     assert.equal(payload.isReprint, true);
     assert.equal(payload.orderType, 'PARCEL');
-    assert.equal(payload.parcelOrderNumber, 'PCL-REPRINT-TEST');
+    assert.equal(payload.parcelOrderNumber, assignedParcelRef);
   });
 
   // ===========================================================================
@@ -464,13 +466,15 @@ describe('Phase 6 Priority 4 — Printer Operations, KOT Controls & Receipt Accu
     assert.equal(b1.status, 201);
     assert.equal(b1.body.data.batchNumber, 1);
     assert.equal(b1.body.data.itemCount, 1);
+    const assignedParcelRef = b1.body.data.parcelOrderNumber;
+    assert.match(assignedParcelRef, /^PCL-\d{8}-\d{4}$/);
 
     // Second batch top-up: Customer now wants 2 Lattes + 1 Burger
     const b2 = await apiRequest('/api/v1/kot/parcel', {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: parcelRef,
+        parcelOrderNumber: assignedParcelRef,
         items: [
           { productId: prodLatteId, quantity: 2 },
           { productId: prodBurgerId, quantity: 1 }
@@ -487,7 +491,7 @@ describe('Phase 6 Priority 4 — Printer Operations, KOT Controls & Receipt Accu
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: parcelRef,
+        parcelOrderNumber: assignedParcelRef,
         items: [
           { productId: prodLatteId, quantity: 2 },
           { productId: prodBurgerId, quantity: 1 }

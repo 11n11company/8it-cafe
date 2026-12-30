@@ -1300,25 +1300,10 @@ async function sendKotForTableSession(companyId, sessionId, waiterId, idempotenc
     const batchNumber = parseInt(batchRes.rows[0].next_batch, 10);
     const isAdditional = batchNumber > 1;
 
-    // 8. Generate concurrency-safe distinct Dine-In KOT number (Finding 10)
+    // 8. Generate concurrency-safe distinct daily Dine-In KOT number (Finding 10)
     const kotId = crypto.randomUUID();
-    let kotNumber;
-    let attempts = 0;
-    while (attempts < 10) {
-      attempts++;
-      const seqRes = await dbClient.query(
-        `SELECT fn_get_next_kot_sequence($1, 'DINE_IN') AS seq`,
-        [companyId]
-      );
-      kotNumber = `KOT-T${session.table_number}-B${batchNumber}-${String(seqRes.rows[0].seq).padStart(4, '0')}`;
-      const existingCheck = await dbClient.query(
-        `SELECT 1 FROM kots WHERE company_id = $1 AND kot_number = $2`,
-        [companyId, kotNumber]
-      );
-      if (existingCheck.rows.length === 0) {
-        break;
-      }
-    }
+    const { generateDailyKotNumber } = require('./kot.service');
+    const kotNumber = await generateDailyKotNumber(dbClient, companyId, 'DINE_IN');
     const waiterName = session.waiter_name || session.waiter_username || 'Staff';
 
     // 9. Insert KOT record with is_additional flag
@@ -2298,7 +2283,7 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
         );
         await client.query('RELEASE SAVEPOINT sp_toi_cancel_qty');
       } catch (colErr) {
-        await client.query('ROLLBACK TO SAVEPOINT sp_toi_cancel_qty').catch(() => {});
+        await client.query('ROLLBACK TO SAVEPOINT sp_toi_cancel_qty').catch(() => { });
         if (colErr.code !== '42703') throw colErr;
         await client.query(
           `UPDATE table_order_items

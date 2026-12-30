@@ -29,7 +29,10 @@ export function PrintFailureBanner() {
   useEffect(() => {
     loadAlerts({ noRetry: true });
     const timer = !isRealtimeConnected
-      ? setInterval(() => loadAlerts({ noRetry: true }), 8000)
+      ? setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden) return;
+          loadAlerts({ noRetry: true });
+        }, 8000)
       : null;
     const unsubRealtime = subscribeRealtime(
       ['print_job.failed', 'print_job.completed', 'printer.status_changed', 'realtime.resync'],
@@ -52,28 +55,66 @@ export function PrintFailureBanner() {
     };
   }, [loadAlerts, isRealtimeConnected, subscribeRealtime]);
 
-  const handleRetryOne = async (jobId) => {
+  const handleRetryOne = async (jobId, status) => {
+    let confirmUncertain = false;
+    if (status === 'UNCERTAIN') {
+      const ok = typeof window === 'undefined' || window.confirm(
+        'Print delivery was uncertain and may have already printed. Retry anyway?'
+      );
+      if (!ok) return;
+      confirmUncertain = true;
+    }
     setRetryingId(jobId);
     setRetryError(null);
     try {
-      await api.printers.retryJob(jobId);
+      await api.printers.retryJob(jobId, confirmUncertain ? { confirmUncertain: true } : {});
       setAlerts((prev) => prev.filter((a) => a.id !== jobId));
     } catch (err) {
+      if (!confirmUncertain && err?.code === 'UNCERTAIN_CONFIRMATION_REQUIRED') {
+        const ok = typeof window === 'undefined' || window.confirm(
+          err.message || 'Print delivery was uncertain and may have already printed. Retry anyway?'
+        );
+        if (ok) {
+          try {
+            await api.printers.retryJob(jobId, { confirmUncertain: true });
+            setAlerts((prev) => prev.filter((a) => a.id !== jobId));
+            return;
+          } catch (retryErr) {
+            setRetryError(retryErr.message || 'Retry failed');
+            await loadAlerts({ noRetry: true });
+            return;
+          }
+        }
+      }
       setRetryError(err.message || 'Retry failed');
+      await loadAlerts({ noRetry: true });
     } finally {
       setRetryingId(null);
     }
   };
 
   const handleRetryAll = async () => {
+    const hasUncertain = alerts.some((a) => a.status === 'UNCERTAIN');
+    let confirmUncertain = false;
+    if (hasUncertain) {
+      const ok = typeof window === 'undefined' || window.confirm(
+        'One or more print jobs had an uncertain delivery outcome and may have already printed. Retry all anyway?'
+      );
+      if (!ok) return;
+      confirmUncertain = true;
+    }
     setRetryingId('ALL');
     setRetryError(null);
     try {
-      await Promise.all(alerts.map((a) => api.printers.retryJob(a.id)));
+      await Promise.all(
+        alerts.map((a) =>
+          api.printers.retryJob(a.id, (confirmUncertain || a.status === 'UNCERTAIN') ? { confirmUncertain: true } : {})
+        )
+      );
       setAlerts([]);
     } catch (err) {
       setRetryError(err.message || 'Retry failed');
-      await loadAlerts();
+      await loadAlerts({ noRetry: true });
     } finally {
       setRetryingId(null);
     }
@@ -117,7 +158,7 @@ export function PrintFailureBanner() {
           type="button"
           className="ui-btn ui-btn--danger ui-btn--sm"
           disabled={retryingId !== null}
-          onClick={() => handleRetryOne(first.id)}
+          onClick={() => handleRetryOne(first.id, first.status)}
         >
           <RotateCw size={13} aria-hidden="true" />
           <span>{retryingId === first.id ? 'Retrying...' : 'Retry Print'}</span>

@@ -438,37 +438,89 @@ export function InventorySetupAndMasters({ activeSection = 'setup', onNavigateSe
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '10px' }}>
-            {setupStatus.steps.map((st) => (
-              <div
-                key={st.key}
-                style={{
-                  border: '1px solid var(--border-color, #e5e7eb)',
-                  borderRadius: '8px',
-                  padding: '12px',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  background: st.completed ? 'rgba(16, 185, 129, 0.05)' : 'transparent'
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: '0.85rem', fontWeight: 600 }}>
-                    {st.step}. {st.title}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '12px' }}>
+            {[
+              {
+                stage: 'STEP 1 — Create Ingredients',
+                desc: 'Measurement units, custom units, categories, ingredients & packaging conversions',
+                keys: ['units', 'categories', 'items', 'conversions'],
+                actionTarget: 'items',
+                actionLabel: 'Manage Ingredients'
+              },
+              {
+                stage: 'STEP 2 — Enter Current Stock',
+                desc: 'Opening quantities, opening costs, low-stock alerts & reorder levels',
+                keys: ['opening_stock', 'low_stock'],
+                actionTarget: 'items',
+                actionLabel: 'Enter Stock'
+              },
+              {
+                stage: 'STEP 3 — Configure Menu Recipes',
+                desc: 'Link POS menu products to ingredient quantities & recipe costs',
+                keys: ['recipes'],
+                actionTarget: 'recipes',
+                actionLabel: 'Configure Recipes'
+              },
+              {
+                stage: 'STEP 4 — Enable Automatic Tracking',
+                desc: 'Review setup, expense categories & activate automatic stock deduction',
+                keys: ['expense_categories', 'tracking'],
+                actionTarget: null,
+                actionLabel: null
+              }
+            ].map((grp) => {
+              const matchedSteps = (setupStatus.steps || []).filter((s) => grp.keys.includes(s.key));
+              const doneCount = matchedSteps.filter((s) => s.completed).length;
+              const isStageDone = matchedSteps.length > 0 && doneCount === matchedSteps.length;
+              return (
+                <div
+                  key={grp.stage}
+                  style={{
+                    border: '1px solid var(--border-color, #e5e7eb)',
+                    borderRadius: '10px',
+                    padding: '14px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: '10px',
+                    background: isStageDone ? 'rgba(16, 185, 129, 0.06)' : 'transparent'
+                  }}
+                >
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                      <span style={{ fontSize: '0.9rem', fontWeight: 700 }}>{grp.stage}</span>
+                      <Badge variant={isStageDone ? 'success' : 'secondary'}>{isStageDone ? 'Ready' : 'Optional / Pending'}</Badge>
+                    </div>
+                    <p className="text-xs text-muted" style={{ margin: '6px 0 0' }}>{grp.desc}</p>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+                      {matchedSteps.map((st) => (
+                        <button
+                          key={st.key}
+                          type="button"
+                          onClick={() => stepTargetMap[st.key] && onNavigateSection && onNavigateSection(stepTargetMap[st.key])}
+                          style={{
+                            border: '1px solid var(--border-color, #e5e7eb)',
+                            background: st.completed ? '#ecfdf5' : '#f9fafb',
+                            color: st.completed ? '#065f46' : '#374151',
+                            borderRadius: '999px',
+                            padding: '3px 8px',
+                            fontSize: '0.73rem',
+                            cursor: stepTargetMap[st.key] ? 'pointer' : 'default'
+                          }}
+                        >
+                          {st.completed ? '✓ ' : ''}{st.title}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <div className="text-xs text-muted">
-                    {st.completed ? `Configured (${st.count})` : (st.requiredForActivation ? 'Required before activation' : 'Optional / Pending')}
-                  </div>
+                  {grp.actionTarget && onNavigateSection && (
+                    <Button size="sm" variant="secondary" onClick={() => onNavigateSection(grp.actionTarget)}>
+                      {grp.actionLabel}
+                    </Button>
+                  )}
                 </div>
-                {stepTargetMap[st.key] && onNavigateSection ? (
-                  <Button size="sm" variant="secondary" onClick={() => onNavigateSection(stepTargetMap[st.key])}>
-                    {st.completed ? 'Manage' : 'Configure'}
-                  </Button>
-                ) : (
-                  <Badge variant={st.completed ? 'success' : 'secondary'}>{st.completed ? 'Done' : 'Pending'}</Badge>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -944,23 +996,29 @@ export function InventorySetupAndMasters({ activeSection = 'setup', onNavigateSe
         {convItem && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             <div style={{ border: '1px solid var(--border-color, #e5e7eb)', borderRadius: '8px', padding: '12px' }}>
-              <div className="text-xs font-bold" style={{ marginBottom: '8px' }}>Add Packaging or Kitchen Conversion</div>
+              <div className="text-xs font-bold" style={{ marginBottom: '8px' }}>Easy Packaging Conversion</div>
+              <div style={{ fontSize: '0.82rem', color: '#374151', marginBottom: '8px' }}>
+                I purchase <strong>{convItem.name}</strong> in:
+              </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                <input
-                  className="input"
-                  placeholder="Label (e.g. Small Packet, Crate, 1 Scoop)"
-                  value={convForm.label}
-                  onChange={(e) => setConvForm({ ...convForm, label: e.target.value })}
-                />
                 <select className="input" value={convForm.fromUomId} onChange={(e) => setConvForm({ ...convForm, fromUomId: e.target.value })}>
-                  <option value="">Select Source Unit...</option>
+                  <option value="">Select purchase unit (e.g. Packet, Bag)...</option>
                   {uoms.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.code})</option>)}
                 </select>
                 <input
                   className="input"
+                  placeholder="Optional label (e.g. 500ml Packet)"
+                  value={convForm.label}
+                  onChange={(e) => setConvForm({ ...convForm, label: e.target.value })}
+                />
+                <div style={{ gridColumn: '1 / -1', fontSize: '0.82rem', color: '#374151' }}>
+                  Each <strong>{uoms.find((u) => u.id === convForm.fromUomId)?.name || 'package'}</strong> contains:
+                </div>
+                <input
+                  className="input"
                   type="number"
                   step="0.000001"
-                  placeholder="Factor (e.g. 500)"
+                  placeholder="Amount (e.g. 500)"
                   value={convForm.conversionFactor}
                   onChange={(e) => setConvForm({ ...convForm, conversionFactor: e.target.value })}
                 />
@@ -980,8 +1038,13 @@ export function InventorySetupAndMasters({ activeSection = 'setup', onNavigateSe
                     ))}
                   </select>
                 )}
-                <Button variant="primary" size="sm" disabled={submitting} onClick={handleAddConversion}>+ Add Conversion</Button>
+                <Button variant="primary" size="sm" disabled={submitting} onClick={handleAddConversion}>+ Save Conversion</Button>
               </div>
+              {convForm.fromUomId && Number(convForm.conversionFactor || 0) > 0 && convForm.targetMode === 'UOM' && (
+                <div style={{ marginTop: '8px', padding: '6px 10px', borderRadius: '6px', background: '#ecfdf5', color: '#065f46', fontSize: '0.8rem' }}>
+                  Therefore: <strong>1 {uoms.find((u) => u.id === convForm.fromUomId)?.name} = {convForm.conversionFactor} {uoms.find((u) => u.id === convForm.toUomId)?.code || ''}</strong>
+                </div>
+              )}
             </div>
 
             <div>

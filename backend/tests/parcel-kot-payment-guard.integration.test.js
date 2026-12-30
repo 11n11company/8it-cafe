@@ -278,14 +278,11 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
   });
 
   it('3. Successful KOT dispatch followed by payment allows checkout to complete cleanly', async () => {
-    const parcelRef = `PCL-SUCCESS-${Date.now()}`;
-
-    // Step A: Send KOT
+    // Step A: Send KOT (server assigns authoritative PCL-YYYYMMDD-XXXX)
     const kotRes = await apiRequest('/api/v1/kot/parcel', {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: parcelRef,
         items: [
           { productId: prodCappuccinoId, quantity: 1 },
           { productId: prodBrownieId, quantity: 2 }
@@ -297,6 +294,8 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
     assert.strictEqual(kotRes.body.success, true);
     assert.strictEqual(kotRes.body.data.itemCount, 2);
     assert.ok(kotRes.body.data.kotNumber);
+    const parcelRef = kotRes.body.data.parcelOrderNumber;
+    assert.match(parcelRef, /^PCL-\d{8}-\d{4,}$/);
 
     // Step B: Complete payment
     const payRes = await apiRequest('/api/v1/billing/invoices', {
@@ -386,8 +385,6 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
   });
 
   it('5. Printer restored retry allows KOT and subsequent payment completion', async () => {
-    const parcelRef = `PCL-RETRY-${Date.now()}`;
-
     // Ensure printer is active
     await pool.query(`UPDATE printers SET is_active = TRUE WHERE id = $1`, [kitchenPrinterId]);
 
@@ -396,7 +393,6 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: parcelRef,
         items: [
           { productId: prodCappuccinoId, quantity: 2 }
         ]
@@ -405,6 +401,7 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
 
     assert.strictEqual(kotRes.status, 201);
     assert.strictEqual(kotRes.body.data.itemCount, 1);
+    const parcelRef = kotRes.body.data.parcelOrderNumber;
 
     // Payment succeeds
     const payRes = await apiRequest('/api/v1/billing/invoices', {
@@ -427,14 +424,11 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
   });
 
   it('6. Partially dispatched parcel order sends only remaining unsent delta quantities', async () => {
-    const parcelRef = `PCL-DELTA-${Date.now()}`;
-
     // Step A: Initial KOT sent with 1 Cappuccino and 1 Brownie
     const firstKot = await apiRequest('/api/v1/kot/parcel', {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: parcelRef,
         items: [
           { productId: prodCappuccinoId, quantity: 1 },
           { productId: prodBrownieId, quantity: 1 }
@@ -443,6 +437,7 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
     });
     assert.strictEqual(firstKot.status, 201);
     assert.strictEqual(firstKot.body.data.itemCount, 2);
+    const parcelRef = firstKot.body.data.parcelOrderNumber;
 
     // Step B: Customer adds 2 more Cappuccinos (total 3) and 1 more Brownie (total 2)
     // Attempting payment now without dispatching the additional quantities must be blocked
@@ -510,19 +505,17 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
   });
 
   it('7. Duplicate KOT submission and retries prevent duplicate tickets (itemCount: 0)', async () => {
-    const parcelRef = `PCL-DEDUP-${Date.now()}`;
-
     // Send KOT
     const kot1 = await apiRequest('/api/v1/kot/parcel', {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: parcelRef,
         items: [{ productId: prodCappuccinoId, quantity: 2 }]
       }
     });
     assert.strictEqual(kot1.status, 201);
     assert.strictEqual(kot1.body.data.itemCount, 1);
+    const parcelRef = kot1.body.data.parcelOrderNumber;
 
     // Repeat click without adding items
     const kot2 = await apiRequest('/api/v1/kot/parcel', {
@@ -579,11 +572,12 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
       'Kitchen ticket has not been sent. Please send the KOT before completing payment.'
     );
 
-    // Step C: Send KOT for the parcel order
+    // Step C: Send KOT for the parcel order linked to draftInvoiceId
     const kotRes = await apiRequest('/api/v1/kot/parcel', {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
+        invoiceId: draftInvoiceId,
         parcelOrderNumber: parcelRef,
         items: [{ productId: prodBrownieId, quantity: 1 }]
       }
@@ -630,21 +624,21 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
     assert.strictEqual(check1.body.data.unsentItems.length, 1);
     assert.strictEqual(check1.body.data.unsentItems[0].name, 'Hot Cappuccino Guard');
 
-    // After KOT: allDispatched is true
-    await apiRequest('/api/v1/kot/parcel', {
+    // After KOT: allDispatched is true (consume server-assigned parcelOrderNumber)
+    const kot9Res = await apiRequest('/api/v1/kot/parcel', {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: parcelRef,
         items: [{ productId: prodCappuccinoId, quantity: 2 }]
       }
     });
+    const parcelRefAfterKot = kot9Res.body.data.parcelOrderNumber;
 
     const check2 = await apiRequest('/api/v1/kot/parcel/verify-dispatch', {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: parcelRef,
+        parcelOrderNumber: parcelRefAfterKot,
         items: [
           { productId: prodCappuccinoId, quantity: 2 },
           { productId: prodGiftMugId, quantity: 1 }
@@ -658,8 +652,6 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
   });
 
   it('10. Kitchen printer offline (no agent heartbeat): KOT queue accepts ticket, returns queueAccepted: true, printerOnline: false, and allows payment', async () => {
-    const parcelRef = `PCL-QUEUE-OFFLINE-${Date.now()}`;
-
     // Ensure no print agents have recent heartbeat for this company
     await pool.query(
       `UPDATE print_agents SET last_heartbeat_at = NOW() - INTERVAL '10 minutes' WHERE company_id = $1`,
@@ -671,12 +663,12 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: parcelRef,
         items: [{ productId: prodCappuccinoId, quantity: 1 }]
       }
     });
 
     assert.strictEqual(kotRes.status, 201);
+    const parcelRef = kotRes.body.data.parcelOrderNumber;
     assert.strictEqual(kotRes.body.data.queueAccepted, true);
     assert.strictEqual(kotRes.body.data.printerOnline, false);
     assert.strictEqual(kotRes.body.data.message, 'KOT queued — waiting for kitchen printer');
@@ -816,18 +808,16 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
   });
 
   it('13. Repeated clicks and deduplication: repeated Send to KOT on fully dispatched parcel order returns delta 0, alreadySent: true', async () => {
-    const parcelRef = `PCL-REPEAT-${Date.now()}`;
-
     // First send
     const kot1 = await apiRequest('/api/v1/kot/parcel', {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: parcelRef,
         items: [{ productId: prodCappuccinoId, quantity: 2 }]
       }
     });
     assert.strictEqual(kot1.status, 201);
+    const parcelRef = kot1.body.data.parcelOrderNumber;
 
     // Repeated send of identical order
     const kot2 = await apiRequest('/api/v1/kot/parcel', {
@@ -852,18 +842,16 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
   });
 
   it('14. Partial KOT dispatch: adding an item to an already sent parcel order dispatches only the delta and batches correctly', async () => {
-    const parcelRef = `PCL-DELTA-${Date.now()}`;
-
     // First send: 1 Cappuccino
     const kot1 = await apiRequest('/api/v1/kot/parcel', {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: parcelRef,
         items: [{ productId: prodCappuccinoId, quantity: 1 }]
       }
     });
     assert.strictEqual(kot1.status, 201);
+    const parcelRef = kot1.body.data.parcelOrderNumber;
     assert.strictEqual(kot1.body.data.batchNumber, 1);
     assert.strictEqual(kot1.body.data.itemCount, 1);
 
@@ -885,10 +873,10 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
     assert.strictEqual(kot2.body.data.items[0].itemName, 'Fudge Brownie Guard');
     assert.strictEqual(kot2.body.data.items[0].quantity, 2);
 
-    // Verify database total items for this parcel order
+    // Verify database total items for this parcel order (company-scoped)
     const totalItems = await pool.query(
-      `SELECT SUM(ki.quantity)::int AS total_qty FROM kots k JOIN kot_items ki ON k.id = ki.kot_id WHERE k.parcel_order_number = $1`,
-      [parcelRef]
+      `SELECT SUM(ki.quantity)::int AS total_qty FROM kots k JOIN kot_items ki ON k.id = ki.kot_id WHERE k.parcel_order_number = $1 AND k.company_id = $2`,
+      [parcelRef, companyId]
     );
     assert.strictEqual(totalItems.rows[0].total_qty, 3, 'Total items must equal 1 Cap + 2 Brownies');
   });

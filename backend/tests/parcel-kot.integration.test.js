@@ -335,13 +335,10 @@ describe('Separate Dine-In and Parcel KOT Workflows Acceptance Tests', () => {
   let parcelKotId;
 
   it('4. Cashier creates a PARCEL KOT for counter order without a dining table', async () => {
-    testParcelRef = `PCL-TEST-${Date.now().toString(36).toUpperCase()}`;
-
     const parcelRes = await apiRequest('/api/v1/kot/parcel', {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: testParcelRef,
         items: [
           { productId: prodCappuccinoId, quantity: 1, notes: 'Parcel pack with cup sleeve' },
           { productId: prodBrownieId, quantity: 2, notes: 'Box pack separately' }
@@ -352,7 +349,8 @@ describe('Separate Dine-In and Parcel KOT Workflows Acceptance Tests', () => {
     assert.strictEqual(parcelRes.status, 201);
     assert.strictEqual(parcelRes.body.success, true);
     assert.strictEqual(parcelRes.body.data.orderType, 'PARCEL');
-    assert.strictEqual(parcelRes.body.data.parcelOrderNumber, testParcelRef);
+    testParcelRef = parcelRes.body.data.parcelOrderNumber;
+    assert.match(testParcelRef, /^PCL-\d{8}-\d{4,}$/);
     assert.ok(parcelRes.body.data.kotNumber, 'Must return KOT number');
     parcelKotId = parcelRes.body.data.kotId;
 
@@ -377,7 +375,7 @@ describe('Separate Dine-In and Parcel KOT Workflows Acceptance Tests', () => {
     const printPayload = typeof printJobRes.rows[0].payload === 'string' ? JSON.parse(printJobRes.rows[0].payload) : printJobRes.rows[0].payload;
     assert.strictEqual(printPayload.orderType, 'PARCEL');
     assert.strictEqual(printPayload.title, 'PARCEL / TAKEAWAY ORDER');
-    assert.strictEqual(printPayload.header, "8itcafe & Seri's Hub");
+    assert.strictEqual(printPayload.header, "Seri's Hub & 8it Cafe");
     assert.strictEqual(printPayload.parcelOrderNumber, testParcelRef);
     assert.strictEqual(printPayload.cashierName, 'Priya Cashier');
     assert.strictEqual(printPayload.tableNumber, null, 'Parcel ticket print payload must NEVER contain table number');

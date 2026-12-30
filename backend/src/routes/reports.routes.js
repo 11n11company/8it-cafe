@@ -25,6 +25,26 @@ function createReportsRouter(dependencies = {}) {
     next(err);
   }
 
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  router.use((req, res, next) => {
+    const { brandId, locationId } = req.query || {};
+    if (brandId !== undefined && brandId !== '' && !UUID_RE.test(String(brandId).trim())) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'INVALID_ID', message: 'brandId must be a valid UUID.' },
+        meta: { timestamp: new Date().toISOString(), requestId: req.id || null }
+      });
+    }
+    if (locationId !== undefined && locationId !== '' && !UUID_RE.test(String(locationId).trim())) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'INVALID_ID', message: 'locationId must be a valid UUID.' },
+        meta: { timestamp: new Date().toISOString(), requestId: req.id || null }
+      });
+    }
+    return next();
+  });
+
   // --------------------------------------------------------------------------
   // 1. Dashboard Comprehensive Summary
   // --------------------------------------------------------------------------

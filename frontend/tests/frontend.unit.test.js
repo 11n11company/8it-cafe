@@ -1706,7 +1706,7 @@ describe('Frontend POS & Administration Interface Tests', () => {
     it('33.1 Customer Tax Invoice displays 8it Cafe & Seri’s Hub with Title Case address centered', () => {
       const receiptCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/ReceiptModal.jsx'), 'utf8');
       assert.ok(receiptCode.includes("Seri's Hub & 8it Cafe"), "Receipt displays Seri's Hub & 8it Cafe");
-      assert.ok(receiptCode.includes('Swagathamad Kottakkal Malappuram Kerala'), 'Receipt displays Title Case address Swagathamad Kottakkal Malappuram Kerala');
+      assert.ok(receiptCode.includes('Swagathamad Kottakkal Kerala'), 'Receipt displays Title Case address Swagathamad Kottakkal Kerala');
       assert.ok(receiptCode.includes('receipt-address'), 'Receipt renders address with receipt-address styling');
       assert.ok(!receiptCode.includes('receipt-logo-wrap'), 'Receipt does not render logo');
     });
@@ -1741,7 +1741,8 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(!escPosCode.includes('Rounding Adj:'), 'EscPosBuilder customer invoice removes Rounding Adj line');
       assert.ok(escPosCode.includes('[ END OF KITCHEN ORDER ]'), 'KOT ends cleanly with END OF KITCHEN ORDER');
       assert.ok(escPosCode.includes("Seri's Hub & 8it Cafe"), "EscPosBuilder default brand is Seri's Hub & 8it Cafe");
-      assert.ok(escPosCode.includes('Swagathamad Kottakkal Malappuram Kerala'), 'EscPosBuilder default address is Swagathamad Kottakkal Malappuram Kerala');
+      assert.ok(escPosCode.includes('Swagathamad Kottakkal Kerala'), 'EscPosBuilder default address is Swagathamad Kottakkal Kerala');
+      assert.ok(!escPosCode.includes('[ BRAND:'), 'EscPosBuilder KOT omits brand grouping labels');
       assert.ok(!escPosCode.includes("8it Cafe & Seri's Hub POS System"), 'EscPosBuilder footer omits POS system software branding');
     });
 
@@ -2124,7 +2125,7 @@ describe('Frontend POS & Administration Interface Tests', () => {
 
       assert.ok(opsCode.includes('Opening Stock Initialization') && opsCode.includes('Supplier Management'), 'Admin stock ops includes opening stock and suppliers');
       assert.ok(opsCode.includes('Complete Costing') && opsCode.includes('reviewStockCount'), 'Admin stock ops includes missing costing and count review');
-      assert.ok(cashCode.includes('Stock Received') && cashCode.includes('Physical Stock Count') && cashCode.includes('Record Wastage'), 'CashierStockManagement exposes daily stock tabs');
+      assert.ok(cashCode.includes('Add Stock') && cashCode.includes('Daily Stock Check') && cashCode.includes('Record Wastage'), 'CashierStockManagement exposes simplified daily stock tabs');
       assert.ok(hdrCode.includes('Stock Management') && appCode.includes('CashierStockManagement'), 'Cashier header and App wire Stock Management');
     });
 

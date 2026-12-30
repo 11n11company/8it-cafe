@@ -133,13 +133,16 @@ async function createUnitOfMeasurement(companyId, payload) {
   const cleanSymbol = symbol ? symbol.trim() : cleanCode;
 
   try {
-    const res = await pool.query(
-      `INSERT INTO units_of_measurement (company_id, name, code, symbol, dimension, base_unit_id, conversion_factor)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING id, name, code, symbol, dimension, base_unit_id, conversion_factor, is_active, created_at, updated_at`,
-      [companyId, name.trim(), cleanCode, cleanSymbol, normalizedDimension, baseUnitId || null, factor]
-    );
-    return res.rows[0];
+    const { withConfigBumpTx } = require('./hybrid-gateway.service');
+    return await withConfigBumpTx(pool, companyId, async (client) => {
+      const res = await client.query(
+        `INSERT INTO units_of_measurement (company_id, name, code, symbol, dimension, base_unit_id, conversion_factor)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id, name, code, symbol, dimension, base_unit_id, conversion_factor, is_active, created_at, updated_at`,
+        [companyId, name.trim(), cleanCode, cleanSymbol, normalizedDimension, baseUnitId || null, factor]
+      );
+      return res.rows[0];
+    });
   } catch (err) {
     if (err.code === '23505') {
       throw new InventoryError(`Measurement unit with code "${cleanCode}" already exists.`, 'DUPLICATE_UOM', 409);
@@ -199,15 +202,18 @@ async function updateUnitOfMeasurement(companyId, unitId, payload) {
 
   const isActive = payload.isActive !== undefined ? Boolean(payload.isActive) : current.is_active;
 
-  const res = await pool.query(
-    `UPDATE units_of_measurement
-     SET name = $1, symbol = $2, dimension = $3, base_unit_id = $4,
-         conversion_factor = $5, is_active = $6, updated_at = clock_timestamp()
-     WHERE id = $7 AND company_id = $8
-     RETURNING id, name, code, symbol, dimension, base_unit_id, conversion_factor, is_active, created_at, updated_at`,
-    [name, symbol, dimension, baseUnitId, conversionFactor, isActive, unitId, companyId]
-  );
-  return res.rows[0];
+  const { withConfigBumpTx } = require('./hybrid-gateway.service');
+  return withConfigBumpTx(pool, companyId, async (client) => {
+    const res = await client.query(
+      `UPDATE units_of_measurement
+       SET name = $1, symbol = $2, dimension = $3, base_unit_id = $4,
+           conversion_factor = $5, is_active = $6, updated_at = clock_timestamp()
+       WHERE id = $7 AND company_id = $8
+       RETURNING id, name, code, symbol, dimension, base_unit_id, conversion_factor, is_active, created_at, updated_at`,
+      [name, symbol, dimension, baseUnitId, conversionFactor, isActive, unitId, companyId]
+    );
+    return res.rows[0];
+  });
 }
 
 async function seedStarterUnitsOfMeasurement(companyId) {
@@ -2389,6 +2395,8 @@ async function activateInventoryTracking(companyId, userId, enabled = true) {
       newValues: { inventory_tracking_enabled: Boolean(enabled) }
     });
 
+    const { bumpOutletConfigVersionTx } = require('./hybrid-gateway.service');
+    await bumpOutletConfigVersionTx(client, companyId);
     await client.query('COMMIT');
     return res.rows[0];
   } catch (err) {

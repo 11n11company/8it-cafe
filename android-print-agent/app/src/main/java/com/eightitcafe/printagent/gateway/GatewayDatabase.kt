@@ -854,6 +854,130 @@ object GatewayMigrations {
                 )
                 """.trimIndent()
             )
+        ),
+        GatewayMigration(
+            version = 9,
+            name = "009_company_receipt_metadata",
+            statements = listOf(
+                "ALTER TABLE gateway_state ADD COLUMN company_gstin TEXT",
+                "ALTER TABLE gateway_state ADD COLUMN company_address TEXT",
+                "ALTER TABLE invoices ADD COLUMN cashier_name TEXT"
+            )
+        ),
+        GatewayMigration(
+            version = 10,
+            name = "010_print_jobs_last_error",
+            statements = listOf(
+                "ALTER TABLE print_jobs ADD COLUMN last_error TEXT"
+            )
+        ),
+        GatewayMigration(
+            version = 11,
+            name = "011_sequential_parcel_and_kot_sequences",
+            statements = listOf(
+                "UPDATE gateway_state SET gateway_series = 'G1' WHERE gateway_series IS NULL OR TRIM(gateway_series) = '' OR LOWER(TRIM(gateway_series)) = 'null'",
+                "ALTER TABLE invoices ADD COLUMN parcel_order_number TEXT",
+                "ALTER TABLE kots ADD COLUMN parcel_order_number TEXT",
+                "ALTER TABLE kots ADD COLUMN order_type TEXT",
+                """
+                CREATE TABLE IF NOT EXISTS gateway_daily_sequences (
+                    company_id TEXT NOT NULL,
+                    seq_type TEXT NOT NULL,
+                    date_key TEXT NOT NULL,
+                    last_seq INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (company_id, seq_type, date_key)
+                )
+                """.trimIndent(),
+                """
+                CREATE TABLE IF NOT EXISTS gateway_kot_sequences (
+                    company_id TEXT NOT NULL,
+                    kot_prefix TEXT NOT NULL,
+                    last_seq INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (company_id, kot_prefix)
+                )
+                """.trimIndent()
+            )
+        ),
+        GatewayMigration(
+            version = 12,
+            name = "012_clean_legacy_kot_sequences",
+            statements = listOf(
+                "DELETE FROM gateway_kot_sequences WHERE last_seq >= 100000"
+            )
+        ),
+        GatewayMigration(
+            version = 13,
+            name = "013_indexes_and_offline_digital_menu",
+            statements = listOf(
+                "CREATE INDEX IF NOT EXISTS idx_invoices_company_created ON invoices (company_id, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_print_jobs_company_status ON print_jobs (company_id, status, created_at)",
+                "CREATE INDEX IF NOT EXISTS idx_sync_outbox_company_status ON sync_outbox (company_id, status, operation_seq)",
+                "CREATE INDEX IF NOT EXISTS idx_table_sessions_lookup ON table_sessions (company_id, table_id, closed_at, status)",
+                "ALTER TABLE restaurant_tables ADD COLUMN qr_token TEXT",
+                "DROP TRIGGER IF EXISTS trg_invoices_immutable_delete",
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_invoices_immutable_delete
+                BEFORE DELETE ON invoices
+                WHEN OLD.payment_status NOT IN ('PENDING', 'DRAFT')
+                BEGIN
+                    SELECT RAISE(ABORT, 'Finalized local invoices cannot be deleted');
+                END
+                """.trimIndent(),
+                """
+                CREATE TABLE IF NOT EXISTS digital_menu_orders (
+                    id TEXT PRIMARY KEY,
+                    company_id TEXT NOT NULL,
+                    table_id TEXT NOT NULL,
+                    billing_group_id TEXT,
+                    table_session_id TEXT,
+                    customer_name TEXT,
+                    guest_token TEXT,
+                    items_json TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'PENDING_APPROVAL',
+                    notes TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """.trimIndent(),
+                """
+                CREATE TABLE IF NOT EXISTS digital_menu_service_calls (
+                    id TEXT PRIMARY KEY,
+                    company_id TEXT NOT NULL,
+                    table_id TEXT NOT NULL,
+                    table_session_id TEXT,
+                    customer_name TEXT,
+                    call_type TEXT NOT NULL DEFAULT 'WAITER',
+                    status TEXT NOT NULL DEFAULT 'OPEN',
+                    created_at TEXT NOT NULL,
+                    resolved_at TEXT
+                )
+                """.trimIndent()
+            )
+        ),
+        GatewayMigration(
+            version = 14,
+            name = "014_executed_admin_commands",
+            statements = listOf(
+                """
+                CREATE TABLE IF NOT EXISTS executed_admin_commands (
+                    command_id TEXT PRIMARY KEY,
+                    command_type TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    result_json TEXT,
+                    error_message TEXT,
+                    executed_at TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+        ),
+        GatewayMigration(
+            version = 15,
+            name = "015_phase6_performance_indexes",
+            statements = listOf(
+                "CREATE INDEX IF NOT EXISTS idx_stock_ledger_company_item ON stock_movement_ledger (company_id, inventory_item_id, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_stock_balances_company_item ON stock_balances (company_id, inventory_item_id)",
+                "CREATE INDEX IF NOT EXISTS idx_digital_orders_guest ON digital_menu_orders (table_id, guest_token, created_at DESC)"
+            )
         )
     )
 
@@ -899,26 +1023,115 @@ class GatewaySequenceAllocator(private val driver: GatewaySqlDriver) {
         gatewaySeries: String,
         dateKey: String
     ): String = writeMutex.withLock {
+        val cleanSeries = gatewaySeries.trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) } ?: "G1"
         driver.inImmediateTransaction {
-            val rows = driver.query(
-                "SELECT last_seq FROM gateway_invoice_sequences WHERE company_id = ? AND gateway_series = ? AND date_key = ?",
-                arrayOf(companyId, gatewaySeries, dateKey)
+            val seqRows = driver.query(
+                "SELECT COALESCE(MAX(last_seq), 0) AS max_seq FROM gateway_invoice_sequences WHERE company_id = ? AND date_key = ?",
+                arrayOf(companyId, dateKey)
             )
-            val nextSeq = if (rows.isEmpty()) {
-                driver.exec(
-                    "INSERT INTO gateway_invoice_sequences (company_id, gateway_series, date_key, last_seq) VALUES (?, ?, ?, 1)",
-                    arrayOf(companyId, gatewaySeries, dateKey)
-                )
-                1L
-            } else {
-                val next = ((rows[0]["last_seq"] as Number).toLong()) + 1L
-                driver.exec(
-                    "UPDATE gateway_invoice_sequences SET last_seq = ? WHERE company_id = ? AND gateway_series = ? AND date_key = ?",
-                    arrayOf(next, companyId, gatewaySeries, dateKey)
-                )
-                next
+            var maxSeq = (seqRows.firstOrNull()?.get("max_seq") as? Number)?.toLong() ?: 0L
+
+            val existingInvoices = driver.query(
+                "SELECT invoice_number FROM invoices WHERE company_id = ? AND (invoice_number LIKE ? OR invoice_number LIKE ?)",
+                arrayOf(companyId, "INV-$dateKey-%", "INV-%-$dateKey-%")
+            )
+            for (r in existingInvoices) {
+                val invNo = (r["invoice_number"] as? String) ?: continue
+                val rawSuffix = invNo.substringAfterLast('-', "")
+                if (rawSuffix.length !in 1..6 || !rawSuffix.all { it.isDigit() }) continue
+                val suffix = rawSuffix.toLongOrNull() ?: continue
+                if (suffix > maxSeq) maxSeq = suffix
             }
-            "INV-$gatewaySeries-$dateKey-${nextSeq.toString().padStart(5, '0')}"
+
+            val nextSeq = maxSeq + 1L
+            driver.upsert(
+                table = "gateway_invoice_sequences",
+                whereClause = "company_id = ? AND gateway_series = ? AND date_key = ?",
+                whereArgs = arrayOf(companyId, cleanSeries, dateKey),
+                insertSql = "INSERT INTO gateway_invoice_sequences (company_id, gateway_series, date_key, last_seq) VALUES (?, ?, ?, ?)",
+                insertArgs = arrayOf(companyId, cleanSeries, dateKey, nextSeq),
+                updateSql = "UPDATE gateway_invoice_sequences SET last_seq = ? WHERE company_id = ? AND gateway_series = ? AND date_key = ?",
+                updateArgs = arrayOf(nextSeq, companyId, cleanSeries, dateKey)
+            )
+            "INV-$dateKey-${nextSeq.toString().padStart(5, '0')}"
+        }
+    }
+
+    suspend fun allocateNextParcelNumber(
+        companyId: String,
+        dateKey: String
+    ): String = writeMutex.withLock {
+        driver.inImmediateTransaction {
+            val seqRows = driver.query(
+                "SELECT last_seq FROM gateway_daily_sequences WHERE company_id = ? AND seq_type = 'PARCEL' AND date_key = ?",
+                arrayOf(companyId, dateKey)
+            )
+            var maxSeq = (seqRows.firstOrNull()?.get("last_seq") as? Number)?.toLong() ?: 0L
+
+            val invRefs = driver.query(
+                "SELECT parcel_order_number AS ref FROM invoices WHERE company_id = ? AND parcel_order_number LIKE ? UNION ALL SELECT parcel_order_number AS ref FROM kots WHERE company_id = ? AND parcel_order_number LIKE ?",
+                arrayOf(companyId, "PCL-$dateKey-%", companyId, "PCL-$dateKey-%")
+            )
+            for (r in invRefs) {
+                val ref = (r["ref"] as? String) ?: continue
+                val rawSuffix = ref.substringAfterLast('-', "")
+                if (rawSuffix.length !in 1..6 || !rawSuffix.all { it.isDigit() }) continue
+                val suffix = rawSuffix.toLongOrNull() ?: continue
+                if (suffix > maxSeq) maxSeq = suffix
+            }
+
+            val nextSeq = maxSeq + 1L
+            driver.upsert(
+                table = "gateway_daily_sequences",
+                whereClause = "company_id = ? AND seq_type = 'PARCEL' AND date_key = ?",
+                whereArgs = arrayOf(companyId, dateKey),
+                insertSql = "INSERT INTO gateway_daily_sequences (company_id, seq_type, date_key, last_seq) VALUES (?, 'PARCEL', ?, ?)",
+                insertArgs = arrayOf(companyId, dateKey, nextSeq),
+                updateSql = "UPDATE gateway_daily_sequences SET last_seq = ? WHERE company_id = ? AND seq_type = 'PARCEL' AND date_key = ?",
+                updateArgs = arrayOf(nextSeq, companyId, dateKey)
+            )
+            "PCL-$dateKey-${nextSeq.toString().padStart(4, '0')}"
+        }
+    }
+
+    suspend fun allocateNextKotNumber(
+        companyId: String,
+        orderType: String,
+        dateKey: String = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd").withZone(java.time.ZoneId.of("Asia/Kolkata")).format(java.time.Instant.now())
+    ): String = writeMutex.withLock {
+        val isParcel = orderType.equals("PARCEL", ignoreCase = true)
+        val kotPrefix = if (isParcel) "KOT-P-$dateKey" else "KOT-D-$dateKey"
+        val seqType = if (isParcel) "KOT_PARCEL" else "KOT_DINE_IN"
+        driver.inImmediateTransaction {
+            val seqRows = driver.query(
+                "SELECT last_seq FROM gateway_daily_sequences WHERE company_id = ? AND seq_type = ? AND date_key = ?",
+                arrayOf(companyId, seqType, dateKey)
+            )
+            var maxSeq = (seqRows.firstOrNull()?.get("last_seq") as? Number)?.toLong() ?: 0L
+
+            val existingKots = driver.query(
+                "SELECT kot_number FROM kots WHERE company_id = ? AND kot_number LIKE ?",
+                arrayOf(companyId, "$kotPrefix-%")
+            )
+            for (r in existingKots) {
+                val kn = (r["kot_number"] as? String) ?: continue
+                val rawSuffix = kn.removePrefix("$kotPrefix-")
+                if (rawSuffix.length != 5 || !rawSuffix.all { it.isDigit() }) continue
+                val suffix = rawSuffix.toLongOrNull() ?: continue
+                if (suffix > maxSeq) maxSeq = suffix
+            }
+
+            val nextSeq = maxSeq + 1L
+            driver.upsert(
+                table = "gateway_daily_sequences",
+                whereClause = "company_id = ? AND seq_type = ? AND date_key = ?",
+                whereArgs = arrayOf(companyId, seqType, dateKey),
+                insertSql = "INSERT INTO gateway_daily_sequences (company_id, seq_type, date_key, last_seq) VALUES (?, ?, ?, ?)",
+                insertArgs = arrayOf(companyId, seqType, dateKey, nextSeq),
+                updateSql = "UPDATE gateway_daily_sequences SET last_seq = ? WHERE company_id = ? AND seq_type = ? AND date_key = ?",
+                updateArgs = arrayOf(nextSeq, companyId, seqType, dateKey)
+            )
+            "$kotPrefix-${nextSeq.toString().padStart(5, '0')}"
         }
     }
 }

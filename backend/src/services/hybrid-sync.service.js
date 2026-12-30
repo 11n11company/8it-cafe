@@ -502,6 +502,21 @@ const SYNC_OPERATION_HANDLERS = {
           h.details || h.metadata ? JSON.stringify(h.details || h.metadata) : null
         ]
       );
+      if (h.operation_type === 'CANCEL_EMPTY_SESSION' && Array.isArray(h.affected_session_ids) && h.affected_session_ids.length > 0) {
+        await client.query(
+          `UPDATE table_sessions
+           SET status = 'CANCELLED', closed_at = COALESCE(closed_at, clock_timestamp()), updated_at = clock_timestamp()
+           WHERE company_id = $1 AND id = ANY($2::uuid[]) AND closed_at IS NULL`,
+          [gateway.companyId, h.affected_session_ids]
+        );
+      } else if (h.operation_type === 'REOPEN_SESSION' && Array.isArray(h.affected_session_ids) && h.affected_session_ids.length > 0) {
+        await client.query(
+          `UPDATE table_sessions
+           SET status = 'OCCUPIED', closed_at = NULL, updated_at = clock_timestamp()
+           WHERE company_id = $1 AND id = ANY($2::uuid[]) AND status NOT IN ('COMPLETED', 'CANCELLED')`,
+          [gateway.companyId, h.affected_session_ids]
+        );
+      }
       return { applied: true, historyId: h.id };
     }
   },
@@ -1010,6 +1025,35 @@ const SYNC_OPERATION_HANDLERS = {
         );
       }
       return { applied: true, refundVoucherId: rv.id };
+    }
+  },
+
+  INVOICE_DELETED_SYNC: {
+    validate(op) {
+      const invoiceId = op.payload?.invoice_id || op.payload?.invoiceId;
+      assertUuid(invoiceId, 'payload.invoice_id');
+    },
+    async apply(client, op, gateway) {
+      const invoiceId = op.payload.invoice_id || op.payload.invoiceId;
+      const existing = await client.query(
+        `SELECT id, payment_status FROM invoices WHERE id = $1 AND company_id = $2 FOR UPDATE`,
+        [invoiceId, gateway.companyId]
+      );
+      if (existing.rowCount === 0) {
+        return { applied: true, invoiceId, alreadyAbsent: true };
+      }
+      if (!['PENDING', 'DRAFT'].includes(existing.rows[0].payment_status)) {
+        return {
+          applied: false,
+          invoiceId,
+          skippedReason: `Cannot delete invoice in status ${existing.rows[0].payment_status}`
+        };
+      }
+      await client.query(`DELETE FROM kot_items WHERE kot_id IN (SELECT id FROM kitchen_order_tickets WHERE invoice_id = $1)`, [invoiceId]);
+      await client.query(`DELETE FROM kitchen_order_tickets WHERE invoice_id = $1 AND company_id = $2`, [invoiceId, gateway.companyId]);
+      await client.query(`DELETE FROM invoice_items WHERE invoice_id = $1`, [invoiceId]);
+      await client.query(`DELETE FROM invoices WHERE id = $1 AND company_id = $2`, [invoiceId, gateway.companyId]);
+      return { applied: true, invoiceId, deleted: true };
     }
   }
 };

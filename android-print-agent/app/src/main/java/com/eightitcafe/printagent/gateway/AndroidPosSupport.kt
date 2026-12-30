@@ -78,6 +78,9 @@ object AndroidPosSupport {
         )
     }
 
+    @Volatile
+    var onOutboxEnqueued: (() -> Unit)? = null
+
     fun enqueueOutbox(
         driver: GatewaySqlDriver,
         ctx: GatewayContextInfo,
@@ -102,6 +105,7 @@ object AndroidPosSupport {
                 aggregateType, aggregateId, operationType, payloadJson, sha, Instant.now().toString()
             )
         )
+        try { onOutboxEnqueued?.invoke() } catch (_: Throwable) {}
         return opId
     }
 
@@ -141,5 +145,24 @@ object AndroidPosSupport {
         val rs = abs / 100
         val p = abs % 100
         return "${if (neg) "-" else ""}$rs.${p.toString().padStart(2, '0')}"
+    }
+
+    fun recordExecutedAdminCommandInTx(
+        driver: GatewaySqlDriver,
+        commandId: String?,
+        commandType: String,
+        status: String,
+        resultJson: String? = null,
+        errorMessage: String? = null
+    ) {
+        if (commandId.isNullOrBlank()) return
+        driver.exec(
+            """
+            INSERT OR IGNORE INTO executed_admin_commands (
+                command_id, command_type, status, result_json, error_message, executed_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """.trimIndent(),
+            arrayOf(commandId, commandType, status, resultJson, errorMessage, Instant.now().toString())
+        )
     }
 }

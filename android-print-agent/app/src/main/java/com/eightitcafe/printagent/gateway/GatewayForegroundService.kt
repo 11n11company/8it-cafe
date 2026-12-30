@@ -31,6 +31,11 @@ class GatewayForegroundService : Service() {
     private var tlsTerminator: LocalLanTlsTerminator? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var syncJob: kotlinx.coroutines.Job? = null
+    private var backupJob: kotlinx.coroutines.Job? = null
+    private var cloudWsJob: kotlinx.coroutines.Job? = null
+    @Volatile
+    private var activeCloudWs: okhttp3.WebSocket? = null
+    private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private val serviceScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
     companion object {
@@ -65,7 +70,23 @@ class GatewayForegroundService : Service() {
             private set
 
         @Volatile
+        var isCloudWsConnected: Boolean = false
+            private set
+
+        @Volatile
         var isSyncingNow: Boolean = false
+            private set
+
+        @Volatile
+        var lastBackupStatus: String = "PENDING"
+            private set
+
+        @Volatile
+        var lastBackupAt: String? = null
+            private set
+
+        @Volatile
+        var lastBackupError: String? = null
             private set
 
         @Volatile
@@ -176,7 +197,8 @@ class GatewayForegroundService : Service() {
                 }
             )
             val lanIp = GatewayKtorServer.detectLocalLanIp()
-            val tls = LocalLanTlsTerminator(prefs.gatewayPort, prefs.gatewayPort + 1, lanIp)
+            val caFile = java.io.File(filesDir, "gateway_ca.p12")
+            val tls = LocalLanTlsTerminator(prefs.gatewayPort, prefs.gatewayPort + 1, lanIp, caFile)
             val tlsPort = tls.start() // Fail closed: if LAN TLS cannot start, abort gateway startup
 
             // Bind Ktor strictly to loopback (127.0.0.1) so cleartext HTTP is never exposed on LAN.
@@ -187,7 +209,9 @@ class GatewayForegroundService : Service() {
                 host = "127.0.0.1",
                 port = prefs.gatewayPort,
                 printBridge = bridge,
-                caCertificatePemProvider = { tls.certificatePem() }
+                caCertificatePemProvider = { tls.certificatePem() },
+                backupDirProvider = { java.io.File(filesDir, "gateway_backups") },
+                backupKeyProvider = { getOrCreateBackupAesKey() }
             )
             ktor.start(wait = false)
 
@@ -201,10 +225,39 @@ class GatewayForegroundService : Service() {
             lastError = null
             isRunning = true
 
+            AndroidPosSupport.onOutboxEnqueued = { triggerSyncNow() }
+            registerNetworkMonitor(tlsPort)
             startBackgroundSyncLoop(sqlDriver, ktor)
-        } catch (e: Exception) {
+            startCloudWebSocketLoop(sqlDriver)
+            startBackupLoop(sqlDriver)
+        } catch (e: Throwable) {
             lastError = e.message ?: "Failed to start embedded gateway"
             isRunning = false
+        }
+    }
+
+    private fun registerNetworkMonitor(tlsPort: Int) {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return
+            val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    refreshLanIp(tlsPort)
+                }
+
+                override fun onLinkPropertiesChanged(network: android.net.Network, linkProperties: android.net.LinkProperties) {
+                    refreshLanIp(tlsPort)
+                }
+            }
+            networkCallback = cb
+            cm.registerDefaultNetworkCallback(cb)
+        } catch (_: Throwable) {}
+    }
+
+    private fun refreshLanIp(tlsPort: Int) {
+        val detected = GatewayKtorServer.detectLocalLanIp()
+        if (detected.isNotBlank() && detected != "127.0.0.1") {
+            tlsTerminator?.updateLanIp(detected)
+            activeTlsUrl = "https://$detected:$tlsPort"
         }
     }
 
@@ -222,6 +275,7 @@ class GatewayForegroundService : Service() {
         }
         syncJob = serviceScope.launch {
             var backoffMs = 5_000L
+            var consecutiveIdleCycles = 0
             while (isRunning) {
                 val creds = loadCloudCredentials(sqlDriver)
                 if (creds != null) {
@@ -235,8 +289,24 @@ class GatewayForegroundService : Service() {
                             res.transientError != null -> "Retry pending: ${res.transientError}"
                             else -> "Synced ${res.acknowledgedCount} ops, cfg v${res.configVersion}"
                         }
-                        backoffMs = if (res.cloudReachable && res.transientError == null) 15_000L else (backoffMs * 2).coerceAtMost(300_000L)
+                        if (res.cloudReachable && res.transientError == null) {
+                            if (res.hadWork || res.pushedCount > 0 || res.attachmentsUploaded > 0) {
+                                consecutiveIdleCycles = 0
+                                backoffMs = if (isCloudWsConnected) 300_000L else 60_000L
+                            } else {
+                                consecutiveIdleCycles++
+                                backoffMs = when {
+                                    isCloudWsConnected -> 300_000L // WS-first: 5m lightweight keepalive
+                                    consecutiveIdleCycles >= 3 -> 120_000L
+                                    else -> 60_000L
+                                }
+                            }
+                        } else {
+                            consecutiveIdleCycles = 0
+                            backoffMs = (backoffMs * 2).coerceAtMost(300_000L)
+                        }
                     } catch (e: Exception) {
+                        consecutiveIdleCycles = 0
                         isCloudReachable = false
                         lastSyncSummary = "Sync error: ${e.message}"
                         backoffMs = (backoffMs * 2).coerceAtMost(300_000L)
@@ -244,6 +314,7 @@ class GatewayForegroundService : Service() {
                         isSyncingNow = false
                     }
                 } else {
+                    consecutiveIdleCycles = 0
                     isCloudReachable = false
                     lastSyncSummary = "Not enrolled"
                     backoffMs = 30_000L
@@ -275,8 +346,23 @@ class GatewayForegroundService : Service() {
     @Synchronized
     private fun stopGatewayInternal() {
         isRunning = false
+        try {
+            val cb = networkCallback
+            if (cb != null) {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                cm?.unregisterNetworkCallback(cb)
+            }
+        } catch (_: Throwable) {}
+        networkCallback = null
         syncJob?.cancel()
         syncJob = null
+        cloudWsJob?.cancel()
+        cloudWsJob = null
+        try { activeCloudWs?.close(1000, "Gateway stopping") } catch (_: Exception) {}
+        activeCloudWs = null
+        isCloudWsConnected = false
+        backupJob?.cancel()
+        backupJob = null
         tlsTerminator?.stop()
         tlsTerminator = null
         activeTlsUrl = ""
@@ -305,6 +391,91 @@ class GatewayForegroundService : Service() {
         val hex = raw.joinToString("") { "%02x".format(it) }
         sp.edit().putString("jwt_hmac_secret_enc", CredentialVault.encrypt(hex)).apply()
         return hex.toByteArray(Charsets.UTF_8)
+    }
+
+    private fun getOrCreateBackupAesKey(): ByteArray {
+        val sp = getSharedPreferences("gateway_secrets", Context.MODE_PRIVATE)
+        val enc = sp.getString("backup_aes256_b64_enc", null)
+        val existing = CredentialVault.decrypt(enc)
+        if (!existing.isNullOrEmpty()) {
+            return java.util.Base64.getDecoder().decode(existing)
+        }
+        val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val b64 = java.util.Base64.getEncoder().encodeToString(raw)
+        sp.edit().putString("backup_aes256_b64_enc", CredentialVault.encrypt(b64)).apply()
+        return raw
+    }
+
+    private fun startBackupLoop(sqlDriver: AndroidGatewaySqlDriver) {
+        backupJob?.cancel()
+        backupJob = serviceScope.launch {
+            val backupDir = java.io.File(filesDir, "gateway_backups")
+            while (isRunning) {
+                try {
+                    val mgr = GatewayBackupManager(sqlDriver, getOrCreateBackupAesKey())
+                    val res = mgr.createEncryptedBackup(backupDir)
+                    mgr.verifyBackup(res.backupFile, res.manifestFile)
+                    mgr.pruneBackups(backupDir, 14)
+                    lastBackupStatus = "OK"
+                    lastBackupAt = java.time.Instant.now().toString()
+                    lastBackupError = null
+                } catch (e: Exception) {
+                    lastBackupStatus = "FAILED"
+                    lastBackupError = e.message ?: "Backup failed"
+                }
+                kotlinx.coroutines.delay(6L * 3600L * 1000L)
+            }
+        }
+    }
+
+    private fun startCloudWebSocketLoop(sqlDriver: AndroidGatewaySqlDriver) {
+        cloudWsJob?.cancel()
+        val cloudClient = AndroidCloudSyncClient()
+        cloudWsJob = serviceScope.launch {
+            var wsBackoffMs = 2_000L
+            while (isRunning) {
+                val creds = loadCloudCredentials(sqlDriver)
+                if (creds == null) {
+                    isCloudWsConnected = false
+                    kotlinx.coroutines.delay(15_000L)
+                    continue
+                }
+                val closedSignal = kotlinx.coroutines.CompletableDeferred<Unit>()
+                try {
+                    val ticket = cloudClient.fetchGatewayWsTicket(creds)
+                    activeCloudWs = cloudClient.openCloudWebSocket(
+                        creds = creds,
+                        ticket = ticket,
+                        onEvent = { eventType, _ ->
+                            if (eventType == "hybrid.admin_command_queued" ||
+                                eventType == "hybrid.config_updated" ||
+                                eventType == "realtime.resync"
+                            ) {
+                                triggerSyncNow()
+                            }
+                        },
+                        onOpen = {
+                            isCloudWsConnected = true
+                            wsBackoffMs = 2_000L
+                            triggerSyncNow()
+                        },
+                        onClosedOrFailed = {
+                            isCloudWsConnected = false
+                            closedSignal.complete(Unit)
+                        }
+                    )
+                    closedSignal.await()
+                } catch (_: Exception) {
+                    isCloudWsConnected = false
+                } finally {
+                    try { activeCloudWs?.cancel() } catch (_: Exception) {}
+                    activeCloudWs = null
+                }
+                val jitter = (0..1000).random().toLong()
+                kotlinx.coroutines.delay(wsBackoffMs + jitter)
+                wsBackoffMs = (wsBackoffMs * 2).coerceAtMost(60_000L)
+            }
+        }
     }
 
     override fun onDestroy() {

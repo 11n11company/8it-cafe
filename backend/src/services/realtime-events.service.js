@@ -36,7 +36,9 @@ const EVENT_CONTRACTS = Object.freeze({
   'print_job.available': { version: EVENT_VERSION, aggregateType: 'PRINT_JOB', minRole: 'AGENT' },
   'print_job.completed': { version: EVENT_VERSION, aggregateType: 'PRINT_JOB', minRole: 'STAFF' },
   'print_job.failed': { version: EVENT_VERSION, aggregateType: 'PRINT_JOB', minRole: 'STAFF' },
-  'printer.status_changed': { version: EVENT_VERSION, aggregateType: 'PRINTER', minRole: 'STAFF' }
+  'printer.status_changed': { version: EVENT_VERSION, aggregateType: 'PRINTER', minRole: 'STAFF' },
+  'hybrid.admin_command_queued': { version: EVENT_VERSION, aggregateType: 'ADMIN_COMMAND', minRole: 'GATEWAY' },
+  'hybrid.config_updated': { version: EVENT_VERSION, aggregateType: 'CONFIG', minRole: 'GATEWAY' }
 });
 
 const MANAGER_ROLES = new Set(['ADMIN', 'STORE_MANAGER']);
@@ -47,6 +49,10 @@ function isPrincipalAuthorizedForEvent(principal, event) {
   if (principal.companyId !== event.companyId) return false;
 
   const minRole = event.minRole || EVENT_CONTRACTS[event.type]?.minRole || 'MANAGER';
+
+  if (principal.principalType === 'GATEWAY') {
+    return minRole === 'GATEWAY' || event.type.startsWith('hybrid.');
+  }
 
   if (principal.principalType === 'AGENT') {
     return minRole === 'AGENT' || event.type === 'printer.status_changed';

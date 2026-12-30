@@ -5,6 +5,8 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 /**
@@ -15,9 +17,11 @@ import java.util.UUID
 class AndroidTableAndKotEngine(
     private val driver: GatewaySqlDriver,
     private val billingEngine: AndroidBillingEngine,
-    private val inventoryEngine: AndroidInventoryEngine? = null
+    private val inventoryEngine: AndroidInventoryEngine? = null,
+    private val sequenceAllocator: GatewaySequenceAllocator = GatewaySequenceAllocator(driver)
 ) {
     private val writeMutex = Mutex()
+    private val istDateFmt = DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneId.of("Asia/Kolkata"))
 
     fun listTables(companyId: String): JSONArray {
         val tables = driver.query(
@@ -32,10 +36,41 @@ class AndroidTableAndKotEngine(
                 arrayOf(tid, companyId)
             )
             val activeSessions = driver.query(
-                "SELECT * FROM table_sessions WHERE table_id = ? AND company_id = ? AND closed_at IS NULL",
+                "SELECT * FROM table_sessions WHERE table_id = ? AND company_id = ? AND closed_at IS NULL AND status NOT IN ('CLOSED', 'COMPLETED', 'CANCELLED')",
                 arrayOf(tid, companyId)
             )
             val sessionsByGroup = activeSessions.associateBy { (it["billing_group_id"] as? String).orEmpty() }
+            fun sessionSummaryJson(gs: Map<String, Any?>, gid: String): JSONObject {
+                val sid = gs["id"] as String
+                val agg = driver.query(
+                    "SELECT COALESCE(SUM(quantity - cancelled_quantity), 0) AS qty_sum, COALESCE(SUM((quantity - cancelled_quantity) * unit_price_paise), 0) AS total_paise FROM table_session_items WHERE session_id = ? AND (quantity - cancelled_quantity) > 0",
+                    arrayOf(sid)
+                ).firstOrNull()
+                val itemsCount = (agg?.get("qty_sum") as? Number)?.toInt() ?: 0
+                val totalPaise = (agg?.get("total_paise") as? Number)?.toLong() ?: 0L
+                val totalStr = AndroidPosSupport.formatPaise(totalPaise)
+                val waiterId = gs["waiter_id"] as? String
+                val waiterName = if (!waiterId.isNullOrBlank()) {
+                    (driver.query("SELECT full_name FROM staff_offline_auth WHERE user_id = ? LIMIT 1", arrayOf(waiterId))
+                        .firstOrNull()?.get("full_name") as? String)?.trim()?.ifBlank { null }
+                } else null
+                return JSONObject().apply {
+                    put("id", sid)
+                    put("billingGroupId", gid)
+                    put("billing_group_id", gid)
+                    put("status", gs["status"])
+                    put("customerName", gs["customer_name"])
+                    put("customer_name", gs["customer_name"])
+                    put("waiterName", waiterName ?: "Staff")
+                    put("waiter_name", waiterName ?: "Staff")
+                    put("orderedItemsCount", itemsCount)
+                    put("ordered_items_count", itemsCount)
+                    put("estimatedTotal", totalStr)
+                    put("totalAmount", totalStr)
+                    put("total_amount", totalStr)
+                    put("openedAt", gs["started_at"] ?: gs["opened_at"])
+                }
+            }
             val billingGroupsArr = JSONArray()
             for (g in groups) {
                 val gid = g["id"] as String
@@ -46,13 +81,7 @@ class AndroidTableAndKotEngine(
                     put("groupSuffix", g["group_suffix"])
                     put("displayLabel", g["display_label"])
                     if (gs != null) {
-                        put("activeSession", JSONObject().apply {
-                            put("id", gs["id"])
-                            put("billingGroupId", gid)
-                            put("status", gs["status"])
-                            put("customerName", gs["customer_name"])
-                            put("openedAt", gs["opened_at"])
-                        })
+                        put("activeSession", sessionSummaryJson(gs, gid))
                     } else {
                         put("activeSession", JSONObject.NULL)
                     }
@@ -71,13 +100,7 @@ class AndroidTableAndKotEngine(
                 put("billingGroupsCount", groups.size)
                 put("billingGroups", billingGroupsArr)
                 if (primarySession != null) {
-                    put("activeSession", JSONObject().apply {
-                        put("id", primarySession["id"])
-                        put("billingGroupId", primarySession["billing_group_id"])
-                        put("status", primarySession["status"])
-                        put("customerName", primarySession["customer_name"])
-                        put("openedAt", primarySession["opened_at"])
-                    })
+                    put("activeSession", sessionSummaryJson(primarySession, (primarySession["billing_group_id"] as? String).orEmpty()))
                 } else {
                     put("activeSession", JSONObject.NULL)
                 }
@@ -162,6 +185,7 @@ class AndroidTableAndKotEngine(
     ): JSONObject {
         AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "WAITER", "CASHIER"))
         val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+        val kotNumber = sequenceAllocator.allocateNextKotNumber(user.companyId, "DINE_IN", istDateFmt.format(Instant.now()))
         return writeMutex.withLock {
             driver.inImmediateTransaction {
                 val sessRows = driver.query("SELECT * FROM table_sessions WHERE id = ? AND company_id = ? AND closed_at IS NULL", arrayOf(sessionId, user.companyId))
@@ -174,9 +198,8 @@ class AndroidTableAndKotEngine(
 
                 val nowIso = Instant.now().toString()
                 val kotId = UUID.randomUUID().toString()
-                val kotNumber = "KOT-${ctx.gatewaySeries}-${System.currentTimeMillis()}"
                 driver.exec(
-                    "INSERT INTO kots (id, company_id, kot_number, cashier_id, table_session_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO kots (id, company_id, kot_number, cashier_id, table_session_id, order_type, created_at) VALUES (?, ?, ?, ?, ?, 'DINE_IN', ?)",
                     arrayOf(kotId, user.companyId, kotNumber, user.userId, sessionId, nowIso)
                 )
                 val kotItemsArr = JSONArray()
@@ -227,6 +250,15 @@ class AndroidTableAndKotEngine(
                 ).firstOrNull()?.get("id") as? String)
                 var printJobId: String? = null
                 if (resolvedPrinterId != null) {
+                    val sLabel = (driver.query(
+                        """
+                        SELECT COALESCE(ts.group_label_snapshot, rt.table_number) AS tbl
+                        FROM table_sessions ts
+                        LEFT JOIN restaurant_tables rt ON rt.id = ts.table_id
+                        WHERE ts.id = ?
+                        """.trimIndent(),
+                        arrayOf(sessionId)
+                    ).firstOrNull()?.get("tbl") as? String)?.trim()?.ifBlank { null }
                     printJobId = UUID.randomUUID().toString()
                     driver.exec(
                         """
@@ -235,7 +267,13 @@ class AndroidTableAndKotEngine(
                         """.trimIndent(),
                         arrayOf(printJobId, user.companyId, kotId, resolvedPrinterId, JSONObject().apply {
                             put("type", "KOT")
+                            put("title", "KOT")
+                            put("header", "Seri's Hub & 8it Cafe")
+                            put("orderType", "DINE_IN")
+                            if (sLabel != null) put("tableNumber", sLabel)
+                            if (user.roleCode == "WAITER") put("waiterName", user.fullName) else put("cashierName", user.fullName)
                             put("kotNumber", kotNumber)
+                            put("createdAt", nowIso)
                             put("items", kotItemsArr)
                         }.toString(), nowIso, nowIso)
                     )
@@ -260,6 +298,7 @@ class AndroidTableAndKotEngine(
         AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "WAITER", "CASHIER"))
         if (items.isEmpty()) throw GatewaySecurityException("EMPTY_ITEMS", 400, "Order items are required.")
         val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+        val kotNumber = sequenceAllocator.allocateNextKotNumber(user.companyId, "DINE_IN", istDateFmt.format(Instant.now()))
 
         return writeMutex.withLock {
             driver.inImmediateTransaction {
@@ -268,9 +307,8 @@ class AndroidTableAndKotEngine(
 
                 val nowIso = Instant.now().toString()
                 val kotId = UUID.randomUUID().toString()
-                val kotNumber = "KOT-${ctx.gatewaySeries}-${System.currentTimeMillis()}"
                 driver.exec(
-                    "INSERT INTO kots (id, company_id, kot_number, cashier_id, table_session_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO kots (id, company_id, kot_number, cashier_id, table_session_id, order_type, created_at) VALUES (?, ?, ?, ?, ?, 'DINE_IN', ?)",
                     arrayOf(kotId, user.companyId, kotNumber, user.userId, sessionId, nowIso)
                 )
 
@@ -327,6 +365,15 @@ class AndroidTableAndKotEngine(
                     arrayOf(user.companyId)
                 ).firstOrNull()?.get("id") as? String)
                 if (resolvedPrinterId != null) {
+                    val sLabel = (driver.query(
+                        """
+                        SELECT COALESCE(ts.group_label_snapshot, rt.table_number) AS tbl
+                        FROM table_sessions ts
+                        LEFT JOIN restaurant_tables rt ON rt.id = ts.table_id
+                        WHERE ts.id = ?
+                        """.trimIndent(),
+                        arrayOf(sessionId)
+                    ).firstOrNull()?.get("tbl") as? String)?.trim()?.ifBlank { null }
                     val pjId = UUID.randomUUID().toString()
                     driver.exec(
                         """
@@ -335,7 +382,13 @@ class AndroidTableAndKotEngine(
                         """.trimIndent(),
                         arrayOf(pjId, user.companyId, kotId, resolvedPrinterId, JSONObject().apply {
                             put("type", "KOT")
+                            put("title", "KOT")
+                            put("header", "Seri's Hub & 8it Cafe")
+                            put("orderType", "DINE_IN")
+                            if (sLabel != null) put("tableNumber", sLabel)
+                            if (user.roleCode == "WAITER") put("waiterName", user.fullName) else put("cashierName", user.fullName)
                             put("kotNumber", kotNumber)
+                            put("createdAt", nowIso)
                             put("items", kotItemsArr)
                         }.toString(), nowIso, nowIso)
                     )
@@ -527,12 +580,30 @@ class AndroidTableAndKotEngine(
         user: GatewayAuthUser,
         sessionIds: List<String>,
         tenders: List<TenderInput>,
-        consolidatedLabel: String,
-        idempotencyKey: String? = null
+        consolidatedLabel: String? = null,
+        idempotencyKey: String? = null,
+        customerName: String? = null
     ): JSONObject {
         if (sessionIds.isEmpty()) throw GatewaySecurityException("EMPTY_SESSIONS", 400, "At least one session is required.")
         val items = mutableListOf<BillingLineItemInput>()
+        val tableLabels = mutableListOf<String>()
+        var sessionCustomerName: String? = null
         for (sid in sessionIds) {
+            val sMeta = driver.query(
+                """
+                SELECT COALESCE(ts.group_label_snapshot, rt.table_number) AS tbl, ts.customer_name
+                FROM table_sessions ts
+                LEFT JOIN restaurant_tables rt ON rt.id = ts.table_id
+                WHERE ts.id = ?
+                """.trimIndent(),
+                arrayOf(sid)
+            ).firstOrNull()
+            (sMeta?.get("tbl") as? String)?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }?.let {
+                if (!tableLabels.contains(it)) tableLabels.add(it)
+            }
+            if (sessionCustomerName == null) {
+                sessionCustomerName = (sMeta?.get("customer_name") as? String)?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            }
             val sItems = driver.query(
                 "SELECT product_id, (quantity - cancelled_quantity) AS net_qty FROM table_session_items WHERE session_id = ? AND (quantity - cancelled_quantity) > 0",
                 arrayOf(sid)
@@ -541,13 +612,19 @@ class AndroidTableAndKotEngine(
                 items.add(BillingLineItemInput(r["product_id"] as String, (r["net_qty"] as Number).toInt()))
             }
         }
+        val resolvedLabel = consolidatedLabel?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            ?: tableLabels.joinToString(", ").ifBlank { null }
+        val resolvedCustomer = customerName?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            ?: sessionCustomerName
         return billingEngine.createAndCheckoutInvoice(
             user = user,
             items = items,
             tenders = tenders,
             orderType = "DINE_IN",
+            tableSessionId = if (sessionIds.size == 1) sessionIds.first() else null,
+            customerName = resolvedCustomer,
             consolidatedSessionIds = sessionIds,
-            consolidatedLabel = consolidatedLabel,
+            consolidatedLabel = resolvedLabel,
             idempotencyKey = idempotencyKey
         )
     }
@@ -558,11 +635,51 @@ class AndroidTableAndKotEngine(
         val t = rows[0]
         val groups = driver.query("SELECT * FROM table_billing_groups WHERE table_id = ? AND is_active = 1 ORDER BY group_index ASC", arrayOf(tableId))
         val activeSessions = driver.query(
-            "SELECT * FROM table_sessions WHERE table_id = ? AND company_id = ? AND status IN ('OCCUPIED','BILL_REQUESTED')",
+            "SELECT * FROM table_sessions WHERE table_id = ? AND company_id = ? AND closed_at IS NULL AND status NOT IN ('CLOSED', 'COMPLETED', 'CANCELLED')",
             arrayOf(tableId, companyId)
         )
         fun sessionToJson(s: Map<String, Any?>): JSONObject {
             val sItems = driver.query("SELECT * FROM table_session_items WHERE session_id = ? AND (quantity - cancelled_quantity) > 0", arrayOf(s["id"]))
+            var totalQty = 0
+            var totalPaise = 0L
+            val itemsJson = JSONArray().apply {
+                for (it in sItems) {
+                    val rawQty = (it["quantity"] as Number).toInt()
+                    val qty = rawQty - (it["cancelled_quantity"] as Number).toInt()
+                    val sentQty = (it["sent_quantity"] as? Number)?.toInt() ?: 0
+                    val kotStatus = if (sentQty >= rawQty) "SENT" else if (sentQty > 0) "PARTIAL" else "PENDING"
+                    val unitPaise = (it["unit_price_paise"] as Number).toLong()
+                    val linePaise = unitPaise * qty
+                    totalQty += qty
+                    totalPaise += linePaise
+                    val unitPrice = AndroidPosSupport.formatPaise(unitPaise)
+                    val lineTotal = AndroidPosSupport.formatPaise(linePaise)
+                    put(JSONObject().apply {
+                        put("id", it["id"])
+                        put("productId", it["product_id"])
+                        put("product_id", it["product_id"])
+                        put("name", it["product_name"])
+                        put("productName", it["product_name"])
+                        put("product_name", it["product_name"])
+                        put("quantity", qty)
+                        put("sentQuantity", sentQty)
+                        put("kotStatus", kotStatus)
+                        put("kot_status", kotStatus)
+                        put("unitPrice", unitPrice)
+                        put("unit_price", unitPrice)
+                        put("lineTotal", lineTotal)
+                        put("line_total", lineTotal)
+                        put("unitPricePaise", unitPaise)
+                        put("notes", it["notes"])
+                    })
+                }
+            }
+            val waiterId = s["waiter_id"] as? String
+            val waiterName = if (!waiterId.isNullOrBlank()) {
+                (driver.query("SELECT full_name FROM staff_offline_auth WHERE user_id = ? LIMIT 1", arrayOf(waiterId))
+                    .firstOrNull()?.get("full_name") as? String)?.trim()?.ifBlank { null }
+            } else null
+            val totalStr = AndroidPosSupport.formatPaise(totalPaise)
             return JSONObject().apply {
                 put("id", s["id"])
                 put("billingGroupId", s["billing_group_id"])
@@ -570,30 +687,17 @@ class AndroidTableAndKotEngine(
                 put("status", s["status"])
                 put("customerName", s["customer_name"])
                 put("customer_name", s["customer_name"])
+                put("waiterName", waiterName ?: "Staff")
+                put("waiter_name", waiterName ?: "Staff")
+                put("orderedItemsCount", totalQty)
+                put("ordered_items_count", totalQty)
+                put("estimatedTotal", totalStr)
+                put("totalAmount", totalStr)
+                put("total_amount", totalStr)
                 put("groupLabelSnapshot", s["group_label_snapshot"])
                 put("group_label_snapshot", s["group_label_snapshot"])
-                put("openedAt", s["opened_at"])
-                put("items", JSONArray().apply {
-                    for (it in sItems) {
-                        val qty = (it["quantity"] as Number).toInt() - (it["cancelled_quantity"] as Number).toInt()
-                        val unitPrice = AndroidPosSupport.formatPaise((it["unit_price_paise"] as Number).toLong())
-                        put(JSONObject().apply {
-                            put("id", it["id"])
-                            put("productId", it["product_id"])
-                            put("product_id", it["product_id"])
-                            put("name", it["product_name"])
-                            put("productName", it["product_name"])
-                            put("product_name", it["product_name"])
-                            put("quantity", qty)
-                            put("kotStatus", it["kot_status"] ?: "PENDING")
-                            put("kot_status", it["kot_status"] ?: "PENDING")
-                            put("unitPrice", unitPrice)
-                            put("unit_price", unitPrice)
-                            put("unitPricePaise", it["unit_price_paise"])
-                            put("notes", it["notes"])
-                        })
-                    }
-                })
+                put("openedAt", s["started_at"] ?: s["opened_at"])
+                put("items", itemsJson)
             }
         }
         val activeJsonList = activeSessions.map { sessionToJson(it) }
@@ -731,6 +835,113 @@ class AndroidTableAndKotEngine(
         }
     }
 
+    suspend fun cancelSession(user: GatewayAuthUser, sessionId: String, reason: String? = null, adminCommandId: String? = null): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("WAITER", "CASHIER", "ADMIN", "STORE_MANAGER"))
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+                val sRows = driver.query(
+                    "SELECT * FROM table_sessions WHERE id = ? AND company_id = ? AND closed_at IS NULL",
+                    arrayOf(sessionId, user.companyId)
+                )
+                if (sRows.isEmpty()) throw GatewaySecurityException("SESSION_NOT_FOUND", 404, "Active table session not found.")
+
+                val invCount = ((driver.query(
+                    "SELECT COUNT(*) AS c FROM invoices WHERE company_id = ? AND table_session_id = ?",
+                    arrayOf(user.companyId, sessionId)
+                ).firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+                if (invCount > 0L) {
+                    throw GatewaySecurityException("INVOICE_EXISTS", 409, "Cannot cancel a session that already has an issued invoice.")
+                }
+
+                val kotCount = ((driver.query(
+                    "SELECT COUNT(*) AS c FROM kots WHERE company_id = ? AND table_session_id = ?",
+                    arrayOf(user.companyId, sessionId)
+                ).firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+                val activeItemCount = ((driver.query(
+                    "SELECT COUNT(*) AS c FROM table_session_items WHERE session_id = ? AND (quantity - cancelled_quantity) > 0",
+                    arrayOf(sessionId)
+                ).firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+
+                if (kotCount > 0L || activeItemCount > 0L) {
+                    throw GatewaySecurityException(
+                        "SESSION_NOT_EMPTY",
+                        409,
+                        "Cannot cancel session with active items or dispatched KOTs. Cancel individual items instead."
+                    )
+                }
+
+                val nowIso = Instant.now().toString()
+                val tableId = sRows[0]["table_id"] as String
+                val histId = UUID.randomUUID().toString()
+                driver.exec(
+                    "UPDATE table_sessions SET status = 'CANCELLED', closed_at = ?, updated_at = ? WHERE id = ? AND company_id = ?",
+                    arrayOf(nowIso, nowIso, sessionId, user.companyId)
+                )
+                AndroidPosSupport.recordAudit(driver, user.companyId, user.userId, "SESSION_CANCELLED_EMPTY", "TABLE_SESSION", sessionId, JSONObject().apply {
+                    if (!reason.isNullOrBlank()) put("reason", reason)
+                })
+                AndroidPosSupport.enqueueOutbox(driver, ctx, "TABLE_OP", histId, "TABLE_OP_SYNC", JSONObject().apply {
+                    put("history", JSONObject().apply {
+                        put("id", histId)
+                        put("operation_type", "CANCEL_EMPTY_SESSION")
+                        put("source_table_ids", JSONArray(listOf(tableId)))
+                        put("destination_table_ids", JSONArray())
+                        put("affected_session_ids", JSONArray(listOf(sessionId)))
+                        put("performed_by", user.userId)
+                    })
+                })
+                val out = JSONObject().apply {
+                    put("sessionId", sessionId)
+                    put("status", "CANCELLED")
+                    put("isFullCancel", true)
+                    put("message", "Empty table session cancelled.")
+                }
+                AndroidPosSupport.recordExecutedAdminCommandInTx(driver, adminCommandId, "CANCEL_EMPTY_SESSION", "EXECUTED", out.toString())
+                out
+            }
+        }
+    }
+
+    suspend fun reopenSession(user: GatewayAuthUser, sessionId: String, adminCommandId: String? = null): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("WAITER", "CASHIER", "ADMIN", "STORE_MANAGER"))
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+                val rows = driver.query(
+                    "SELECT table_id, status, closed_at FROM table_sessions WHERE id = ? AND company_id = ?",
+                    arrayOf(sessionId, user.companyId)
+                )
+                if (rows.isEmpty()) throw GatewaySecurityException("SESSION_NOT_FOUND", 404, "Table session not found.")
+                val curStatus = (rows[0]["status"] as? String) ?: ""
+                if (curStatus in setOf("COMPLETED", "CANCELLED") || rows[0]["closed_at"] != null) {
+                    throw GatewaySecurityException("SESSION_CLOSED", 409, "Completed or cancelled sessions cannot be reopened.")
+                }
+                val tableId = rows[0]["table_id"] as String
+                val nowIso = Instant.now().toString()
+                val histId = UUID.randomUUID().toString()
+                driver.exec(
+                    "UPDATE table_sessions SET status = 'OCCUPIED', closed_at = NULL, updated_at = ? WHERE id = ? AND company_id = ?",
+                    arrayOf(nowIso, sessionId, user.companyId)
+                )
+                AndroidPosSupport.recordAudit(driver, user.companyId, user.userId, "SESSION_REOPENED", "TABLE_SESSION", sessionId)
+                AndroidPosSupport.enqueueOutbox(driver, ctx, "TABLE_OP", histId, "TABLE_OP_SYNC", JSONObject().apply {
+                    put("history", JSONObject().apply {
+                        put("id", histId)
+                        put("operation_type", "REOPEN_SESSION")
+                        put("source_table_ids", JSONArray(listOf(tableId)))
+                        put("destination_table_ids", JSONArray(listOf(tableId)))
+                        put("affected_session_ids", JSONArray(listOf(sessionId)))
+                        put("performed_by", user.userId)
+                    })
+                })
+                val out = JSONObject().apply { put("sessionId", sessionId); put("status", "OCCUPIED") }
+                AndroidPosSupport.recordExecutedAdminCommandInTx(driver, adminCommandId, "REOPEN_SESSION", "EXECUTED", out.toString())
+                out
+            }
+        }
+    }
+
     suspend fun unmergeGroup(user: GatewayAuthUser, diningGroupId: String): JSONObject {
         AndroidPosSupport.requireRole(user, setOf("WAITER", "CASHIER", "ADMIN", "STORE_MANAGER"))
         return writeMutex.withLock {
@@ -748,31 +959,52 @@ class AndroidTableAndKotEngine(
         items: List<BillingLineItemInput>,
         customerName: String? = null,
         printerId: String? = null,
-        idempotencyKey: String? = null
+        idempotencyKey: String? = null,
+        existingParcelOrderNumber: String? = null
     ): JSONObject {
-        val invoiceRes = billingEngine.createAndCheckoutInvoice(
-            user = user,
-            items = items,
-            tenders = emptyList(),
-            orderType = "PARCEL",
-            customerName = customerName,
-            printerId = null,
-            idempotencyKey = idempotencyKey
-        )
+        val dateKey = istDateFmt.format(Instant.now())
+        val validExistingParcel = existingParcelOrderNumber?.trim()?.takeIf { it.matches(Regex("^PCL-\\d{8}-\\d{4,}$")) }
+        val parcelOrderNumber = validExistingParcel
+            ?: sequenceAllocator.allocateNextParcelNumber(user.companyId, dateKey)
+        val existingOpenInv = if (validExistingParcel != null) {
+            driver.query(
+                "SELECT id, invoice_number FROM invoices WHERE company_id = ? AND parcel_order_number = ? AND payment_status != 'PAID' ORDER BY created_at DESC LIMIT 1",
+                arrayOf(user.companyId, validExistingParcel)
+            ).firstOrNull()
+        } else null
+        val invoiceRes = if (existingOpenInv != null) {
+            JSONObject().apply {
+                put("invoiceId", existingOpenInv["id"])
+                put("invoiceNumber", existingOpenInv["invoice_number"])
+                put("parcelOrderNumber", validExistingParcel)
+                put("parcel_order_number", validExistingParcel)
+            }
+        } else {
+            billingEngine.createAndCheckoutInvoice(
+                user = user,
+                items = items,
+                tenders = emptyList(),
+                orderType = "PARCEL",
+                customerName = customerName,
+                printerId = null,
+                idempotencyKey = idempotencyKey,
+                parcelOrderNumber = parcelOrderNumber
+            )
+        }
         val invoiceId = invoiceRes.getString("invoiceId")
         val invoiceNumber = invoiceRes.getString("invoiceNumber")
+        val kotNumber = sequenceAllocator.allocateNextKotNumber(user.companyId, "PARCEL", dateKey)
         return writeMutex.withLock {
             driver.inImmediateTransaction {
                 val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
                 val nowIso = Instant.now().toString()
                 val kotId = UUID.randomUUID().toString()
-                val kotNumber = "KOT-P-${System.currentTimeMillis().toString().takeLast(6)}"
                 driver.exec(
                     """
-                    INSERT INTO kots (id, company_id, kot_number, cashier_id, invoice_id, table_session_id, is_reprint, created_at)
-                    VALUES (?, ?, ?, ?, ?, NULL, 0, ?)
+                    INSERT INTO kots (id, company_id, kot_number, cashier_id, invoice_id, table_session_id, order_type, parcel_order_number, is_reprint, created_at)
+                    VALUES (?, ?, ?, ?, ?, NULL, 'PARCEL', ?, 0, ?)
                     """.trimIndent(),
-                    arrayOf(kotId, user.companyId, kotNumber, user.userId, invoiceId, nowIso)
+                    arrayOf(kotId, user.companyId, kotNumber, user.userId, invoiceId, parcelOrderNumber, nowIso)
                 )
                 val invItems = driver.query("SELECT * FROM invoice_items WHERE invoice_id = ?", arrayOf(invoiceId))
                 val pjItems = JSONArray()
@@ -801,13 +1033,17 @@ class AndroidTableAndKotEngine(
                     val pjId = UUID.randomUUID().toString()
                     val pjPayload = JSONObject().apply {
                         put("type", "KOT")
+                        put("title", "KOT")
+                        put("header", "Seri's Hub & 8it Cafe")
                         put("orderType", "PARCEL")
                         put("kotId", kotId)
                         put("kotNumber", kotNumber)
                         put("invoiceId", invoiceId)
                         put("invoiceNumber", invoiceNumber)
-                        put("tableLabel", "PARCEL")
-                        if (!customerName.isNullOrBlank()) put("customerName", customerName)
+                        put("parcelOrderNumber", parcelOrderNumber)
+                        put("cashierName", user.fullName)
+                        put("createdAt", nowIso)
+                        if (!customerName.isNullOrBlank()) put("customerName", customerName.trim())
                         put("items", pjItems)
                     }
                     driver.exec(
@@ -820,6 +1056,8 @@ class AndroidTableAndKotEngine(
                 }
                 invoiceRes.put("kotId", kotId)
                 invoiceRes.put("kotNumber", kotNumber)
+                invoiceRes.put("parcelOrderNumber", parcelOrderNumber)
+                invoiceRes.put("parcel_order_number", parcelOrderNumber)
                 invoiceRes.put("printEnqueued", resolvedPrinterId != null)
                 invoiceRes
             }

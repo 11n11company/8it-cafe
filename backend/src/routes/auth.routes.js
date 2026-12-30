@@ -68,9 +68,15 @@ function createAuthRouter(dependencies = {}) {
         dbPool
       );
 
+      let hybridGateway = null;
+      try {
+        const { getActiveHybridGatewayInfo } = require('../services/hybrid-gateway.service');
+        hybridGateway = await getActiveHybridGatewayInfo(dbPool, authResult?.user?.companyId || targetCompany);
+      } catch {}
+
       return res.status(200).json({
         success: true,
-        data: authResult,
+        data: hybridGateway ? { ...authResult, hybridGateway } : authResult,
         meta: { timestamp, requestId }
       });
     } catch (err) {
@@ -92,17 +98,24 @@ function createAuthRouter(dependencies = {}) {
    * GET /api/v1/auth/me
    * Requires valid, unrevoked JWT. Returns hydrated user profile and tenant details.
    */
-  router.get('/me', authenticate, (req, res) => {
+  router.get('/me', authenticate, async (req, res) => {
     const timestamp = new Date().toISOString();
     const requestId = req.id || null;
 
     // Never leak tokenVersion or sensitive hashes in user response DTO
     const { tokenVersion, ...safeUser } = req.user;
 
+    let hybridGateway = null;
+    try {
+      const { getActiveHybridGatewayInfo } = require('../services/hybrid-gateway.service');
+      hybridGateway = await getActiveHybridGatewayInfo(dbPool, safeUser.companyId);
+    } catch {}
+
     return res.status(200).json({
       success: true,
       data: {
-        user: safeUser
+        user: safeUser,
+        ...(hybridGateway ? { hybridGateway } : {})
       },
       meta: { timestamp, requestId }
     });

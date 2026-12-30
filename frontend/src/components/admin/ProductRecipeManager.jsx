@@ -297,12 +297,12 @@ export function ProductRecipeManager({ initialProductId = null } = {}) {
                     ) : p.hasInactiveRecipe ? (
                       <Badge variant="warning">Inactive Recipe</Badge>
                     ) : (
-                      <Badge variant="secondary">No Recipe</Badge>
+                      <Badge variant="warning">Missing Recipe</Badge>
                     )}
                     {p.costIncomplete && <Badge variant="warning" style={{ marginLeft: '4px' }}>Cost Incomplete</Badge>}
                   </td>
                   <td className="mono">₹{Number(p.netSellingPrice || 0).toFixed(2)}</td>
-                  <td className="mono">{p.totalRecipeCost !== null ? `₹${Number(p.totalRecipeCost).toFixed(2)}` : '—'}</td>
+                  <td className="mono">{p.totalRecipeCost !== null ? `₹${Number(p.totalRecipeCost).toFixed(2)}` : (p.hasActiveRecipe ? 'Missing cost' : '—')}</td>
                   <td className="mono">{p.foodCostPercentage !== null ? `${Number(p.foodCostPercentage).toFixed(2)}%` : '—'}</td>
                   <td className="mono" style={{ color: 'var(--color-success)' }}>
                     {p.estimatedGrossMarginPercentage !== null ? `${Number(p.estimatedGrossMarginPercentage).toFixed(2)}%` : '—'}

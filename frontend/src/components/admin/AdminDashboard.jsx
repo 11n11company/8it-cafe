@@ -65,17 +65,18 @@ const PAGE_META = {
   reports: { title: 'Business Reports', desc: 'Sales analytics by date range, brand and product.' },
   tables: { title: 'Table Management', desc: 'Live floor status and dine-in table configuration.' },
   kitchen: { title: 'Kitchen Display', desc: 'Live kitchen order tickets from tables and takeaway.' },
-  inventory: { title: 'Inventory Dashboard', desc: 'Stock balances, setup wizard, items, recipes and mappings.' },
-  inventory_setup: { title: 'Inventory Setup Wizard', desc: 'Configure units, categories, ingredients, and automatic tracking.' },
+  inventory: { title: 'Current Stock', desc: 'Overview of available, low-stock, and out-of-stock ingredients.' },
+  inventory_setup: { title: 'Inventory Settings', desc: 'Setup wizard, measurement units, categories, and suppliers.' },
+  inventory_reports: { title: 'Inventory Reports', desc: 'Stock, purchase, consumption, wastage, and valuation reports.' },
   inventory_categories: { title: 'Ingredient Categories', desc: 'Organize raw ingredients and packaging materials.' },
   measurement_units: { title: 'Measurement Units', desc: 'Weight, volume, quantity, packaging, and kitchen units.' },
   ingredients: { title: 'Ingredients & Conversions', desc: 'Manage ingredients and ingredient-specific packaging conversions.' },
-  recipes_sop: { title: 'Recipes / SOP & Costing', desc: 'Configure product recipes, batch yields, packaging scopes, and food cost margins.' },
+  recipes_sop: { title: 'Items & Recipes', desc: 'Manage ingredients, menu product recipes, and food cost margins.' },
   suppliers: { title: 'Supplier Management', desc: 'Manage suppliers, payment terms, purchase history, and payables.' },
-  stock_purchases: { title: 'Stock Purchases & Receiving', desc: 'Record supplier purchases, receive goods, and complete costing.' },
-  stock_count: { title: 'Physical Stock Count', desc: 'Review cashier stock counts and reconcile inventory variances.' },
+  stock_purchases: { title: 'Add Stock', desc: 'Record daily purchases and receive incoming stock.' },
+  stock_count: { title: 'Daily Stock Check', desc: 'Compare expected stock vs actual physical quantities.' },
   stock_movements: { title: 'Stock Movements', desc: 'Stock adjustments and transfers ledger.' },
-  wastage: { title: 'Wastage Log', desc: 'Record and review wastage and spoilage.' },
+  wastage: { title: 'Record Wastage', desc: 'Record spoiled, expired, or spilled ingredients.' },
   brands: { title: 'Brand Management', desc: 'Operating brands under your company.' },
   catalog: { title: 'Product Management', desc: 'Manage the unified product catalogue.' },
   categories: { title: 'Category Management', desc: 'Organise products into menu categories.' },
@@ -178,6 +179,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
   const [deleteClassification, setDeleteClassification] = useState('ACCIDENTAL_ENTRY');
   const [confirmPermanentDelete, setConfirmPermanentDelete] = useState(false);
   const [reverseInventoryOnDelete, setReverseInventoryOnDelete] = useState(false);
+  const [adminCommands, setAdminCommands] = useState([]);
   const [deleting, setDeleting] = useState(false);
   const [deleteFeedback, setDeleteFeedback] = useState(null);
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -590,6 +592,25 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
       loadKots({ noRetry: true });
       loadStats({ noRetry: true });
     });
+    const unsubAdminCmd = subscribeRealtime(['admin.command.updated'], () => {
+      api.hybrid.listAdminCommands(10).then((r) => setAdminCommands(r?.data || [])).catch(() => {});
+      loadOrdersAndInvoices({ noRetry: true });
+      loadStats({ noRetry: true });
+    });
+    const onCmdQueued = (ev) => {
+      const cmd = ev?.detail;
+      if (cmd?.commandId) {
+        setAdminCommands((prev) => [{
+          id: cmd.commandId,
+          command_type: cmd.commandType || 'REMOTE_COMMAND',
+          status: cmd.status || 'PENDING_GATEWAY',
+          created_at: new Date().toISOString()
+        }, ...prev.filter((c) => c.id !== cmd.commandId)].slice(0, 10));
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('8it:admin-command-queued', onCmdQueued);
+    }
 
     const handleSaleCompleted = () => {
       loadOrdersAndInvoices();
@@ -618,7 +639,11 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
       unsubKots();
       unsubStats();
       unsubResync();
+      unsubAdminCmd();
       window.removeEventListener('sale_completed', handleSaleCompleted);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('8it:admin-command-queued', onCmdQueued);
+      }
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
@@ -884,62 +909,8 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
               className={`saas-nav-item ${activeTab === 'inventory' ? 'active' : ''}`}
               onClick={() => handleSelectTab('inventory')}
             >
-              <span className="saas-nav-icon"><BarChart3 className="ui-icon" aria-hidden="true" /></span>
-              <span className="saas-nav-text">Inventory Dashboard</span>
-            </button>
-
-            <button
-              type="button"
-              className={`saas-nav-item ${activeTab === 'inventory_setup' ? 'active' : ''}`}
-              onClick={() => handleSelectTab('inventory_setup')}
-            >
-              <span className="saas-nav-icon"><ClipboardList className="ui-icon" aria-hidden="true" /></span>
-              <span className="saas-nav-text">Setup Wizard</span>
-            </button>
-
-            <button
-              type="button"
-              className={`saas-nav-item ${activeTab === 'inventory_categories' ? 'active' : ''}`}
-              onClick={() => handleSelectTab('inventory_categories')}
-            >
-              <span className="saas-nav-icon"><FolderTree className="ui-icon" aria-hidden="true" /></span>
-              <span className="saas-nav-text">Ingredient Categories</span>
-            </button>
-
-            <button
-              type="button"
-              className={`saas-nav-item ${activeTab === 'measurement_units' ? 'active' : ''}`}
-              onClick={() => handleSelectTab('measurement_units')}
-            >
-              <span className="saas-nav-icon"><LayoutGrid className="ui-icon" aria-hidden="true" /></span>
-              <span className="saas-nav-text">Measurement Units</span>
-            </button>
-
-            <button
-              type="button"
-              className={`saas-nav-item ${activeTab === 'ingredients' ? 'active' : ''}`}
-              onClick={() => handleSelectTab('ingredients')}
-            >
               <span className="saas-nav-icon"><Package className="ui-icon" aria-hidden="true" /></span>
-              <span className="saas-nav-text">Ingredients</span>
-            </button>
-
-            <button
-              type="button"
-              className={`saas-nav-item ${activeTab === 'recipes_sop' ? 'active' : ''}`}
-              onClick={() => handleSelectTab('recipes_sop')}
-            >
-              <span className="saas-nav-icon"><ChefHat className="ui-icon" aria-hidden="true" /></span>
-              <span className="saas-nav-text">Recipes / SOP</span>
-            </button>
-
-            <button
-              type="button"
-              className={`saas-nav-item ${activeTab === 'suppliers' ? 'active' : ''}`}
-              onClick={() => handleSelectTab('suppliers')}
-            >
-              <span className="saas-nav-icon"><Users className="ui-icon" aria-hidden="true" /></span>
-              <span className="saas-nav-text">Suppliers</span>
+              <span className="saas-nav-text">Current Stock</span>
             </button>
 
             <button
@@ -948,7 +919,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
               onClick={() => handleSelectTab('stock_purchases')}
             >
               <span className="saas-nav-icon"><ReceiptText className="ui-icon" aria-hidden="true" /></span>
-              <span className="saas-nav-text">Stock Purchases</span>
+              <span className="saas-nav-text">Add Stock</span>
             </button>
 
             <button
@@ -957,7 +928,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
               onClick={() => handleSelectTab('stock_count')}
             >
               <span className="saas-nav-icon"><ClipboardList className="ui-icon" aria-hidden="true" /></span>
-              <span className="saas-nav-text">Stock Count</span>
+              <span className="saas-nav-text">Daily Stock Check</span>
             </button>
 
             <button
@@ -966,7 +937,34 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
               onClick={() => handleSelectTab('wastage')}
             >
               <span className="saas-nav-icon"><Trash2 className="ui-icon" aria-hidden="true" /></span>
-              <span className="saas-nav-text">Wastage &amp; Adjustments</span>
+              <span className="saas-nav-text">Record Wastage</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'recipes_sop' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('recipes_sop')}
+            >
+              <span className="saas-nav-icon"><ChefHat className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Items &amp; Recipes</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'inventory_reports' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('inventory_reports')}
+            >
+              <span className="saas-nav-icon"><BarChart3 className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Reports</span>
+            </button>
+
+            <button
+              type="button"
+              className={`saas-nav-item ${activeTab === 'inventory_setup' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('inventory_setup')}
+            >
+              <span className="saas-nav-icon"><Settings className="ui-icon" aria-hidden="true" /></span>
+              <span className="saas-nav-text">Inventory Settings</span>
             </button>
           </div>
 
@@ -2483,11 +2481,40 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
             </div>
           )}
 
+          {adminCommands.some((c) => ['PENDING_GATEWAY', 'EXECUTED', 'REJECTED', 'EXPIRED'].includes(c.status)) && (
+            <div style={{ margin: '0 0 12px', padding: '10px 14px', borderRadius: '10px', border: '1px solid var(--color-border)', background: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: '0.84rem' }}>Remote Gateway Commands:</strong>
+                {adminCommands.slice(0, 3).map((cmd) => {
+                  const label = cmd.status === 'PENDING_GATEWAY'
+                    ? 'Awaiting restaurant connection'
+                    : (cmd.status === 'EXECUTED'
+                      ? 'Saved successfully'
+                      : `Failed — ${cmd.error_message || cmd.status}`);
+                  const color = cmd.status === 'EXECUTED' ? '#065f46' : (cmd.status === 'PENDING_GATEWAY' ? '#92400e' : '#991b1b');
+                  return (
+                    <span key={cmd.id} style={{ fontSize: '0.78rem', padding: '3px 8px', borderRadius: '999px', background: '#ffffff', border: '1px solid #e5e7eb', color }}>
+                      <strong>{cmd.command_type}</strong>: {label}
+                    </span>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={() => api.hybrid.listAdminCommands(10).then((r) => setAdminCommands(r?.data || [])).catch(() => {})}
+                style={{ background: 'none', border: 'none', color: 'var(--color-primary, #16a34a)', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' }}
+              >
+                Check Status
+              </button>
+            </div>
+          )}
+
           {/* ===============================================================
               EMBEDDED MODULES (Reusable & Seamless)
               =============================================================== */}
           {activeTab === 'inventory' && <InventoryAdmin initialSubTab="overview" />}
           {activeTab === 'inventory_setup' && <InventoryAdmin initialSubTab="setup" />}
+          {activeTab === 'inventory_reports' && <InventoryAdmin initialSubTab="reports" />}
           {activeTab === 'inventory_categories' && <InventoryAdmin initialSubTab="categories" />}
           {activeTab === 'measurement_units' && <InventoryAdmin initialSubTab="units" />}
           {activeTab === 'ingredients' && <InventoryAdmin initialSubTab="items" />}

@@ -379,6 +379,10 @@ async function executeRequest(endpoint, options = {}, url, config, method, meta 
     throw err;
   }
 
+  if (response.status === 202 && json?.pendingGatewayExecution && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('8it:admin-command-queued', { detail: json.data || {} }));
+  }
+
   return json;
 }
 
@@ -475,7 +479,9 @@ export const api = {
 
   hybrid: {
     listOutlets: () => request('/hybrid/outlets'),
-    getReconciliation: (outletId) => request(`/hybrid/outlets/${outletId}/reconciliation`)
+    getReconciliation: (outletId) => request(`/hybrid/outlets/${outletId}/reconciliation`),
+    listAdminCommands: (limit = 25) => request(`/sync/commands/admin-list?limit=${limit}`),
+    getAdminCommandStatus: (id) => request(`/sync/commands/${id}/status`)
   },
 
   // Company Profile
@@ -1010,7 +1016,7 @@ export const api = {
     resetBackendUrl: () => {
       try {
         localStorage.removeItem(BACKEND_URL_STORAGE_KEY);
-      } catch {}
+      } catch { }
       return getDetectedBackendBaseUrl();
     },
     storageKey: BACKEND_URL_STORAGE_KEY,
@@ -1021,7 +1027,7 @@ export const api = {
     testConnection: (id) => request(`/printers/${id}/test-connection`, { method: 'POST' }),
     getMonitoring: (reqOpts = {}) => request('/printers/monitoring', reqOpts),
     getAlerts: (reqOpts = {}) => request('/printers/alerts', reqOpts),
-    retryJob: (jobId) => request(`/printers/jobs/${jobId}/retry`, { method: 'POST' }),
+    retryJob: (jobId, data = {}) => request(`/printers/jobs/${jobId}/retry`, { method: 'POST', body: data }),
     listAgents: (reqOpts = {}) => request('/printers/agents', reqOpts),
     registerAgent: (data) =>
       request('/printers/agents/register', {
@@ -1164,6 +1170,14 @@ export const api = {
       request('/inventory/shortage-policy', { method: 'PATCH', body: data }),
     listReservations: () => request('/inventory/reservations'),
     listAlerts: () => request('/inventory/reports/low-stock'),
+    getLowStockReport: () => request('/inventory/reports/low-stock'),
+    getOutOfStockReport: () => request('/inventory/reports/out-of-stock'),
+    getWastageReport: (params = {}) => {
+      const q = new URLSearchParams(params);
+      const qs = q.toString();
+      return request(`/inventory/reports/wastage${qs ? `?${qs}` : ''}`);
+    },
+    getValuationReport: () => request('/inventory/reports/valuation'),
     listHistory: (params = {}) => {
       const q = new URLSearchParams(params);
       return request(`/inventory/movements?${q.toString()}`);
