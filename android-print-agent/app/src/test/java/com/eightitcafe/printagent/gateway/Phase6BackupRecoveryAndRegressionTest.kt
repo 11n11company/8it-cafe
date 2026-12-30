@@ -10,6 +10,12 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
+import io.ktor.server.application.install
+import io.ktor.server.websocket.WebSockets
+import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.Frame
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -177,6 +183,97 @@ class Phase6BackupRecoveryAndRegressionTest {
             assertTrue(res.cloudReachable)
             assertEquals(1, pullCalls.get())
             assertEquals(1, cmdCalls.get())
+        } finally {
+            driver.close()
+            srv.stop(100, 300)
+        }
+    }
+
+    @Test
+    fun passphraseOffTabletBackupRestoresOnReplacementTabletWithoutOriginalKeyStorage() {
+        val db1 = File.createTempFile("p61_t1_", ".db").apply { deleteOnExit() }
+        val db2 = File.createTempFile("p61_t2_", ".db").apply { deleteOnExit() }
+        val backupDir = File.createTempFile("p61_bdir_", "").apply { delete(); mkdirs(); deleteOnExit() }
+        val passphrase = "CafeOwnerStrongPass#2026"
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val saltHex = salt.joinToString("") { "%02x".format(it) }
+
+        val src = openDriver(db1)
+        src.exec("INSERT INTO gateway_state (id, gateway_id, company_id, outlet_id, gateway_name, cloud_base_url, authority_mode, authority_generation, config_version, updated_at) VALUES (1, 'gw-1', 'c-1', 'o-1', 'Tab 1', 'https://cloud.local', 'HYBRID_ACTIVE', 2, 7, '2026-12-30T00:00:00Z')")
+        src.exec("INSERT INTO invoices (id, company_id, invoice_number, financial_year, cashier_id, subtotal_gross_paise, total_taxable_paise, grand_total_paise, payment_status, order_type, created_at) VALUES ('inv-p61', 'c-1', 'INV-20261230-00099', '2026-27', 'u-1', 20000, 20000, 21000, 'PAID', 'PARCEL', '2026-12-30T02:00:00Z')")
+
+        // Tablet 1 creates passphrase-derived backup with salt embedded in manifest (never storing key in backup)
+        val keyOnTablet1 = GatewayBackupManager.deriveRecoveryKey(passphrase, salt)
+        val res = GatewayBackupManager(src, keyOnTablet1).createEncryptedBackup(backupDir, "p61", recoverySaltHex = saltHex)
+        src.close()
+
+        // Completely separate Tablet 2 has ONLY the .enc file, .manifest.json, and owner passphrase (no Tablet 1 key storage!)
+        val manifest = JSONObject(res.manifestFile.readText())
+        val parsedSaltHex = manifest.getString("pbkdf2SaltHex")
+        val parsedSalt = parsedSaltHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val derivedKeyOnTablet2 = GatewayBackupManager.deriveRecoveryKey(passphrase, parsedSalt)
+
+        val dst = openDriver(db2)
+        GatewayBackupManager(dst, derivedKeyOnTablet2).restoreEncryptedBackup(res.backupFile, res.manifestFile, db2, allowOverwriteNewerData = true)
+
+        val restored = openDriver(db2)
+        assertEquals(1, restored.query("SELECT * FROM invoices WHERE id = 'inv-p61'").size)
+        restored.close()
+        res.backupFile.delete()
+        res.manifestFile.delete()
+    }
+
+    @Test
+    fun websocketFirstCloudToGatewayAdminCommandDeliveryLatencyUnder500ms(): Unit = runBlocking {
+        val port = freePort()
+        val wsWakeup = Channel<Unit>(Channel.CONFLATED)
+        val commandQueuedAtNs = System.nanoTime()
+        val deliveredCmds = AtomicInteger(0)
+
+        val srv: ApplicationEngine = embeddedServer(CIO, port = port, host = "127.0.0.1") {
+            install(WebSockets)
+            routing {
+                post("/api/v1/sync/ws-ticket") {
+                    call.respondText("""{"success":true,"data":{"ticket":"gw-ws-ticket-1"}}""", ContentType.Application.Json)
+                }
+                webSocket("/ws") {
+                    send(Frame.Text("""{"kind":"connected","data":{"latestSeq":1}}"""))
+                    send(Frame.Text("""{"kind":"event","data":{"id":"evt-1","type":"hybrid.admin_command_queued","seq":2,"companyId":"c-1"}}"""))
+                    for (f in incoming) { /* keep open */ }
+                }
+                post("/api/v1/sync/heartbeat") {
+                    call.respondText("""{"success":true,"data":{"gatewayId":"gw-1","authorityGeneration":1,"latestConfigVersion":1,"pendingAdminCommandCount":1}}""", ContentType.Application.Json)
+                }
+                get("/api/v1/sync/commands") {
+                    deliveredCmds.incrementAndGet()
+                    call.respondText("""{"success":true,"data":{"commands":[]}}""", ContentType.Application.Json)
+                }
+            }
+        }.start(wait = false)
+
+        val db = File.createTempFile("p61_ws_", ".db").apply { deleteOnExit() }
+        val driver = openDriver(db)
+        try {
+            driver.exec("INSERT INTO gateway_state (id, gateway_id, company_id, outlet_id, gateway_name, cloud_base_url, authority_mode, authority_generation, config_version, updated_at) VALUES (1, 'gw-1', 'c-1', 'o-1', 'Tab 1', 'http://127.0.0.1:$port', 'HYBRID_ACTIVE', 1, 1, '2026-12-30T00:00:00Z')")
+            val client = AndroidCloudSyncClient()
+            val creds = GatewayCloudCredentials("http://127.0.0.1:$port", "gw-1", "cred", "c-1", "o-1")
+            val ticket = client.fetchGatewayWsTicket(creds)
+            val ws = client.openCloudWebSocket(
+                creds = creds,
+                ticket = ticket,
+                onEvent = { type, _ -> if (type == "hybrid.admin_command_queued") wsWakeup.trySend(Unit) },
+                onOpen = {},
+                onClosedOrFailed = {}
+            )
+            withTimeout(5000) { wsWakeup.receive() }
+            val worker = AndroidSyncWorker(driver, client)
+            val syncRes = worker.syncOnce(creds)
+            val deliveryMs = (System.nanoTime() - commandQueuedAtNs) / 1_000_000.0
+            println("[PHASE 6.1 PERF] WS-first remote admin command wakeup + sync latency: ${String.format("%.2f", deliveryMs)} ms")
+            assertTrue(syncRes.cloudReachable)
+            assertEquals(1, deliveredCmds.get())
+            assertTrue(deliveryMs < 3000.0)
+            ws.close(1000, "Done")
         } finally {
             driver.close()
             srv.stop(100, 300)

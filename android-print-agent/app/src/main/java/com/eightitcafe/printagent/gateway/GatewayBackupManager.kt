@@ -27,7 +27,8 @@ class GatewayBackupManager(
     fun createEncryptedBackup(
         outputDir: File,
         timestampTag: String = System.currentTimeMillis().toString(),
-        minFreeBytesBuffer: Long = 10L * 1024L * 1024L
+        minFreeBytesBuffer: Long = 10L * 1024L * 1024L,
+        recoverySaltHex: String? = null
     ): GatewayBackupResult {
         outputDir.mkdirs()
         driver.checkpointWal()
@@ -69,6 +70,9 @@ class GatewayBackupManager(
             put("lastOutboxSeq", outboxSeq)
             put("authorityGeneration", authGen)
             put("createdAtEpochMs", System.currentTimeMillis())
+            if (!recoverySaltHex.isNullOrBlank()) {
+                put("pbkdf2SaltHex", recoverySaltHex)
+            }
         }
         val manifestFile = File(outputDir, "gateway-backup-$timestampTag.manifest.json")
         manifestFile.writeText(manifest.toString(2))

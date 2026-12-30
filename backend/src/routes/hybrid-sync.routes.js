@@ -27,6 +27,8 @@ const {
   pullSyncConfiguration,
   getSyncReconciliation
 } = require('../services/hybrid-sync.service');
+const { issueConnectionTicket } = require('../services/realtime-events.service');
+const { isRealtimeEnabled } = require('../realtime/ws-hub');
 
 function handleHybridError(res, err, next) {
   if (err instanceof HybridError || err?.name === 'HybridError') {
@@ -256,6 +258,28 @@ function createSyncRouter(options = {}) {
       res.json({ success: true, data: envelope });
     } catch (err) {
       handleHybridError(res, err, next);
+    }
+  });
+
+  router.post('/ws-ticket', requireGatewayAuth, async (req, res, next) => {
+    try {
+      if (!isRealtimeEnabled()) {
+        return res.status(503).json({
+          success: false,
+          error: { code: 'REALTIME_DISABLED', message: 'Real-time WebSocket is disabled.' }
+        });
+      }
+      const ticketData = await issueConnectionTicket(dbPool, {
+        companyId: req.gateway.companyId,
+        userId: req.gateway.id,
+        principalType: 'GATEWAY',
+        roleCode: 'ADMIN',
+        tokenVersion: 1,
+        origin: null
+      });
+      return res.status(200).json({ success: true, data: ticketData });
+    } catch (err) {
+      return next(err);
     }
   });
 

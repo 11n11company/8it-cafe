@@ -159,6 +159,19 @@ function createHybridAuthorityGuard(options = {}) {
               );
               let finalId = insRes.rows[0]?.id || cmdId;
               let finalStatus = insRes.rows[0]?.status || 'PENDING_GATEWAY';
+              if (insRes.rowCount > 0) {
+                try {
+                  const { publishEventTx } = require('../services/realtime-events.service');
+                  publishEventTx(dbPool, {
+                    companyId,
+                    eventType: 'hybrid.admin_command_queued',
+                    aggregateType: cmdSpec.aggregateType,
+                    aggregateId: cmdSpec.aggregateId,
+                    minRole: 'GATEWAY',
+                    payload: { commandId: finalId, commandType: cmdSpec.commandType, outletId: cfg.outlet_id }
+                  }).catch(() => {});
+                } catch {}
+              }
               if (insRes.rowCount === 0 && idempKey) {
                 const existingCmd = await dbPool.query(
                   `SELECT id, status, payload_sha256 FROM hybrid_admin_commands WHERE company_id = $1 AND idempotency_key = $2 LIMIT 1`,

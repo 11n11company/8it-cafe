@@ -33,14 +33,14 @@ export function GatewayStatusBadge() {
   useEffect(() => {
     if (!hasGateway) return undefined;
     poll();
-    const intervalMs = isRealtimeConnected ? 30000 : 10000;
-    const id = setInterval(poll, intervalMs);
+    // Event-driven when WS is healthy; 10s fallback polling only when disconnected
+    const id = !isRealtimeConnected ? setInterval(poll, 10000) : null;
     const onVis = () => {
       if (typeof document !== 'undefined' && !document.hidden) poll();
     };
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVis);
     return () => {
-      clearInterval(id);
+      if (id) clearInterval(id);
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVis);
     };
   }, [hasGateway, isRealtimeConnected, poll]);

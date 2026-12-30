@@ -212,6 +212,62 @@ class AndroidCloudSyncClient(
         return executeAndParse(req)
     }
 
+    fun fetchGatewayWsTicket(creds: GatewayCloudCredentials): String {
+        val resp = postGatewayJson("${creds.cloudBaseUrl.trimEnd('/')}/api/v1/sync/ws-ticket", JSONObject(), creds)
+        return resp.getString("ticket")
+    }
+
+    fun openCloudWebSocket(
+        creds: GatewayCloudCredentials,
+        ticket: String,
+        onEvent: (eventType: String, payload: JSONObject) -> Unit,
+        onOpen: () -> Unit,
+        onClosedOrFailed: (Throwable?) -> Unit
+    ): okhttp3.WebSocket {
+        val wsBase = creds.cloudBaseUrl.trimEnd('/')
+            .replaceFirst("https://", "wss://")
+            .replaceFirst("http://", "ws://")
+        val req = Request.Builder()
+            .url("$wsBase/ws?ticket=${java.net.URLEncoder.encode(ticket, "UTF-8")}")
+            .build()
+        val wsClient = httpClient.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(30, TimeUnit.SECONDS)
+            .build()
+        return wsClient.newWebSocket(req, object : okhttp3.WebSocketListener() {
+            override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) {
+                onOpen()
+            }
+
+            override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                runCatching {
+                    val obj = JSONObject(text)
+                    val kind = obj.optString("kind", "")
+                    if (kind == "event") {
+                        val data = obj.optJSONObject("data") ?: JSONObject()
+                        val type = data.optString("type", "")
+                        if (type.isNotBlank()) onEvent(type, data)
+                    } else if (kind == "resync_required") {
+                        onEvent("realtime.resync", JSONObject())
+                    }
+                }
+            }
+
+            override fun onClosing(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                onClosedOrFailed(null)
+            }
+
+            override fun onClosed(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
+                onClosedOrFailed(null)
+            }
+
+            override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) {
+                onClosedOrFailed(t)
+            }
+        })
+    }
+
     private fun postGatewayJson(url: String, body: JSONObject, creds: GatewayCloudCredentials): JSONObject {
         val req = Request.Builder().url(url).post(body.toString().toRequestBody(jsonMedia))
             .header("Authorization", "Bearer ${creds.credential}")

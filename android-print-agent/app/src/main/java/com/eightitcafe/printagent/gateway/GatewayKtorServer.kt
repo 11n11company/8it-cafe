@@ -387,6 +387,7 @@ class GatewayKtorServer(
                             put("pendingOutbox", pending)
                             put("pendingSyncOperations", pending)
                             put("cloudConnectivity", GatewayForegroundService.isCloudReachable)
+                            put("cloudWebSocketConnected", GatewayForegroundService.isCloudWsConnected)
                             put("localDatabaseAvailable", true)
                             put("lastSuccessfulSyncAt", GatewayForegroundService.lastSyncSummary)
                             put("invoiceCount", invCount)
@@ -430,8 +431,9 @@ class GatewayKtorServer(
                             backupKeyProvider?.invoke()
                                 ?: throw GatewaySecurityException("BACKUP_KEY_UNAVAILABLE", 503, "Backup key not configured.")
                         }
+                        val saltHex = if (passphrase.isNotEmpty()) salt.joinToString("") { "%02x".format(it) } else null
                         val mgr = GatewayBackupManager(driver, key)
-                        val res = mgr.createEncryptedBackup(backupDir)
+                        val res = mgr.createEncryptedBackup(backupDir, recoverySaltHex = saltHex)
                         mgr.pruneBackups(backupDir, 14)
                         JSONObject().apply {
                             put("fileName", res.backupFile.name)

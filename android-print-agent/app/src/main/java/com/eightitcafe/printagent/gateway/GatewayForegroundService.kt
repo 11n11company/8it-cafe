@@ -32,6 +32,9 @@ class GatewayForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var syncJob: kotlinx.coroutines.Job? = null
     private var backupJob: kotlinx.coroutines.Job? = null
+    private var cloudWsJob: kotlinx.coroutines.Job? = null
+    @Volatile
+    private var activeCloudWs: okhttp3.WebSocket? = null
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private val serviceScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
@@ -64,6 +67,10 @@ class GatewayForegroundService : Service() {
 
         @Volatile
         var isCloudReachable: Boolean = false
+            private set
+
+        @Volatile
+        var isCloudWsConnected: Boolean = false
             private set
 
         @Volatile
@@ -221,6 +228,7 @@ class GatewayForegroundService : Service() {
             AndroidPosSupport.onOutboxEnqueued = { triggerSyncNow() }
             registerNetworkMonitor(tlsPort)
             startBackgroundSyncLoop(sqlDriver, ktor)
+            startCloudWebSocketLoop(sqlDriver)
             startBackupLoop(sqlDriver)
         } catch (e: Throwable) {
             lastError = e.message ?: "Failed to start embedded gateway"
@@ -284,10 +292,14 @@ class GatewayForegroundService : Service() {
                         if (res.cloudReachable && res.transientError == null) {
                             if (res.hadWork || res.pushedCount > 0 || res.attachmentsUploaded > 0) {
                                 consecutiveIdleCycles = 0
-                                backoffMs = 60_000L
+                                backoffMs = if (isCloudWsConnected) 300_000L else 60_000L
                             } else {
                                 consecutiveIdleCycles++
-                                backoffMs = if (consecutiveIdleCycles >= 3) 120_000L else 60_000L
+                                backoffMs = when {
+                                    isCloudWsConnected -> 300_000L // WS-first: 5m lightweight keepalive
+                                    consecutiveIdleCycles >= 3 -> 120_000L
+                                    else -> 60_000L
+                                }
                             }
                         } else {
                             consecutiveIdleCycles = 0
@@ -344,6 +356,11 @@ class GatewayForegroundService : Service() {
         networkCallback = null
         syncJob?.cancel()
         syncJob = null
+        cloudWsJob?.cancel()
+        cloudWsJob = null
+        try { activeCloudWs?.close(1000, "Gateway stopping") } catch (_: Exception) {}
+        activeCloudWs = null
+        isCloudWsConnected = false
         backupJob?.cancel()
         backupJob = null
         tlsTerminator?.stop()
@@ -407,6 +424,56 @@ class GatewayForegroundService : Service() {
                     lastBackupError = e.message ?: "Backup failed"
                 }
                 kotlinx.coroutines.delay(6L * 3600L * 1000L)
+            }
+        }
+    }
+
+    private fun startCloudWebSocketLoop(sqlDriver: AndroidGatewaySqlDriver) {
+        cloudWsJob?.cancel()
+        val cloudClient = AndroidCloudSyncClient()
+        cloudWsJob = serviceScope.launch {
+            var wsBackoffMs = 2_000L
+            while (isRunning) {
+                val creds = loadCloudCredentials(sqlDriver)
+                if (creds == null) {
+                    isCloudWsConnected = false
+                    kotlinx.coroutines.delay(15_000L)
+                    continue
+                }
+                val closedSignal = kotlinx.coroutines.CompletableDeferred<Unit>()
+                try {
+                    val ticket = cloudClient.fetchGatewayWsTicket(creds)
+                    activeCloudWs = cloudClient.openCloudWebSocket(
+                        creds = creds,
+                        ticket = ticket,
+                        onEvent = { eventType, _ ->
+                            if (eventType == "hybrid.admin_command_queued" ||
+                                eventType == "hybrid.config_updated" ||
+                                eventType == "realtime.resync"
+                            ) {
+                                triggerSyncNow()
+                            }
+                        },
+                        onOpen = {
+                            isCloudWsConnected = true
+                            wsBackoffMs = 2_000L
+                            triggerSyncNow()
+                        },
+                        onClosedOrFailed = {
+                            isCloudWsConnected = false
+                            closedSignal.complete(Unit)
+                        }
+                    )
+                    closedSignal.await()
+                } catch (_: Exception) {
+                    isCloudWsConnected = false
+                } finally {
+                    try { activeCloudWs?.cancel() } catch (_: Exception) {}
+                    activeCloudWs = null
+                }
+                val jitter = (0..1000).random().toLong()
+                kotlinx.coroutines.delay(wsBackoffMs + jitter)
+                wsBackoffMs = (wsBackoffMs * 2).coerceAtMost(60_000L)
             }
         }
     }

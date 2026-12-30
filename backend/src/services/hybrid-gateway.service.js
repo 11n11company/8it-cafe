@@ -909,6 +909,17 @@ async function withConfigBumpTx(dbPool, companyId, fn) {
     const result = await fn(client);
     await bumpOutletConfigVersionTx(client, companyId);
     await client.query('COMMIT');
+    try {
+      const { publishEventTx } = require('./realtime-events.service');
+      publishEventTx(dbPool, {
+        companyId,
+        eventType: 'hybrid.config_updated',
+        aggregateType: 'CONFIG',
+        aggregateId: companyId,
+        minRole: 'GATEWAY',
+        payload: { companyId }
+      }).catch(() => {});
+    } catch {}
     return result;
   } catch (err) {
     await client.query('ROLLBACK');
