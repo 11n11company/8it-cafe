@@ -288,7 +288,7 @@ function createSyncRouter(options = {}) {
            AND outlet_id = $2
            AND status = 'PENDING_GATEWAY'
            AND (target_gateway_id IS NULL OR target_gateway_id = $3)
-           AND authority_generation <= $4
+           AND authority_generation = $4
            AND expires_at > clock_timestamp()
          ORDER BY created_at ASC
          LIMIT 25`,

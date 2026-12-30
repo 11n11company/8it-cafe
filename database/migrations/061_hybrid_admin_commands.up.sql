@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS hybrid_admin_commands (
   aggregate_id UUID NOT NULL,
   payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
   idempotency_key VARCHAR(128),
+  payload_sha256 VARCHAR(64),
   status VARCHAR(32) NOT NULL DEFAULT 'PENDING_GATEWAY',
   result_json JSONB,
   error_message TEXT,
@@ -23,6 +24,7 @@ CREATE TABLE IF NOT EXISTS hybrid_admin_commands (
 ALTER TABLE hybrid_admin_commands ADD COLUMN IF NOT EXISTS authority_generation BIGINT NOT NULL DEFAULT 1;
 ALTER TABLE hybrid_admin_commands ADD COLUMN IF NOT EXISTS requested_role VARCHAR(32);
 ALTER TABLE hybrid_admin_commands ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ NOT NULL DEFAULT (clock_timestamp() + INTERVAL '24 hours');
+ALTER TABLE hybrid_admin_commands ADD COLUMN IF NOT EXISTS payload_sha256 VARCHAR(64);
 
 CREATE INDEX IF NOT EXISTS idx_hybrid_admin_cmds_pending
   ON hybrid_admin_commands (outlet_id, status, created_at ASC);

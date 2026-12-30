@@ -124,14 +124,17 @@ function createHybridAuthorityGuard(options = {}) {
 
           if (cmdSpec) {
             try {
-              const cmdId = require('crypto').randomUUID();
+              const crypto = require('crypto');
+              const cmdId = crypto.randomUUID();
               const idempKey = req.headers['x-idempotency-key'] || null;
+              const payloadStr = JSON.stringify(cmdSpec.payload);
+              const payloadSha256 = crypto.createHash('sha256').update(payloadStr).digest('hex');
               const expiresInSec = Math.min(Math.max(Number(req.body?.expiresInSeconds || 86400), 60), 7 * 86400);
               const insRes = await dbPool.query(
                 `INSERT INTO hybrid_admin_commands (
                    id, company_id, outlet_id, target_gateway_id, authority_generation, command_type,
-                   aggregate_type, aggregate_id, payload_json, idempotency_key, requested_by, requested_role, expires_at
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, clock_timestamp() + ($13 || ' seconds')::interval)
+                   aggregate_type, aggregate_id, payload_json, idempotency_key, payload_sha256, requested_by, requested_role, expires_at
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, clock_timestamp() + ($14 || ' seconds')::interval)
                  ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
                  RETURNING id, status`,
                 [
@@ -143,8 +146,9 @@ function createHybridAuthorityGuard(options = {}) {
                   cmdSpec.commandType,
                   cmdSpec.aggregateType,
                   cmdSpec.aggregateId,
-                  JSON.stringify(cmdSpec.payload),
+                  payloadStr,
                   idempKey,
+                  payloadSha256,
                   userId,
                   String(userRole || '').toUpperCase(),
                   String(expiresInSec)
@@ -154,10 +158,19 @@ function createHybridAuthorityGuard(options = {}) {
               let finalStatus = insRes.rows[0]?.status || 'PENDING_GATEWAY';
               if (insRes.rowCount === 0 && idempKey) {
                 const existingCmd = await dbPool.query(
-                  `SELECT id, status FROM hybrid_admin_commands WHERE company_id = $1 AND idempotency_key = $2 LIMIT 1`,
+                  `SELECT id, status, payload_sha256 FROM hybrid_admin_commands WHERE company_id = $1 AND idempotency_key = $2 LIMIT 1`,
                   [companyId, idempKey]
                 );
                 if (existingCmd.rowCount > 0) {
+                  if (existingCmd.rows[0].payload_sha256 && existingCmd.rows[0].payload_sha256 !== payloadSha256) {
+                    return res.status(409).json({
+                      success: false,
+                      error: {
+                        code: 'IDEMPOTENCY_PAYLOAD_MISMATCH',
+                        message: 'Idempotency key cannot be reused with a different command payload.'
+                      }
+                    });
+                  }
                   finalId = existingCmd.rows[0].id;
                   finalStatus = existingCmd.rows[0].status;
                 }

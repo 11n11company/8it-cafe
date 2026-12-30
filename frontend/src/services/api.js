@@ -1016,7 +1016,7 @@ export const api = {
     resetBackendUrl: () => {
       try {
         localStorage.removeItem(BACKEND_URL_STORAGE_KEY);
-      } catch {}
+      } catch { }
       return getDetectedBackendBaseUrl();
     },
     storageKey: BACKEND_URL_STORAGE_KEY,

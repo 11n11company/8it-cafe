@@ -18,6 +18,10 @@ const LOCAL_GATEWAY_TOKEN_KEY = 'cafe_local_gateway_token';
 const CACHED_USER_KEY = 'cafe_cached_user_profile';
 
 const OPERATIONAL_LOCAL_ONLY_PREFIXES = [
+  '/billing',
+  '/kot',
+  '/parcel-orders',
+  '/digital-menu',
   '/tables',
   '/orders',
   '/kots',

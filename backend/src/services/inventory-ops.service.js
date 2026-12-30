@@ -303,6 +303,8 @@ async function createSupplier(companyId, userId, payload) {
       }
     }
 
+    const { bumpOutletConfigVersionTx } = require('./hybrid-gateway.service');
+    await bumpOutletConfigVersionTx(client, companyId);
     await client.query('COMMIT');
     return supplier;
   } catch (err) {
@@ -317,34 +319,37 @@ async function createSupplier(companyId, userId, payload) {
 }
 
 async function updateSupplier(companyId, supplierId, payload) {
-  const curRes = await pool.query('SELECT * FROM suppliers WHERE id = $1 AND company_id = $2', [supplierId, companyId]);
-  if (curRes.rows.length === 0) {
-    throw new InventoryError('Supplier not found.', 'NOT_FOUND', 404);
-  }
-  const c = curRes.rows[0];
-  const res = await pool.query(
-    `UPDATE suppliers
-     SET name = $1, code = $2, contact_person = $3, phone = $4, email = $5,
-         address = $6, gstin = $7, payment_terms = $8, notes = $9,
-         is_active = $10, updated_at = clock_timestamp()
-     WHERE id = $11 AND company_id = $12
-     RETURNING *`,
-    [
-      payload.name !== undefined ? String(payload.name).trim() : c.name,
-      payload.code !== undefined ? (payload.code ? String(payload.code).trim().toUpperCase() : null) : c.code,
-      payload.contactPerson !== undefined ? payload.contactPerson : c.contact_person,
-      payload.phone !== undefined ? payload.phone : c.phone,
-      payload.email !== undefined ? payload.email : c.email,
-      payload.address !== undefined ? payload.address : c.address,
-      payload.gstin !== undefined ? payload.gstin : c.gstin,
-      payload.paymentTerms !== undefined ? payload.paymentTerms : c.payment_terms,
-      payload.notes !== undefined ? payload.notes : c.notes,
-      payload.isActive !== undefined ? Boolean(payload.isActive) : c.is_active,
-      supplierId,
-      companyId
-    ]
-  );
-  return res.rows[0];
+  const { withConfigBumpTx } = require('./hybrid-gateway.service');
+  return withConfigBumpTx(pool, companyId, async (client) => {
+    const curRes = await client.query('SELECT * FROM suppliers WHERE id = $1 AND company_id = $2', [supplierId, companyId]);
+    if (curRes.rows.length === 0) {
+      throw new InventoryError('Supplier not found.', 'NOT_FOUND', 404);
+    }
+    const c = curRes.rows[0];
+    const res = await client.query(
+      `UPDATE suppliers
+       SET name = $1, code = $2, contact_person = $3, phone = $4, email = $5,
+           address = $6, gstin = $7, payment_terms = $8, notes = $9,
+           is_active = $10, updated_at = clock_timestamp()
+       WHERE id = $11 AND company_id = $12
+       RETURNING *`,
+      [
+        payload.name !== undefined ? String(payload.name).trim() : c.name,
+        payload.code !== undefined ? (payload.code ? String(payload.code).trim().toUpperCase() : null) : c.code,
+        payload.contactPerson !== undefined ? payload.contactPerson : c.contact_person,
+        payload.phone !== undefined ? payload.phone : c.phone,
+        payload.email !== undefined ? payload.email : c.email,
+        payload.address !== undefined ? payload.address : c.address,
+        payload.gstin !== undefined ? payload.gstin : c.gstin,
+        payload.paymentTerms !== undefined ? payload.paymentTerms : c.payment_terms,
+        payload.notes !== undefined ? payload.notes : c.notes,
+        payload.isActive !== undefined ? Boolean(payload.isActive) : c.is_active,
+        supplierId,
+        companyId
+      ]
+    );
+    return res.rows[0];
+  });
 }
 
 async function linkSupplierIngredient(companyId, supplierId, payload) {

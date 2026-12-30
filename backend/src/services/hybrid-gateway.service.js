@@ -902,9 +902,26 @@ async function bumpOutletConfigVersionTx(dbClient, companyId) {
   }
 }
 
+async function withConfigBumpTx(dbPool, companyId, fn) {
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await bumpOutletConfigVersionTx(client, companyId);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 module.exports = {
   HybridError,
   bumpOutletConfigVersionTx,
+  withConfigBumpTx,
   recordGatewayLanUrl,
   getActiveHybridGatewayInfo,
   isHybridActivationGloballyEnabled,

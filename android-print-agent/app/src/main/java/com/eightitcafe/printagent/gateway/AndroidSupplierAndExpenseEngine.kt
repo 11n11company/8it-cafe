@@ -383,4 +383,53 @@ class AndroidSupplierAndExpenseEngine(
         }
         return JSONObject().apply { put("queueId", qId); put("sha256", sha); put("status", "PENDING_UPLOAD") }
     }
+
+    suspend fun receivePurchaseOrder(user: GatewayAuthUser, purchaseId: String): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "CASHIER"))
+        val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                val pRows = driver.query(
+                    "SELECT * FROM stock_purchases WHERE id = ? AND company_id = ?",
+                    arrayOf(purchaseId, user.companyId)
+                )
+                if (pRows.isEmpty()) throw GatewaySecurityException("PURCHASE_NOT_FOUND", 404, "Purchase order not found.")
+                val p = pRows[0]
+                if ((p["status"] as? String) == "RECEIVED") {
+                    throw GatewaySecurityException("ALREADY_RECEIVED", 409, "Purchase order has already been received.")
+                }
+                val locationId = p["location_id"] as String
+                val lines = driver.query(
+                    "SELECT * FROM stock_purchase_items WHERE purchase_id = ? AND company_id = ?",
+                    arrayOf(purchaseId, user.companyId)
+                )
+                for (ln in lines) {
+                    val ordered = ((ln["quantity_ordered_millis"] as? Number)?.toLong()) ?: 0L
+                    val received = ((ln["quantity_received_millis"] as? Number)?.toLong()) ?: 0L
+                    val remaining = ordered - received
+                    if (remaining > 0L) {
+                        val unitCostMicros = ((ln["unit_cost_micros"] as? Number)?.toLong()) ?: 0L
+                        inventoryEngine.recordStockMovement(
+                            user, ln["inventory_item_id"] as String, locationId, "PURCHASE_RECEIPT", remaining, unitCostMicros
+                        )
+                        driver.exec(
+                            "UPDATE stock_purchase_items SET quantity_received_millis = ? WHERE id = ?",
+                            arrayOf(ordered, ln["id"])
+                        )
+                    }
+                }
+                driver.exec("UPDATE stock_purchases SET status = 'RECEIVED' WHERE id = ? AND company_id = ?", arrayOf(purchaseId, user.companyId))
+                AndroidPosSupport.enqueueOutbox(driver, ctx, "SUPPLIER_PURCHASE", purchaseId, "SUPPLIER_PURCHASE_SYNC", JSONObject().apply {
+                    put("purchase", JSONObject().apply {
+                        put("id", purchaseId)
+                        put("status", "RECEIVED")
+                        put("supplier_id", p["supplier_id"])
+                        put("location_id", locationId)
+                        put("purchase_number", p["purchase_number"])
+                    })
+                })
+                JSONObject().apply { put("purchaseId", purchaseId); put("status", "RECEIVED") }
+            }
+        }
+    }
 }
