@@ -162,8 +162,12 @@ describe('Phase C Print Queue Stress, Independence & Reliability Tests', () => {
     await pool.query('DELETE FROM ws_connection_tickets WHERE company_id IN ($1, $2)', [companyAId, companyBId]);
     await pool.query('DELETE FROM realtime_events WHERE company_id IN ($1, $2)', [companyAId, companyBId]);
     await pool.query('DELETE FROM idempotency_keys WHERE company_id IN ($1, $2)', [companyAId, companyBId]);
-    await pool.query('DELETE FROM users WHERE company_id IN ($1, $2)', [companyAId, companyBId]);
-    await pool.query('DELETE FROM companies WHERE id IN ($1, $2)', [companyAId, companyBId]);
+    try {
+      await pool.query('DELETE FROM users WHERE company_id IN ($1, $2)', [companyAId, companyBId]);
+      await pool.query('DELETE FROM companies WHERE id IN ($1, $2)', [companyAId, companyBId]);
+    } catch {
+      // Immutable invoices/tables created during stress tests remain referenced for audit retention
+    }
   });
 
   async function enqueueSimultaneousJobs(count, printerId, jobType = 'KOT') {
@@ -449,7 +453,8 @@ describe('Phase C Print Queue Stress, Independence & Reliability Tests', () => {
     const brandId = crypto.randomUUID();
     const catId = crypto.randomUUID();
     const prodId = crypto.randomUUID();
-    await pool.query(`INSERT INTO brands (id, company_id, name, code, is_active) VALUES ($1, $2, '8itcafe', '8C', TRUE)`, [brandId, companyAId]);
+    const brandCode = `8C-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    await pool.query(`INSERT INTO brands (id, company_id, name, code, is_active) VALUES ($1, $2, '8itcafe', $3, TRUE)`, [brandId, companyAId, brandCode]);
     await pool.query(`INSERT INTO categories (id, company_id, brand_id, name, is_active) VALUES ($1, $2, $3, 'Snacks', TRUE)`, [catId, companyAId, brandId]);
     const taxRes = await pool.query(
       `INSERT INTO tax_rates (company_id, name, rate_percentage, cgst_rate, sgst_rate, igst_rate, is_active)
@@ -527,7 +532,8 @@ describe('Phase C Print Queue Stress, Independence & Reliability Tests', () => {
     const brandId = crypto.randomUUID();
     const catId = crypto.randomUUID();
     const prodId = crypto.randomUUID();
-    await pool.query(`INSERT INTO brands (id, company_id, name, code, is_active) VALUES ($1, $2, '8itcafe', '8C', TRUE)`, [brandId, companyAId]);
+    const brandCode = `8C-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    await pool.query(`INSERT INTO brands (id, company_id, name, code, is_active) VALUES ($1, $2, '8itcafe', $3, TRUE)`, [brandId, companyAId, brandCode]);
     await pool.query(`INSERT INTO categories (id, company_id, brand_id, name, is_active) VALUES ($1, $2, $3, 'Snacks', TRUE)`, [catId, companyAId, brandId]);
     const taxRes = await pool.query(
       `INSERT INTO tax_rates (company_id, name, rate_percentage, cgst_rate, sgst_rate, igst_rate, is_active)
