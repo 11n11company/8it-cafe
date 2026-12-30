@@ -624,21 +624,21 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
     assert.strictEqual(check1.body.data.unsentItems.length, 1);
     assert.strictEqual(check1.body.data.unsentItems[0].name, 'Hot Cappuccino Guard');
 
-    // After KOT: allDispatched is true
-    await apiRequest('/api/v1/kot/parcel', {
+    // After KOT: allDispatched is true (consume server-assigned parcelOrderNumber)
+    const kot9Res = await apiRequest('/api/v1/kot/parcel', {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: parcelRef,
         items: [{ productId: prodCappuccinoId, quantity: 2 }]
       }
     });
+    const parcelRefAfterKot = kot9Res.body.data.parcelOrderNumber;
 
     const check2 = await apiRequest('/api/v1/kot/parcel/verify-dispatch', {
       method: 'POST',
       headers: { Authorization: `Bearer ${cashierToken}` },
       body: {
-        parcelOrderNumber: parcelRef,
+        parcelOrderNumber: parcelRefAfterKot,
         items: [
           { productId: prodCappuccinoId, quantity: 2 },
           { productId: prodGiftMugId, quantity: 1 }
@@ -873,10 +873,10 @@ describe('8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integrati
     assert.strictEqual(kot2.body.data.items[0].itemName, 'Fudge Brownie Guard');
     assert.strictEqual(kot2.body.data.items[0].quantity, 2);
 
-    // Verify database total items for this parcel order
+    // Verify database total items for this parcel order (company-scoped)
     const totalItems = await pool.query(
-      `SELECT SUM(ki.quantity)::int AS total_qty FROM kots k JOIN kot_items ki ON k.id = ki.kot_id WHERE k.parcel_order_number = $1`,
-      [parcelRef]
+      `SELECT SUM(ki.quantity)::int AS total_qty FROM kots k JOIN kot_items ki ON k.id = ki.kot_id WHERE k.parcel_order_number = $1 AND k.company_id = $2`,
+      [parcelRef, companyId]
     );
     assert.strictEqual(totalItems.rows[0].total_qty, 3, 'Total items must equal 1 Cap + 2 Brownies');
   });

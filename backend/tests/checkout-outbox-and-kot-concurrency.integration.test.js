@@ -422,9 +422,9 @@ describe('Phase 6 Priority 3 — Findings 9 and 10 Integration Tests', () => {
     // ZERO duplicate KOT numbers allowed
     assert.equal(uniqueKotNumbers.size, 10, `Found duplicate KOT numbers in concurrent creation: ${JSON.stringify(kotNumbers)}`);
 
-    // Verify all follow KOT-PCL-00000 format
+    // Verify all follow KOT-P-YYYYMMDD-XXXXX format
     for (const num of kotNumbers) {
-      assert.match(num, /^KOT-PCL-\d{5}$/, `Invalid KOT number pattern: ${num}`);
+      assert.match(num, /^KOT-P-\d{8}-\d{5}$/, `Invalid KOT number pattern: ${num}`);
     }
   });
 
@@ -463,12 +463,12 @@ describe('Phase 6 Priority 3 — Findings 9 and 10 Integration Tests', () => {
       })
     ]);
 
-    // Dine-In format: KOT-T7-B1-0001
-    assert.match(dineInRes.kotNumber, /^KOT-T7-B1-\d{4}$/);
+    // Dine-In format: KOT-D-YYYYMMDD-XXXXX
+    assert.match(dineInRes.kotNumber, /^KOT-D-\d{8}-\d{5}$/);
 
-    // Parcel format: KOT-PCL-00000
-    assert.match(parcel1.kotNumber, /^KOT-PCL-\d{5}$/);
-    assert.match(parcel2.kotNumber, /^KOT-PCL-\d{5}$/);
+    // Parcel format: KOT-P-YYYYMMDD-XXXXX
+    assert.match(parcel1.kotNumber, /^KOT-P-\d{8}-\d{5}$/);
+    assert.match(parcel2.kotNumber, /^KOT-P-\d{8}-\d{5}$/);
     assert.notEqual(parcel1.kotNumber, parcel2.kotNumber);
 
     // Tenant Isolation check: A foreign company's sequence starts from 1 without interfering
