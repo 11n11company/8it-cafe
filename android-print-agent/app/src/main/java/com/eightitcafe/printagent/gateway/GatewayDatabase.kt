@@ -978,6 +978,13 @@ object GatewayMigrations {
                 "CREATE INDEX IF NOT EXISTS idx_stock_balances_company_item ON stock_balances (company_id, inventory_item_id)",
                 "CREATE INDEX IF NOT EXISTS idx_digital_orders_guest ON digital_menu_orders (table_id, guest_token, created_at DESC)"
             )
+        ),
+        GatewayMigration(
+            version = 16,
+            name = "016_product_tax_inclusive",
+            statements = listOf(
+                "ALTER TABLE products ADD COLUMN is_tax_inclusive INTEGER"
+            )
         )
     )
 

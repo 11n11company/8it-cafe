@@ -302,23 +302,27 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
             val name = p.getString("name")
             val kotEligible = if (p.optBoolean("is_kitchen_item", p.optBoolean("is_kot_eligible", true))) 1 else 0
             val active = if (p.optBoolean("is_active", true)) 1 else 0
+            val isTaxInclusive: Any? = if (p.has("is_tax_inclusive") && !p.isNull("is_tax_inclusive")) {
+                if (p.optBoolean("is_tax_inclusive")) 1 else 0
+            } else null
             driver.upsert(
                 table = "products",
                 whereClause = "id = ?",
                 whereArgs = arrayOf(id),
                 insertSql = """
-                    INSERT INTO products (id, company_id, brand_id, category_id, tax_rate_id, sku, name, base_price_paise, is_kot_eligible, is_active)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO products (id, company_id, brand_id, category_id, tax_rate_id, sku, name, base_price_paise, is_kot_eligible, is_tax_inclusive, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """.trimIndent(),
-                insertArgs = arrayOf(id, companyId, brandId, catId, taxId, sku, name, pricePaise, kotEligible, active),
+                insertArgs = arrayOf(id, companyId, brandId, catId, taxId, sku, name, pricePaise, kotEligible, isTaxInclusive, active),
                 updateSql = """
                     UPDATE products SET
                         name = ?, base_price_paise = ?,
                         tax_rate_id = COALESCE(?, tax_rate_id),
+                        is_tax_inclusive = ?,
                         is_active = ?
                     WHERE id = ?
                 """.trimIndent(),
-                updateArgs = arrayOf(name, pricePaise, taxId, active, id)
+                updateArgs = arrayOf(name, pricePaise, taxId, isTaxInclusive, active, id)
             )
         }
 

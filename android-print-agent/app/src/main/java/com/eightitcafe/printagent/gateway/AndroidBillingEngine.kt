@@ -82,7 +82,8 @@ class AndroidBillingEngine(
                         SELECT p.id, p.brand_id, p.name, p.base_price_paise, p.tax_rate_id,
                                COALESCE(b.name, '8it Cafe') AS brand_name,
                                COALESCE(b.code, '8IT') AS brand_code,
-                               COALESCE(tr.rate_bps, 0) AS rate_bps, COALESCE(tr.is_inclusive, 0) AS is_inclusive
+                               COALESCE(tr.rate_bps, 0) AS rate_bps,
+                               CASE WHEN p.is_tax_inclusive IS NOT NULL THEN p.is_tax_inclusive ELSE COALESCE(tr.is_inclusive, 0) END AS is_inclusive
                         FROM products p
                         LEFT JOIN brands b ON b.id = p.brand_id
                         LEFT JOIN tax_rates tr ON tr.id = p.tax_rate_id
@@ -784,7 +785,8 @@ class AndroidBillingEngine(
             if (it.quantity <= 0) continue
             val pRows = driver.query(
                 """
-                SELECT p.id, p.name, p.base_price_paise, COALESCE(tr.rate_bps, 0) AS rate_bps, COALESCE(tr.is_inclusive, 0) AS is_inclusive
+                SELECT p.id, p.name, p.base_price_paise, COALESCE(tr.rate_bps, 0) AS rate_bps,
+                       CASE WHEN p.is_tax_inclusive IS NOT NULL THEN p.is_tax_inclusive ELSE COALESCE(tr.is_inclusive, 0) END AS is_inclusive
                 FROM products p
                 LEFT JOIN tax_rates tr ON tr.id = p.tax_rate_id
                 WHERE p.id = ? AND p.company_id = ? AND p.is_active = 1

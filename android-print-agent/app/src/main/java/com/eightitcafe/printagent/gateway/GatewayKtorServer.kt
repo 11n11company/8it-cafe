@@ -528,7 +528,8 @@ class GatewayKtorServer(
                         val search = (call.request.queryParameters["search"] ?: call.request.queryParameters["q"])?.trim()
                         val sql = StringBuilder(
                             """
-                            SELECT p.*, tr.name AS tax_name, COALESCE(tr.rate_bps, 0) AS rate_bps, COALESCE(tr.is_inclusive, 0) AS is_inclusive
+                            SELECT p.*, tr.name AS tax_name, COALESCE(tr.rate_bps, 0) AS rate_bps,
+                                   CASE WHEN p.is_tax_inclusive IS NOT NULL THEN p.is_tax_inclusive ELSE COALESCE(tr.is_inclusive, 0) END AS is_inclusive
                             FROM products p
                             LEFT JOIN tax_rates tr ON tr.id = p.tax_rate_id
                             WHERE p.company_id = ? AND p.is_active = 1

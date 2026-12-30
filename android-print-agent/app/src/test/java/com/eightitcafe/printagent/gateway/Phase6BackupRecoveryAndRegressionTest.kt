@@ -686,4 +686,40 @@ class Phase6BackupRecoveryAndRegressionTest {
             srv.stop(100, 300)
         }
     }
+
+    @Test
+    fun `tax inclusive product does not add extra GST or rounding on top of menu price`() = runBlocking {
+        val db = File.createTempFile("p62_tax_inc_", ".db").apply { deleteOnExit() }
+        val driver = openDriver(db)
+        try {
+            driver.exec("INSERT INTO gateway_state (id, gateway_id, company_id, outlet_id, gateway_name, cloud_base_url, authority_mode, authority_generation, config_version, updated_at) VALUES (1, 'gw-1', 'c-1', 'o-1', 'Tab 1', 'http://127.0.0.1:8080', 'HYBRID_ACTIVE', 1, 1, '2026-12-30T00:00:00Z')")
+            driver.exec("INSERT INTO brands (id, company_id, name, code) VALUES ('b-1', 'c-1', '8it Cafe', '8IT')")
+            driver.exec("INSERT INTO categories (id, company_id, brand_id, name) VALUES ('cat-1', 'c-1', 'b-1', 'Beverages')")
+            // tax_rates.is_inclusive = 0 (matching PostgreSQL tax_rates), while products.is_tax_inclusive = 1
+            driver.exec("INSERT INTO tax_rates (id, company_id, name, rate_bps, is_inclusive) VALUES ('t-1', 'c-1', 'GST 5%', 500, 0)")
+            driver.exec("INSERT INTO products (id, company_id, brand_id, category_id, name, base_price_paise, tax_rate_id, is_tax_inclusive, is_active) VALUES ('p-90', 'c-1', 'b-1', 'cat-1', 'Iced Tea', 9000, 't-1', 1, 1)")
+
+            val engine = AndroidBillingEngine(driver, GatewaySequenceAllocator(driver))
+            val user = GatewayAuthUser("u-1", "c-1", "o-1", "cashier", "Shibil", "CASHIER", 1)
+
+            val preview = engine.calculateCartPreview("c-1", listOf(BillingLineItemInput("p-90", 1)))
+            assertEquals("90.00", preview.getString("grandTotal"))
+            assertEquals("85.71", preview.getString("subtotal"))
+            assertEquals("4.29", preview.getString("taxTotal"))
+
+            val inv = engine.createAndCheckoutInvoice(
+                user = user,
+                items = listOf(BillingLineItemInput("p-90", 1)),
+                tenders = listOf(TenderInput("CASH", 9000L, 9000L)),
+                orderType = "COUNTER"
+            )
+            assertEquals(9000L, inv.getLong("grandTotalPaise"))
+            assertEquals(0L, inv.getLong("roundingPaise"))
+            assertEquals(429L, inv.getLong("cgstPaise") + inv.getLong("sgstPaise"))
+            val invRow = driver.query("SELECT total_taxable_paise FROM invoices WHERE id = ?", arrayOf(inv.getString("invoiceId")))[0]
+            assertEquals(8571L, (invRow["total_taxable_paise"] as Number).toLong())
+        } finally {
+            driver.close()
+        }
+    }
 }
