@@ -89,10 +89,10 @@ async function main() {
   await pool.query(`INSERT INTO categories (id, company_id, brand_id, name, is_active) VALUES ($1, $2, $3, 'Coffee', TRUE)`, [catId, companyId, brandId]);
   await pool.query(`INSERT INTO tax_rates (id, company_id, name, rate_percentage, cgst_rate, sgst_rate, igst_rate, is_active) VALUES ($1, $2, 'GST 5%', 5.00, 2.50, 2.50, 5.00, TRUE)`, [taxId, companyId]);
   await pool.query(
-    `INSERT INTO products (id, company_id, brand_id, category_id, tax_rate_id, sku, name, base_price, is_active)
+    `INSERT INTO products (id, company_id, brand_id, category_id, tax_rate_id, sku, name, base_price, is_tax_inclusive, is_active)
      VALUES
-       ($1, $3, $4, $5, $6, $7, 'Caffe Latte', 160.00, TRUE),
-       ($2, $3, $4, $5, $6, $8, 'Bun Maskah', 100.00, TRUE)`,
+       ($1, $3, $4, $5, $6, $7, 'Caffe Latte', 160.00, FALSE, TRUE),
+       ($2, $3, $4, $5, $6, $8, 'Bun Maskah', 100.00, FALSE, TRUE)`,
     [prodLatteId, prodBunId, companyId, brandId, catId, taxId, `LAT-${suffix}`, `BUN-${suffix}`]
   );
   await pool.query(
