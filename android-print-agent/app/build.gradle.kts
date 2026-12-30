@@ -11,8 +11,8 @@ android {
         applicationId = "com.eightitcafe.printagent"
         minSdk = 29 // Android 10+ (BYJU'S LearnOS tablet compatibility)
         targetSdk = 34
-        versionCode = 25
-        versionName = "1.4.6-localfirst"
+        versionCode = 26
+        versionName = "1.4.7-localfirst"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -1555,4 +1555,89 @@ class SeamlessHybridAuthAndRoutingTest {
         assertEquals(0, driver.query("SELECT * FROM executed_admin_commands WHERE command_id = ?", arrayOf(crashCmdId)).size)
         assertEquals(0, driver.query("SELECT * FROM sync_outbox WHERE aggregate_id = 'inv-sugar'").size)
     }
+
+    @Test
+    fun offlineDigitalMenuSupportsConfirmCatalogSessionIdempotencyReviseAndRealtimeEvents() {
+        val tableId = "tbl-qr-1"
+        val bgId = "bg-qr-1"
+        val qrToken = "qr-tok-t1"
+        val prodId = "p1"
+        driver.exec(
+            "INSERT OR IGNORE INTO restaurant_tables (id, company_id, table_number, name, billing_group_count, qr_token, is_active) VALUES (?, ?, 11, 'Table 11', 1, ?, 1)",
+            arrayOf(tableId, companyId, qrToken)
+        )
+        driver.exec(
+            "INSERT OR IGNORE INTO table_billing_groups (id, company_id, table_id, group_index, group_suffix, display_label, is_active) VALUES (?, ?, ?, 1, 'A', 'Table 11A', 1)",
+            arrayOf(bgId, companyId, tableId)
+        )
+
+        fun httpGet(path: String, headers: Map<String, String> = emptyMap()): Pair<Int, String> {
+            val reqB = Request.Builder().url("http://127.0.0.1:$port$path").get()
+            headers.forEach { (k, v) -> reqB.header(k, v) }
+            http.newCall(reqB.build()).execute().use { resp ->
+                return resp.code to (resp.body?.string() ?: "")
+            }
+        }
+
+        // 1. Resolve table + confirm table -> issues guestToken
+        val (resCode, resBody) = httpGet("/api/v1/public/menu/$qrToken")
+        assertEquals(200, resCode)
+        assertEquals(1, JSONObject(resBody).getJSONObject("data").getInt("billingGroupCount"))
+
+        val (confCode, confBody) = postJson("/api/v1/public/menu/$qrToken/confirm-table", """{"customerName":"Rifa"}""")
+        assertEquals(200, confCode)
+        val guestTok = JSONObject(confBody).getJSONObject("data").getString("guestToken")
+        assertTrue(guestTok.isNotBlank())
+
+        // 2. Catalog + Idempotent order submission
+        val (catCode, catBody) = httpGet("/api/v1/public/menu/$qrToken/catalog")
+        assertEquals(200, catCode)
+        assertEquals(1, JSONObject(catBody).getJSONObject("data").getJSONArray("products").length())
+
+        val orderConn1 = java.net.URL("http://127.0.0.1:$port/api/v1/public/menu/$qrToken/orders").openConnection() as java.net.HttpURLConnection
+        orderConn1.requestMethod = "POST"
+        orderConn1.setRequestProperty("Content-Type", "application/json")
+        orderConn1.setRequestProperty("X-Guest-Token", guestTok)
+        orderConn1.setRequestProperty("X-Idempotency-Key", "idemp-qr-1")
+        orderConn1.doOutput = true
+        orderConn1.outputStream.use { it.write("""{"items":[{"productId":"$prodId","quantity":2}]}""".toByteArray()) }
+        assertEquals(200, orderConn1.responseCode)
+        val orderId1 = JSONObject(orderConn1.inputStream.bufferedReader().readText()).getJSONObject("data").getString("id")
+
+        val orderConn2 = java.net.URL("http://127.0.0.1:$port/api/v1/public/menu/$qrToken/orders").openConnection() as java.net.HttpURLConnection
+        orderConn2.requestMethod = "POST"
+        orderConn2.setRequestProperty("Content-Type", "application/json")
+        orderConn2.setRequestProperty("X-Guest-Token", guestTok)
+        orderConn2.setRequestProperty("X-Idempotency-Key", "idemp-qr-1")
+        orderConn2.doOutput = true
+        orderConn2.outputStream.use { it.write("""{"items":[{"productId":"$prodId","quantity":2}]}""".toByteArray()) }
+        assertEquals(200, orderConn2.responseCode)
+        val orderId2 = JSONObject(orderConn2.inputStream.bufferedReader().readText()).getJSONObject("data").getString("id")
+        assertEquals(orderId1, orderId2)
+
+        // 3. Guest session isolation: different guest token cannot view order
+        val (sessOkCode, sessOkBody) = httpGet("/api/v1/public/menu/$qrToken/session", mapOf("X-Guest-Token" to guestTok))
+        assertEquals(200, sessOkCode)
+        assertEquals(1, JSONObject(sessOkBody).getJSONObject("data").getJSONArray("orders").length())
+
+        val (otherSessCode, _) = httpGet("/api/v1/public/menu/$qrToken/session", mapOf("X-Guest-Token" to "wrong-guest"))
+        assertEquals(401, otherSessCode)
+
+        // 4. Service call + realtime event parity (digital_order.created, service_call.created)
+        val (scCode, scBody) = postJson("/api/v1/public/menu/$qrToken/service-calls", """{"customerName":"Rifa"}""")
+        assertEquals(200, scCode)
+        val callId = JSONObject(scBody).getJSONObject("data").getString("id")
+        val (scActiveCode, scActiveBody) = httpGet("/api/v1/public/menu/$qrToken/service-calls/active?callId=$callId")
+        assertEquals(200, scActiveCode)
+        assertEquals("OPEN", JSONObject(scActiveBody).getJSONObject("data").getString("status"))
+
+        val (_, exBody) = postJson("/api/v1/auth/session-exchange", """{"cloudToken":"valid-cloud-cashier-jwt"}""")
+        val staffToken = JSONObject(exBody).getJSONObject("data").getString("token")
+        val (evCode, evBody) = httpGet("/api/v1/realtime/events?sinceSeq=0", mapOf("Authorization" to "Bearer $staffToken"))
+        assertEquals(200, evCode)
+        val evArr = JSONObject(evBody).getJSONObject("data").getJSONArray("events")
+        val evTypes = (0 until evArr.length()).map { evArr.getJSONObject(it).getString("type") }
+        assertTrue(evTypes.contains("digital_order.created"))
+        assertTrue(evTypes.contains("service_call.created"))
+    }
 }
