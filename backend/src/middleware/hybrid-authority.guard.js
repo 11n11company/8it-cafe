@@ -8,6 +8,8 @@ const { pool } = require('../config/database');
 const { getRuntimeMode } = require('../config/runtime-mode');
 const { verifyAccessToken } = require('../utils/jwt');
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function createHybridAuthorityGuard(options = {}) {
   const dbPool = options.dbPool || pool;
 
@@ -40,12 +42,13 @@ function createHybridAuthorityGuard(options = {}) {
         return next();
       }
 
-      const outletId = req.headers['x-outlet-id'] || req.body?.outletId || req.query?.outletId || null;
+      const rawOutletId = req.headers['x-outlet-id'] || req.body?.outletId || req.query?.outletId || null;
+      const outletId = rawOutletId && UUID_REGEX.test(String(rawOutletId).trim()) ? String(rawOutletId).trim() : null;
 
       let resDb;
       if (outletId) {
         resDb = await dbPool.query(
-          `SELECT outlet_id, authority_mode, active_gateway_id, authority_generation
+          `SELECT outlet_id, authority_mode, active_gateway_id, active_authority_generation AS authority_generation
            FROM outlet_hybrid_configs
            WHERE company_id = $1 AND outlet_id = $2 AND hybrid_mode_enabled = TRUE AND authority_mode = 'HYBRID_ACTIVE'
            LIMIT 1`,
@@ -54,7 +57,7 @@ function createHybridAuthorityGuard(options = {}) {
       } else {
         // If no outletId header is supplied, block if the company's default/active outlet is HYBRID_ACTIVE
         resDb = await dbPool.query(
-          `SELECT ohc.outlet_id, ohc.authority_mode, ohc.active_gateway_id, ohc.authority_generation
+          `SELECT ohc.outlet_id, ohc.authority_mode, ohc.active_gateway_id, ohc.active_authority_generation AS authority_generation
            FROM outlet_hybrid_configs ohc
            JOIN outlets o ON o.id = ohc.outlet_id
            WHERE ohc.company_id = $1
