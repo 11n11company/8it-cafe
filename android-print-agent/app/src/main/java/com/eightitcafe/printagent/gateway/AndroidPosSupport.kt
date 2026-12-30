@@ -62,7 +62,12 @@ object AndroidPosSupport {
      * Checks whether the pre-authorized cloud writer lease has expired according to
      * clock-offset-adjusted time plus a 5-second safety buffer.
      */
-    fun canActivateLeaseFailover(driver: GatewaySqlDriver, nowMs: Long = System.currentTimeMillis()): Pair<Boolean, String> {
+    fun canActivateLeaseFailover(
+        driver: GatewaySqlDriver,
+        nowMs: Long = System.currentTimeMillis(),
+        lastUncertainHeartbeatSentMs: Long = 0L,
+        failoverLeaseSeconds: Long = 180L
+    ): Pair<Boolean, String> {
         val row = driver.query(
             "SELECT authority_mode, failover_lease_enabled, cloud_writer_lease_until, clock_offset_ms FROM gateway_state WHERE id = 1"
         ).firstOrNull() ?: return false to "GATEWAY_NOT_PROVISIONED"
@@ -86,9 +91,17 @@ object AndroidPosSupport {
             ?: return false to "INVALID_LEASE_TIMESTAMP"
         val clockOffsetMs = (row["clock_offset_ms"] as? Number)?.toLong() ?: 0L
         val adjustedNowMs = nowMs + clockOffsetMs
+        // If a heartbeat response was lost in flight, the cloud may have extended its lease
+        // up to (lastUncertainHeartbeatSentMs + clockOffsetMs + failoverLeaseSeconds * 1000).
+        val uncertainFloorMs = if (lastUncertainHeartbeatSentMs > 0L) {
+            lastUncertainHeartbeatSentMs + clockOffsetMs + (failoverLeaseSeconds * 1000L)
+        } else 0L
+        val effectiveLeaseExpiryMs = maxOf(leaseUntilMs, uncertainFloorMs)
         // 5s safety margin to prevent split-brain near lease boundary
-        return if (adjustedNowMs > leaseUntilMs + 5_000L) {
+        return if (adjustedNowMs > effectiveLeaseExpiryMs + 5_000L) {
             true to "LEASE_EXPIRED"
+        } else if (uncertainFloorMs > leaseUntilMs && adjustedNowMs <= uncertainFloorMs + 5_000L) {
+            false to "UNCERTAIN_HEARTBEAT_LEASE_FLOOR_ACTIVE"
         } else {
             false to "CLOUD_LEASE_STILL_ACTIVE"
         }
@@ -100,10 +113,12 @@ object AndroidPosSupport {
      */
     fun activateLocalFailoverIfLeaseExpired(
         driver: GatewaySqlDriver,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        lastUncertainHeartbeatSentMs: Long = 0L,
+        failoverLeaseSeconds: Long = 180L
     ): Pair<Boolean, String> {
         return driver.inImmediateTransaction {
-            val (allowed, reason) = canActivateLeaseFailover(driver, nowMs)
+            val (allowed, reason) = canActivateLeaseFailover(driver, nowMs, lastUncertainHeartbeatSentMs, failoverLeaseSeconds)
             if (!allowed) return@inImmediateTransaction false to reason
             val row = driver.query("SELECT authority_mode FROM gateway_state WHERE id = 1").firstOrNull()
             val mode = row?.get("authority_mode") as? String

@@ -1121,7 +1121,7 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
       payload: { sessionId, status: newStatus }
     });
     const sessItemsSnap = await dbClient.query(`SELECT * FROM table_sessions WHERE id = $1 AND company_id = $2`, [sessionId, companyId]);
-    const itemRowsSnap = await dbClient.query(`SELECT * FROM table_session_items WHERE session_id = $1`, [sessionId]);
+    const itemRowsSnap = await dbClient.query(`SELECT * FROM table_order_items WHERE session_id = $1`, [sessionId]);
     if (sessItemsSnap.rows.length > 0) {
       await recordReplicaDeltaTx(dbClient, {
         companyId,
@@ -2504,7 +2504,7 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
 
     const sessRowRes = await client.query(`SELECT * FROM table_sessions WHERE id = $1 AND company_id = $2`, [sessionId, companyId]);
     if (sessRowRes.rows.length > 0) {
-      const sessItemsRes = await client.query(`SELECT * FROM table_session_items WHERE session_id = $1`, [sessionId]);
+      const sessItemsRes = await client.query(`SELECT * FROM table_order_items WHERE session_id = $1`, [sessionId]);
       await maybeEnqueueLocalOutboxTx(client, {
         companyId,
         aggregateType: 'TABLE_SESSION',

@@ -217,4 +217,47 @@ class OnlineFirstReplicaAndLeaseTest {
             dbFile.delete()
         }
     }
+
+    @Test
+    fun `lost lease-renewal response blocks early failover and tablet restart preserves LOCAL_FAILOVER state`() {
+        val dbFile = File.createTempFile("online_first_restart_", ".db").apply { deleteOnExit() }
+        var driver = JdbcDriver(DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}"), dbFile.absolutePath)
+        try {
+            GatewayMigrations.migrateUp(driver)
+            val nowMs = System.currentTimeMillis()
+            // Old known lease expired 20s ago, BUT a heartbeat was sent 10s ago whose response was lost!
+            seedGatewayState(driver, mode = "CLOUD_PRIMARY", leaseEnabled = 1, leaseUntilIso = Instant.ofEpochMilli(nowMs - 20_000L).toString())
+            val lostHeartbeatSentMs = nowMs - 10_000L
+            val (blocked, blockReason) = AndroidPosSupport.activateLocalFailoverIfLeaseExpired(
+                driver,
+                nowMs = nowMs,
+                lastUncertainHeartbeatSentMs = lostHeartbeatSentMs,
+                failoverLeaseSeconds = 90L
+            )
+            assertFalse(blocked)
+            assertEquals("UNCERTAIN_HEARTBEAT_LEASE_FLOOR_ACTIVE", blockReason)
+
+            // Once full lease window (90s + 5s) passes after the lost heartbeat, failover is safe
+            val (allowed, allowReason) = AndroidPosSupport.activateLocalFailoverIfLeaseExpired(
+                driver,
+                nowMs = lostHeartbeatSentMs + 96_000L,
+                lastUncertainHeartbeatSentMs = lostHeartbeatSentMs,
+                failoverLeaseSeconds = 90L
+            )
+            assertTrue(allowed)
+            assertEquals("LEASE_EXPIRED", allowReason)
+
+            // Simulate tablet restart: close SQLite and reopen from disk
+            driver.close()
+            driver = JdbcDriver(DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}"), dbFile.absolutePath)
+            GatewayMigrations.migrateUp(driver)
+            val ctx = AndroidPosSupport.requireGatewayAuthority(driver, "comp-1")
+            assertEquals("gw-1", ctx.gatewayId)
+            val mode = driver.query("SELECT authority_mode FROM gateway_state WHERE id = 1").first()["authority_mode"]
+            assertEquals("LOCAL_FAILOVER", mode)
+        } finally {
+            driver.close()
+            dbFile.delete()
+        }
+    }
 }
