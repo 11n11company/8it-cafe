@@ -732,13 +732,14 @@ const SYNC_OPERATION_HANDLERS = {
         }
       }
 
-      if (items.length > 0 && targetPaymentStatus !== 'PENDING') {
+      if (targetPaymentStatus !== 'PENDING') {
         await client.query(
           `UPDATE invoices
            SET payment_status = $2::varchar,
-               settled_at = CASE WHEN $2::varchar = 'PAID' THEN COALESCE($3::timestamptz, settled_at, clock_timestamp()) ELSE settled_at END
-           WHERE id = $1 AND company_id = $4 AND payment_status = 'PENDING'`,
-          [inv.id, targetPaymentStatus, inv.settled_at || inv.created_at || null, gateway.companyId]
+               settled_at = CASE WHEN $2::varchar = 'PAID' THEN COALESCE($3::timestamptz, settled_at, clock_timestamp()) ELSE settled_at END,
+               customer_name = COALESCE(NULLIF($5::varchar, ''), customer_name)
+           WHERE id = $1 AND company_id = $4 AND payment_status IN ('PENDING', 'PARTIALLY_PAID')`,
+          [inv.id, targetPaymentStatus, inv.settled_at || inv.created_at || null, gateway.companyId, inv.customer_name || null]
         );
       }
 

@@ -54,7 +54,7 @@ class LocalReconciliationService(private val driver: GatewaySqlDriver) {
             arrayOf(companyId)
         ).first()
         val conflictCount = ((driver.query(
-            "SELECT COUNT(*) AS cnt FROM sync_outbox WHERE company_id = ? AND status = 'CONFLICT'",
+            "SELECT COUNT(*) AS cnt FROM sync_outbox WHERE company_id = ? AND status IN ('CONFLICT','VALIDATION_FAILED')",
             arrayOf(companyId)
         ).first()["cnt"] as Number).toLong())
         val attCount = ((driver.query(

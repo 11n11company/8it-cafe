@@ -51,6 +51,8 @@ class AndroidSyncWorker(
         var ackedCount = 0
         var attachmentsUploaded = 0
 
+        repairMalformedInvoiceOutboxOps(creds.companyId)
+
         // 1. Upload pending outbox operations in strict operation_seq order
         while (true) {
             val pending = driver.query(
@@ -120,9 +122,15 @@ class AndroidSyncWorker(
                 }
                 if (pending.size < 25) break
             } catch (e: CloudSyncHttpException) {
+                val isPermanentValidation = e.statusCode in setOf(400, 413, 422) ||
+                    e.errorCode in setOf("INVALID_PAYLOAD", "UNSUPPORTED_OPERATION_TYPE", "UNSUPPORTED_PROTOCOL_VERSION")
                 val isConflict = e.statusCode in setOf(401, 403, 409) ||
-                    e.errorCode in setOf("STALE_AUTHORITY_GENERATION", "AUTHORITY_REVOKED", "GATEWAY_REVOKED")
-                val nextStatus = if (isConflict) "CONFLICT" else "RETRY_REQUIRED"
+                    e.errorCode in setOf("STALE_AUTHORITY_GENERATION", "AUTHORITY_REVOKED", "GATEWAY_REVOKED", "PAYLOAD_CONFLICT")
+                val nextStatus = when {
+                    isConflict -> "CONFLICT"
+                    isPermanentValidation -> "VALIDATION_FAILED"
+                    else -> "RETRY_REQUIRED"
+                }
                 driver.inImmediateTransaction {
                     for (row in pending) {
                         driver.exec(
@@ -131,13 +139,14 @@ class AndroidSyncWorker(
                         )
                     }
                 }
+                val isFatal = isConflict || isPermanentValidation
                 return SyncCycleResult(
                     cloudReachable = true,
                     pushedCount = pushedCount,
                     acknowledgedCount = ackedCount,
                     configVersion = configVersion,
-                    conflictError = if (isConflict) "${e.errorCode}: ${e.message}" else null,
-                    transientError = if (!isConflict) "${e.errorCode}: ${e.message}" else null
+                    conflictError = if (isFatal) "${e.errorCode}: ${e.message}" else null,
+                    transientError = if (!isFatal) "${e.errorCode}: ${e.message}" else null
                 )
             } catch (e: Exception) {
                 driver.inImmediateTransaction {
@@ -481,5 +490,44 @@ class AndroidSyncWorker(
             configVersion = configVersion,
             hadWork = pushedCount > 0 || attachmentsUploaded > 0 || configChanged || executedCommandCount > 0
         )
+    }
+
+    /**
+     * Repairs legacy/malformed INVOICE_BUNDLE_SYNC outbox entries (such as those created by
+     * older APK checkoutExistingInvoice before items/payments were included) from verified
+     * local SQLite records while preserving original operation_id and operation_seq.
+     */
+    internal fun repairMalformedInvoiceOutboxOps(companyId: String): Int {
+        val candidates = driver.query(
+            """
+            SELECT operation_id, aggregate_id, payload_json
+            FROM sync_outbox
+            WHERE company_id = ? AND operation_type = 'INVOICE_BUNDLE_SYNC'
+              AND status IN ('PENDING', 'RETRY_REQUIRED', 'VALIDATION_FAILED')
+            ORDER BY operation_seq ASC
+            """.trimIndent(),
+            arrayOf(companyId)
+        )
+        var repaired = 0
+        for (row in candidates) {
+            val opId = row["operation_id"] as String
+            val invoiceId = row["aggregate_id"] as String
+            val payloadObj = try { JSONObject(row["payload_json"] as String) } catch (_: Exception) { continue }
+            val invObj = payloadObj.optJSONObject("invoice")
+            val hasItems = payloadObj.optJSONArray("items") != null
+            val hasPayments = payloadObj.optJSONArray("payments") != null
+            val hasInvoiceMeta = invObj != null && !invObj.optString("invoice_number").isNullOrBlank() && invObj.has("subtotal_gross")
+            if (hasItems && hasPayments && hasInvoiceMeta) continue
+
+            val rebuilt = AndroidBillingEngine.buildInvoiceBundlePayloadFromDb(driver, companyId, invoiceId) ?: continue
+            val rebuiltJson = rebuilt.toString()
+            val rebuiltSha = AndroidPosSupport.sha256Hex(rebuiltJson.toByteArray(Charsets.UTF_8))
+            driver.exec(
+                "UPDATE sync_outbox SET payload_json = ?, payload_sha256 = ?, status = 'PENDING', last_error = NULL WHERE operation_id = ?",
+                arrayOf(rebuiltJson, rebuiltSha, opId)
+            )
+            repaired++
+        }
+        return repaired
     }
 }

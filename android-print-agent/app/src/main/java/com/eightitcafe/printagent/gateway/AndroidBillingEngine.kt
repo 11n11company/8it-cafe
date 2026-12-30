@@ -507,9 +507,9 @@ class AndroidBillingEngine(
                     driver, user.companyId, idempotencyKey, "/api/v1/billing/invoices/$invoiceId/checkout",
                     200, JSONObject().apply { put("success", true); put("data", out) }.toString()
                 )
-                AndroidPosSupport.enqueueOutbox(driver, ctx, "INVOICE", invoiceId, "INVOICE_BUNDLE_SYNC", JSONObject().apply {
-                    put("invoice", out)
-                })
+                val syncBundle = buildInvoiceBundlePayloadFromDb(driver, user.companyId, invoiceId, user.fullName)
+                    ?: throw GatewaySecurityException("SYNC_BUNDLE_INVALID", 500, "Failed to assemble invoice sync bundle.")
+                AndroidPosSupport.enqueueOutbox(driver, ctx, "INVOICE", invoiceId, "INVOICE_BUNDLE_SYNC", syncBundle)
                 out
             }
         }
@@ -564,30 +564,9 @@ class AndroidBillingEngine(
                     driver, user.companyId, idempotencyKey, "/api/v1/billing/invoices/$invoiceId/payments",
                     200, JSONObject().apply { put("success", true); put("data", out) }.toString()
                 )
-                AndroidPosSupport.enqueueOutbox(driver, ctx, "INVOICE", invoiceId, "INVOICE_BUNDLE_SYNC", JSONObject().apply {
-                    put("invoice", JSONObject().apply {
-                        put("id", invoiceId)
-                        put("invoice_number", inv["invoice_number"])
-                        put("financial_year", inv["financial_year"])
-                        put("cashier_id", inv["cashier_id"])
-                        put("company_legal_name_snapshot", "8it Cafe")
-                        put("company_gstin_snapshot", "29AAAAA0000A1Z5")
-                        put("company_address_snapshot", "Bengaluru")
-                        put("cashier_name_snapshot", user.fullName)
-                        put("subtotal_gross", AndroidPosSupport.formatPaise((inv["subtotal_gross_paise"] as Number).toLong()))
-                        put("total_taxable_amount", AndroidPosSupport.formatPaise((inv["total_taxable_paise"] as Number).toLong()))
-                        put("grand_total", AndroidPosSupport.formatPaise(grand))
-                        put("payment_status", newStatus)
-                    })
-                    put("items", JSONArray())
-                    put("payments", JSONArray().put(JSONObject().apply {
-                        put("id", payId)
-                        put("payment_method", tender.paymentMethod)
-                        put("amount", AndroidPosSupport.formatPaise(tender.amountPaise))
-                        put("tendered_amount", AndroidPosSupport.formatPaise(tendered))
-                        put("status", "SUCCESS")
-                    }))
-                })
+                val syncBundle = buildInvoiceBundlePayloadFromDb(driver, user.companyId, invoiceId, user.fullName)
+                    ?: throw GatewaySecurityException("SYNC_BUNDLE_INVALID", 500, "Failed to assemble invoice sync bundle.")
+                AndroidPosSupport.enqueueOutbox(driver, ctx, "INVOICE", invoiceId, "INVOICE_BUNDLE_SYNC", syncBundle)
                 out
             }
         }
@@ -1122,6 +1101,148 @@ class AndroidBillingEngine(
             }
             AndroidPosSupport.recordExecutedAdminCommandInTx(driver, adminCommandId, "DELETE_INVOICE", "EXECUTED", out.toString())
             out
+        }
+    }
+
+    companion object {
+        /**
+         * Reconstructs a complete, schema-compliant INVOICE_BUNDLE_SYNC payload from
+         * authoritative SQLite records (`invoices`, `invoice_items`, `payments`).
+         * Returns null if the invoice or its line items do not exist, or if a settled
+         * invoice has no corresponding payment rows (never fabricates records).
+         */
+        fun buildInvoiceBundlePayloadFromDb(
+            driver: GatewaySqlDriver,
+            companyId: String,
+            invoiceId: String,
+            fallbackCashierName: String? = null,
+            closedSessionIds: List<String> = emptyList(),
+            cogsSnapshots: JSONArray = JSONArray(),
+            stockMovements: JSONArray = JSONArray()
+        ): JSONObject? {
+            val inv = driver.query(
+                "SELECT * FROM invoices WHERE id = ? AND company_id = ?",
+                arrayOf(invoiceId, companyId)
+            ).firstOrNull() ?: return null
+
+            val itemRows = driver.query(
+                """
+                SELECT ii.*, COALESCE(b.name, '8it Cafe') AS brand_name, COALESCE(b.code, '8IT') AS brand_code
+                FROM invoice_items ii
+                LEFT JOIN brands b ON b.id = ii.brand_id
+                WHERE ii.invoice_id = ? AND ii.company_id = ?
+                """.trimIndent(),
+                arrayOf(invoiceId, companyId)
+            )
+            if (itemRows.isEmpty()) return null
+
+            val rawStatus = (inv["payment_status"] as? String) ?: "PAID"
+            val normalizedStatus = if (rawStatus == "PARTIAL") "PARTIALLY_PAID" else rawStatus
+
+            val payRows = driver.query(
+                "SELECT * FROM payments WHERE invoice_id = ? AND company_id = ? AND status = 'SUCCESS' ORDER BY created_at ASC",
+                arrayOf(invoiceId, companyId)
+            )
+            if (normalizedStatus in setOf("PAID", "PARTIALLY_PAID") && payRows.isEmpty()) {
+                return null
+            }
+
+            val gwMeta = driver.query("SELECT company_gstin, company_address FROM gateway_state WHERE id = 1").firstOrNull()
+            val cashierId = inv["cashier_id"] as String
+            val cashierName = (inv["cashier_name"] as? String)?.takeIf { it.isNotBlank() }
+                ?: fallbackCashierName?.takeIf { it.isNotBlank() }
+                ?: (driver.query("SELECT full_name FROM users WHERE id = ?", arrayOf(cashierId)).firstOrNull()?.get("full_name") as? String)
+                ?: "Cashier"
+
+            val tableSessionId = inv["table_session_id"] as? String
+            val orderTypeRaw = (inv["order_type"] as? String) ?: "PARCEL"
+            val orderType = if (orderTypeRaw == "DINE_IN" || tableSessionId != null) "DINE_IN" else "PARCEL"
+            val parcelOrderNumber = (inv["parcel_order_number"] as? String)?.takeIf { it.isNotBlank() }
+            val consolidatedLabel = (inv["consolidated_label"] as? String)?.takeIf { it.isNotBlank() }
+            val customerName = (inv["customer_name"] as? String)?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+
+            val itemsJson = JSONArray()
+            for (ir in itemRows) {
+                val qty = (ir["quantity"] as Number).toInt()
+                val unitPaise = (ir["unit_price_paise"] as Number).toLong()
+                val taxablePaise = (ir["taxable_paise"] as Number).toLong()
+                val cgstPaise = (ir["cgst_paise"] as Number).toLong()
+                val sgstPaise = (ir["sgst_paise"] as Number).toLong()
+                val igstPaise = (ir["igst_paise"] as Number).toLong()
+                val totalPaise = (ir["total_paise"] as Number).toLong()
+                itemsJson.put(JSONObject().apply {
+                    put("id", ir["id"])
+                    put("product_id", ir["product_id"])
+                    put("brand_id", ir["brand_id"])
+                    put("brand_name_snapshot", ir["brand_name"])
+                    put("brand_code_snapshot", ir["brand_code"])
+                    put("item_name_snapshot", ir["item_name_snapshot"])
+                    put("hsn_sac_code_snapshot", "996331")
+                    put("is_kitchen_item_snapshot", true)
+                    put("quantity", qty)
+                    put("unit_price", AndroidPosSupport.formatPaise(unitPaise))
+                    put("gross_amount", AndroidPosSupport.formatPaise(unitPaise * qty))
+                    put("discount_amount", "0.00")
+                    put("taxable_value", AndroidPosSupport.formatPaise(taxablePaise))
+                    put("cgst_amount", AndroidPosSupport.formatPaise(cgstPaise))
+                    put("sgst_amount", AndroidPosSupport.formatPaise(sgstPaise))
+                    put("igst_amount", AndroidPosSupport.formatPaise(igstPaise))
+                    put("line_total", AndroidPosSupport.formatPaise(totalPaise))
+                })
+            }
+
+            val paymentsJson = JSONArray()
+            for (pr in payRows) {
+                paymentsJson.put(JSONObject().apply {
+                    put("id", pr["id"])
+                    put("payment_method", pr["payment_method"])
+                    put("amount", AndroidPosSupport.formatPaise((pr["amount_paise"] as Number).toLong()))
+                    put("tendered_amount", AndroidPosSupport.formatPaise((pr["tendered_amount_paise"] as Number).toLong()))
+                    put("change_returned", AndroidPosSupport.formatPaise((pr["change_returned_paise"] as Number).toLong()))
+                    put("status", pr["status"] ?: "SUCCESS")
+                    put("created_at", pr["created_at"])
+                })
+            }
+
+            val invoiceJson = JSONObject().apply {
+                put("id", invoiceId)
+                put("invoice_number", inv["invoice_number"])
+                put("financial_year", inv["financial_year"] ?: "2026-27")
+                put("counter_code", inv["counter_code"] ?: "COUNTER-01")
+                put("cashier_id", cashierId)
+                put("company_legal_name_snapshot", "8it Cafe")
+                put("company_gstin_snapshot", (gwMeta?.get("company_gstin") as? String)?.takeIf { it.isNotBlank() } ?: "32AAACA0000A1Z0")
+                put("company_address_snapshot", (gwMeta?.get("company_address") as? String)?.takeIf { it.isNotBlank() } ?: "Swagathamad Kottakkal Kerala")
+                put("cashier_name_snapshot", cashierName)
+                put("subtotal_gross", AndroidPosSupport.formatPaise((inv["subtotal_gross_paise"] as Number).toLong()))
+                put("total_discount_amount", AndroidPosSupport.formatPaise((inv["total_discount_paise"] as Number).toLong()))
+                put("total_taxable_amount", AndroidPosSupport.formatPaise((inv["total_taxable_paise"] as Number).toLong()))
+                put("total_cgst_amount", AndroidPosSupport.formatPaise((inv["total_cgst_paise"] as Number).toLong()))
+                put("total_sgst_amount", AndroidPosSupport.formatPaise((inv["total_sgst_paise"] as Number).toLong()))
+                put("total_igst_amount", AndroidPosSupport.formatPaise((inv["total_igst_paise"] as Number).toLong()))
+                put("rounding_adjustment", AndroidPosSupport.formatPaise((inv["rounding_adjustment_paise"] as Number).toLong()))
+                put("grand_total", AndroidPosSupport.formatPaise((inv["grand_total_paise"] as Number).toLong()))
+                put("payment_status", normalizedStatus)
+                put("order_type", orderType)
+                if (tableSessionId != null) put("table_session_id", tableSessionId)
+                if (parcelOrderNumber != null) put("parcel_order_number", parcelOrderNumber)
+                if (customerName != null) put("customer_name", customerName)
+                put("is_consolidated", ((inv["is_consolidated"] as? Number)?.toInt() ?: 0) != 0)
+                if (consolidatedLabel != null) put("consolidated_label", consolidatedLabel)
+                put("is_interstate", ((inv["is_interstate"] as? Number)?.toInt() ?: 0) != 0)
+                val notes = (inv["notes"] as? String)?.takeIf { it.isNotBlank() }
+                if (notes != null) put("notes", notes)
+                put("created_at", inv["created_at"])
+            }
+
+            return JSONObject().apply {
+                put("invoice", invoiceJson)
+                put("items", itemsJson)
+                put("payments", paymentsJson)
+                put("closedSessionIds", JSONArray(closedSessionIds.distinct()))
+                put("cogsSnapshots", cogsSnapshots)
+                put("stockMovements", stockMovements)
+            }
         }
     }
 }

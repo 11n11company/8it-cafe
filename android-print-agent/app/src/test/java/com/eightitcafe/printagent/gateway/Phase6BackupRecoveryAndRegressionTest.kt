@@ -6,6 +6,7 @@ import io.ktor.server.application.call
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.ApplicationEngine
 import io.ktor.server.engine.embeddedServer
+import io.ktor.server.request.receiveText
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -17,8 +18,11 @@ import io.ktor.websocket.Frame
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -383,6 +387,180 @@ class Phase6BackupRecoveryAndRegressionTest {
             assertEquals(1, pushedOps.size)
             val rem = (driver.query("SELECT COUNT(*) AS c FROM sync_outbox WHERE status IN ('PENDING','RETRY_REQUIRED')")[0]["c"] as Number).toLong()
             assertEquals(0L, rem)
+        } finally {
+            driver.close()
+            srv.stop(100, 300)
+        }
+    }
+
+    @Test
+    fun `checkoutExistingPendingInvoice produces valid bundle and repairs legacy malformed outbox`() = runBlocking {
+        val port = freePort()
+        val db = File.createTempFile("p62_invoice_repair_", ".db").apply { deleteOnExit() }
+        val driver = openDriver(db)
+        val pushedOps = mutableListOf<JSONObject>()
+        val srv: ApplicationEngine = embeddedServer(CIO, port = port, host = "127.0.0.1") {
+            routing {
+                post("/api/v1/sync/heartbeat") {
+                    call.respondText("""{"success":true,"data":{"gatewayId":"gw-1","authorityGeneration":1,"latestConfigVersion":1,"pendingAdminCommandCount":0}}""", ContentType.Application.Json)
+                }
+                post("/api/v1/sync/push") {
+                    val body = JSONObject(call.receiveText())
+                    val ops = body.getJSONArray("operations")
+                    val results = JSONArray()
+                    var maxSeq = 0L
+                    for (i in 0 until ops.length()) {
+                        val op = ops.getJSONObject(i)
+                        val p = op.getJSONObject("payload")
+                        val inv = p.optJSONObject("invoice")
+                        val items = p.optJSONArray("items")
+                        val payments = p.optJSONArray("payments")
+                        if (inv == null || inv.optString("invoice_number").isBlank() || items == null || payments == null) {
+                            call.respondText(
+                                """{"success":false,"error":{"code":"INVALID_PAYLOAD","message":"INVOICE_BUNDLE_SYNC requires items and payments arrays."}}""",
+                                ContentType.Application.Json,
+                                HttpStatusCode.BadRequest
+                            )
+                            return@post
+                        }
+                        pushedOps.add(op)
+                        val seq = op.getLong("operationSeq")
+                        if (seq > maxSeq) maxSeq = seq
+                        results.put(JSONObject().apply {
+                            put("operationId", op.getString("operationId"))
+                            put("operationSeq", seq)
+                            put("status", "APPLIED")
+                        })
+                    }
+                    call.respondText(
+                        JSONObject().apply {
+                            put("success", true)
+                            put("data", JSONObject().apply {
+                                put("acknowledgedSeq", maxSeq)
+                                put("results", results)
+                            })
+                        }.toString(),
+                        ContentType.Application.Json
+                    )
+                }
+            }
+        }.start(wait = false)
+
+        try {
+            driver.exec("INSERT INTO gateway_state (id, gateway_id, company_id, outlet_id, gateway_name, cloud_base_url, authority_mode, authority_generation, config_version, updated_at) VALUES (1, 'gw-1', 'c-1', 'o-1', 'Tab 1', 'http://127.0.0.1:$port', 'HYBRID_ACTIVE', 1, 1, '2026-12-30T00:00:00Z')")
+            driver.exec("INSERT INTO brands (id, company_id, name, code) VALUES ('b-1', 'c-1', '8it Cafe', '8IT')")
+            driver.exec("INSERT INTO categories (id, company_id, brand_id, name) VALUES ('cat-1', 'c-1', 'b-1', 'Beverages')")
+            driver.exec("INSERT INTO tax_rates (id, company_id, name, rate_bps, is_inclusive) VALUES ('t-1', 'c-1', 'GST 5%', 500, 1)")
+            driver.exec("INSERT INTO products (id, company_id, brand_id, category_id, name, base_price_paise, tax_rate_id, is_active) VALUES ('p-1', 'c-1', 'b-1', 'cat-1', 'Cold Coffee', 9500, 't-1', 1)")
+
+            val engine = AndroidBillingEngine(driver, GatewaySequenceAllocator(driver))
+            val user = GatewayAuthUser("u-1", "c-1", "o-1", "cashier", "Shibil", "CASHIER", 1)
+
+            // 1. Create PENDING parcel invoice
+            val created = engine.createAndCheckoutInvoice(
+                user = user,
+                items = listOf(BillingLineItemInput("p-1", 1)),
+                tenders = emptyList(),
+                orderType = "PARCEL"
+            )
+            val invoiceId = created.getString("invoiceId")
+
+            // 2. Checkout existing pending invoice — must produce complete INVOICE_BUNDLE_SYNC with items & payments
+            engine.checkoutExistingInvoice(
+                user = user,
+                invoiceId = invoiceId,
+                tenders = listOf(TenderInput("CASH", 9500L, 10000L)),
+                customerName = "Walk-in"
+            )
+
+            val outboxRows = driver.query("SELECT * FROM sync_outbox ORDER BY operation_seq ASC")
+            assertEquals(2, outboxRows.size)
+            val checkoutPayload = JSONObject(outboxRows[1]["payload_json"] as String)
+            assertNotNull(checkoutPayload.optJSONArray("items"))
+            assertEquals(1, checkoutPayload.getJSONArray("items").length())
+            assertNotNull(checkoutPayload.optJSONArray("payments"))
+            assertEquals(1, checkoutPayload.getJSONArray("payments").length())
+            assertEquals("PAID", checkoutPayload.getJSONObject("invoice").getString("payment_status"))
+
+            // 3. Simulate legacy v1.5.1 malformed outbox row on op #2 (missing items & payments, 40 retries)
+            val legacyMalformed = JSONObject().apply {
+                put("invoice", JSONObject().apply {
+                    put("id", invoiceId)
+                    put("invoice_number", created.getString("invoiceNumber"))
+                    put("payment_status", "PAID")
+                })
+            }.toString()
+            val op2Id = outboxRows[1]["operation_id"] as String
+            val op2Seq = (outboxRows[1]["operation_seq"] as Number).toLong()
+            driver.exec(
+                "UPDATE sync_outbox SET payload_json = ?, status = 'RETRY_REQUIRED', attempt_count = 40, last_error = 'INVALID_PAYLOAD: INVOICE_BUNDLE_SYNC requires items and payments arrays.' WHERE operation_id = ?",
+                arrayOf(legacyMalformed, op2Id)
+            )
+
+            // 4. SyncWorker repairs op #2 in-place preserving operation_id & operation_seq, then syncs both cleanly
+            val creds = GatewayCloudCredentials("http://127.0.0.1:$port", "gw-1", "cred", "c-1", "o-1")
+            val res = AndroidSyncWorker(driver, AndroidCloudSyncClient()).syncOnce(creds)
+            assertTrue(res.cloudReachable)
+            assertNull(res.conflictError)
+            assertNull(res.transientError)
+            assertEquals(2, res.acknowledgedCount)
+            assertEquals(2, pushedOps.size)
+            assertEquals(op2Id, pushedOps[1].getString("operationId"))
+            assertEquals(op2Seq, pushedOps[1].getLong("operationSeq"))
+
+            val rem = (driver.query("SELECT COUNT(*) AS c FROM sync_outbox WHERE status IN ('PENDING','RETRY_REQUIRED','VALIDATION_FAILED','CONFLICT')")[0]["c"] as Number).toLong()
+            assertEquals(0L, rem)
+        } finally {
+            driver.close()
+            srv.stop(100, 300)
+        }
+    }
+
+    @Test
+    fun `permanent 400 INVALID_PAYLOAD stops automatic retries and surfaces conflict`() = runBlocking {
+        val port = freePort()
+        val db = File.createTempFile("p62_perm_validation_", ".db").apply { deleteOnExit() }
+        val driver = openDriver(db)
+        var pushAttempts = 0
+        val srv: ApplicationEngine = embeddedServer(CIO, port = port, host = "127.0.0.1") {
+            routing {
+                post("/api/v1/sync/heartbeat") {
+                    call.respondText("""{"success":true,"data":{"gatewayId":"gw-1","authorityGeneration":1,"latestConfigVersion":1,"pendingAdminCommandCount":0}}""", ContentType.Application.Json)
+                }
+                post("/api/v1/sync/push") {
+                    pushAttempts++
+                    call.respondText(
+                        """{"success":false,"error":{"code":"INVALID_PAYLOAD","message":"NOOP_TEST_ENTITY requires payload.marker string."}}""",
+                        ContentType.Application.Json,
+                        HttpStatusCode.BadRequest
+                    )
+                }
+            }
+        }.start(wait = false)
+
+        try {
+            driver.exec("INSERT INTO gateway_state (id, gateway_id, company_id, outlet_id, gateway_name, cloud_base_url, authority_mode, authority_generation, config_version, updated_at) VALUES (1, 'gw-1', 'c-1', 'o-1', 'Tab 1', 'http://127.0.0.1:$port', 'HYBRID_ACTIVE', 1, 1, '2026-12-30T00:00:00Z')")
+            val ctx = AndroidPosSupport.requireGatewayAuthority(driver, "c-1")
+            AndroidPosSupport.enqueueOutbox(driver, ctx, "TEST", "00000000-0000-0000-0000-000000000099", "NOOP_TEST_ENTITY", JSONObject())
+
+            val creds = GatewayCloudCredentials("http://127.0.0.1:$port", "gw-1", "cred", "c-1", "o-1")
+            val worker = AndroidSyncWorker(driver, AndroidCloudSyncClient())
+
+            val res1 = worker.syncOnce(creds)
+            assertTrue(res1.cloudReachable)
+            assertNotNull(res1.conflictError)
+            assertNull(res1.transientError)
+
+            // Second syncOnce must NOT retry the permanently failed operation
+            worker.syncOnce(creds)
+            assertEquals(1, pushAttempts)
+
+            val row = driver.query("SELECT status, attempt_count FROM sync_outbox")[0]
+            assertEquals("VALIDATION_FAILED", row["status"])
+            assertEquals(1, (row["attempt_count"] as Number).toInt())
+
+            val summary = LocalReconciliationService(driver).computeLocalSummary("c-1")
+            assertEquals(1L, summary.conflictOutboxCount)
         } finally {
             driver.close()
             srv.stop(100, 300)

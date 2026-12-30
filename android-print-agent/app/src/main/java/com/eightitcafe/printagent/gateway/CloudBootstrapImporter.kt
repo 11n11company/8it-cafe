@@ -75,7 +75,7 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
 
         // Never overwrite unsynchronized genuine local transactions
         val pendingLocal = ((driver.query(
-            "SELECT COUNT(*) AS c FROM sync_outbox WHERE status IN ('PENDING','RETRY_REQUIRED')"
+            "SELECT COUNT(*) AS c FROM sync_outbox WHERE status IN ('PENDING','RETRY_REQUIRED','CONFLICT','VALIDATION_FAILED')"
         ).firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
         if (pendingLocal > 0L) {
             throw GatewaySecurityException(
