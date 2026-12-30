@@ -64,7 +64,7 @@ class AndroidBillingEngine(
         val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
         val invoiceNumber = sequenceAllocator.allocateNextInvoiceNumber(user.companyId, ctx.gatewaySeries, dateKey)
         val resolvedParcelNumber = if (orderType.equals("PARCEL", ignoreCase = true)) {
-            parcelOrderNumber?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            parcelOrderNumber?.trim()?.takeIf { it.matches(Regex("^PCL-\\d{8}-\\d{4,}$")) }
                 ?: sequenceAllocator.allocateNextParcelNumber(user.companyId, dateKey)
         } else {
             null

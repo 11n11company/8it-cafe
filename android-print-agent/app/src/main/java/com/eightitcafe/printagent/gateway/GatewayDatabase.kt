@@ -897,6 +897,13 @@ object GatewayMigrations {
                 )
                 """.trimIndent()
             )
+        ),
+        GatewayMigration(
+            version = 12,
+            name = "012_clean_legacy_kot_sequences",
+            statements = listOf(
+                "DELETE FROM gateway_kot_sequences WHERE last_seq >= 100000"
+            )
         )
     )
 
@@ -956,7 +963,9 @@ class GatewaySequenceAllocator(private val driver: GatewaySqlDriver) {
             )
             for (r in existingInvoices) {
                 val invNo = (r["invoice_number"] as? String) ?: continue
-                val suffix = invNo.substringAfterLast('-', "").toLongOrNull() ?: continue
+                val rawSuffix = invNo.substringAfterLast('-', "")
+                if (rawSuffix.length !in 1..6 || !rawSuffix.all { it.isDigit() }) continue
+                val suffix = rawSuffix.toLongOrNull() ?: continue
                 if (suffix > maxSeq) maxSeq = suffix
             }
 
@@ -991,7 +1000,9 @@ class GatewaySequenceAllocator(private val driver: GatewaySqlDriver) {
             )
             for (r in invRefs) {
                 val ref = (r["ref"] as? String) ?: continue
-                val suffix = ref.substringAfterLast('-', "").toLongOrNull() ?: continue
+                val rawSuffix = ref.substringAfterLast('-', "")
+                if (rawSuffix.length !in 1..6 || !rawSuffix.all { it.isDigit() }) continue
+                val suffix = rawSuffix.toLongOrNull() ?: continue
                 if (suffix > maxSeq) maxSeq = suffix
             }
 
@@ -1027,7 +1038,9 @@ class GatewaySequenceAllocator(private val driver: GatewaySqlDriver) {
             )
             for (r in existingKots) {
                 val kn = (r["kot_number"] as? String) ?: continue
-                val suffix = kn.removePrefix("$kotPrefix-").toLongOrNull() ?: continue
+                val rawSuffix = kn.removePrefix("$kotPrefix-")
+                if (rawSuffix.length != 5 || !rawSuffix.all { it.isDigit() }) continue
+                val suffix = rawSuffix.toLongOrNull() ?: continue
                 if (suffix > maxSeq) maxSeq = suffix
             }
 

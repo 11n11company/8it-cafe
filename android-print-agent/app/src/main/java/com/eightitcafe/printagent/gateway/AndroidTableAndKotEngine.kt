@@ -810,7 +810,7 @@ class AndroidTableAndKotEngine(
         existingParcelOrderNumber: String? = null
     ): JSONObject {
         val dateKey = istDateFmt.format(Instant.now())
-        val parcelOrderNumber = existingParcelOrderNumber?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+        val parcelOrderNumber = existingParcelOrderNumber?.trim()?.takeIf { it.matches(Regex("^PCL-\\d{8}-\\d{4,}$")) }
             ?: sequenceAllocator.allocateNextParcelNumber(user.companyId, dateKey)
         val invoiceRes = billingEngine.createAndCheckoutInvoice(
             user = user,

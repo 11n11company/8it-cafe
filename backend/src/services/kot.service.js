@@ -680,7 +680,8 @@ async function createParcelKot(companyId, cashierId, payload = {}, idempotencyKe
     }
 
     // 3. Resolve / generate unique sequential parcel reference & acquire concurrency lock (Finding 12)
-    let parcelOrderNumber = payload.parcelOrderNumber?.trim();
+    const rawParcelRef = payload.parcelOrderNumber?.trim();
+    let parcelOrderNumber = (rawParcelRef && /^PCL-\d{8}-\d{4,}$/.test(rawParcelRef)) ? rawParcelRef : null;
     if (!parcelOrderNumber) {
       const timeZone = process.env.STORE_TIMEZONE || 'Asia/Kolkata';
       const datePart = new Intl.DateTimeFormat('en-CA', {

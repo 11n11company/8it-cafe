@@ -1188,5 +1188,30 @@ class SeamlessHybridAuthAndRoutingTest {
         val pk2Data = JSONObject(pk2Body).getJSONObject("data")
         assertEquals(parcelRef, pk2Data.getString("parcelOrderNumber"))
         assertEquals("KOT-P-00005", pk2Data.getString("kotNumber"))
+
+        // Verify legacy 6-digit timestamp KOT & alphanumeric parcel ref never pollute rendered print output
+        driver.exec(
+            "INSERT INTO kots (id, company_id, kot_number, cashier_id, created_at) VALUES ('kot-legacy-ts', ?, 'KOT-P-950866', 'u-cashier', '2026-12-30T10:00:00Z')",
+            arrayOf(companyId)
+        )
+        val (pk3Code, pk3Body) = postJson(
+            "/api/v1/kot/parcel",
+            """{"items":[{"productId":"p1","quantity":1}],"parcelOrderNumber":"PCL-20261230-JE48"}""",
+            token = cashierToken
+        )
+        assertEquals(200, pk3Code)
+        val pk3Data = JSONObject(pk3Body).getJSONObject("data")
+        assertTrue(pk3Data.getString("parcelOrderNumber").matches(Regex("^PCL-\\d{8}-\\d{4}$")))
+        assertEquals("KOT-P-00006", pk3Data.getString("kotNumber"))
+
+        val simTransport = SimulatedPrinterTransport()
+        val bridge = LocalGatewayPrintBridge(driver, InMemoryPrintJobStore(), simTransport)
+        kotlinx.coroutines.runBlocking { bridge.drainPendingJobs(companyId) }
+        val renderedKot = simTransport.prints.last().text()
+        assertTrue(renderedKot.contains("ORDER: KOT-P-00006"))
+        assertTrue(!renderedKot.contains("950867"))
+        assertTrue(!renderedKot.contains("JE48"))
+        assertTrue(renderedKot.contains("REF: ${pk3Data.getString("parcelOrderNumber")}"))
+        assertTrue(renderedKot.contains("INV: ${pk3Data.getString("invoiceNumber")}"))
     }
 }
