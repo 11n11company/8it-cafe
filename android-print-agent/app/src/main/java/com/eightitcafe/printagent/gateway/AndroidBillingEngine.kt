@@ -5,7 +5,7 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
-import java.time.ZoneOffset
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 
@@ -32,7 +32,7 @@ class AndroidBillingEngine(
     private val inventoryEngine: AndroidInventoryEngine? = null
 ) {
     private val writeMutex = Mutex()
-    private val dateFmt = DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC)
+    private val dateFmt = DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneId.of("Asia/Kolkata"))
 
     suspend fun createAndCheckoutInvoice(
         user: GatewayAuthUser,
@@ -48,7 +48,8 @@ class AndroidBillingEngine(
         consolidatedSessionIds: List<String> = emptyList(),
         consolidatedLabel: String? = null,
         printerId: String? = null,
-        idempotencyKey: String? = null
+        idempotencyKey: String? = null,
+        parcelOrderNumber: String? = null
     ): JSONObject {
         AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "CASHIER"))
         if (items.isEmpty()) {
@@ -62,6 +63,12 @@ class AndroidBillingEngine(
         val dateKey = dateFmt.format(Instant.now())
         val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
         val invoiceNumber = sequenceAllocator.allocateNextInvoiceNumber(user.companyId, ctx.gatewaySeries, dateKey)
+        val resolvedParcelNumber = if (orderType.equals("PARCEL", ignoreCase = true)) {
+            parcelOrderNumber?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                ?: sequenceAllocator.allocateNextParcelNumber(user.companyId, dateKey)
+        } else {
+            null
+        }
 
         return writeMutex.withLock {
             val res = driver.inImmediateTransaction {
@@ -157,16 +164,16 @@ class AndroidBillingEngine(
                         subtotal_gross_paise, total_discount_paise, total_taxable_paise,
                         total_cgst_paise, total_sgst_paise, total_igst_paise,
                         rounding_adjustment_paise, grand_total_paise, payment_status,
-                        order_type, table_session_id, customer_name, is_consolidated,
+                        order_type, table_session_id, parcel_order_number, customer_name, is_consolidated,
                         is_interstate, packaging_charge_paise, notes, consolidated_label, created_at
-                    ) VALUES (?, ?, ?, '2026-27', 'COUNTER-01', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, '2026-27', 'COUNTER-01', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """.trimIndent(),
                     arrayOf(
                         invoiceId, user.companyId, invoiceNumber, user.userId, user.fullName,
                         totals.grossPaise, discountPaise, totals.taxablePaise,
                         totals.cgstPaise, totals.sgstPaise, totals.igstPaise,
                         totals.roundingPaise, finalGrandPaise, paymentStatus,
-                        orderType, tableSessionId, cleanCustomerName,
+                        orderType, tableSessionId, resolvedParcelNumber, cleanCustomerName,
                         if (consolidatedSessionIds.isNotEmpty()) 1 else 0,
                         if (isInterstate) 1 else 0, packagingChargePaise, notes, resolvedTableNumber, nowIso
                     )
@@ -265,6 +272,7 @@ class AndroidBillingEngine(
                         put("payment_status", if (paymentStatus == "PARTIAL") "PARTIALLY_PAID" else paymentStatus)
                         put("order_type", if (orderType == "DINE_IN" || tableSessionId != null) "DINE_IN" else "PARCEL")
                         put("table_session_id", tableSessionId)
+                        if (resolvedParcelNumber != null) put("parcel_order_number", resolvedParcelNumber)
                         put("customer_name", customerName)
                         put("is_consolidated", consolidatedSessionIds.isNotEmpty())
                         put("consolidated_label", consolidatedLabel)
@@ -313,7 +321,7 @@ class AndroidBillingEngine(
                         put("invoiceId", invoiceId)
                         put("invoiceNumber", invoiceNumber)
                         put("orderType", orderType)
-                        if (orderType == "PARCEL") put("parcelOrderNumber", invoiceNumber)
+                        if (resolvedParcelNumber != null) put("parcelOrderNumber", resolvedParcelNumber)
                         if (resolvedTableNumber != null) put("tableNumber", resolvedTableNumber)
                         put("cashierName", user.fullName)
                         if (cleanCustomerName != null) put("customerName", cleanCustomerName)
@@ -349,6 +357,10 @@ class AndroidBillingEngine(
                     put("invoiceId", invoiceId)
                     put("invoice_number", invoiceNumber)
                     put("invoiceNumber", invoiceNumber)
+                    if (resolvedParcelNumber != null) {
+                        put("parcel_order_number", resolvedParcelNumber)
+                        put("parcelOrderNumber", resolvedParcelNumber)
+                    }
                     put("payment_status", paymentStatus)
                     put("paymentStatus", paymentStatus)
                     put("grandTotalPaise", finalGrandPaise)
@@ -440,6 +452,8 @@ class AndroidBillingEngine(
                     val gwMeta = driver.query("SELECT company_gstin, company_address FROM gateway_state WHERE id = 1").firstOrNull()
                     val orderTypeStr = (inv["order_type"] as? String) ?: "COUNTER"
                     val invNoStr = inv["invoice_number"] as? String
+                    val parcelNoStr = (inv["parcel_order_number"] as? String)?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+                        ?: if (orderTypeStr == "PARCEL") invNoStr else null
                     val tblLabel = (inv["consolidated_label"] as? String)?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
                     val pjPayload = JSONObject().apply {
                         put("type", "RECEIPT")
@@ -450,7 +464,7 @@ class AndroidBillingEngine(
                         put("invoiceId", invoiceId)
                         put("invoiceNumber", invNoStr)
                         put("orderType", orderTypeStr)
-                        if (orderTypeStr == "PARCEL" && invNoStr != null) put("parcelOrderNumber", invNoStr)
+                        if (parcelNoStr != null) put("parcelOrderNumber", parcelNoStr)
                         if (tblLabel != null) put("tableNumber", tblLabel)
                         put("cashierName", (inv["cashier_name"] as? String)?.takeIf { it.isNotBlank() } ?: user.fullName)
                         if (finalCustomer != null) put("customerName", finalCustomer)
@@ -851,6 +865,7 @@ class AndroidBillingEngine(
             put("invoice_number", inv["invoice_number"])
             put("order_type", inv["order_type"])
             put("payment_status", inv["payment_status"])
+            put("parcel_order_number", inv["parcel_order_number"])
             put("customer_name", inv["customer_name"])
             put("consolidated_label", inv["consolidated_label"])
             put("cashier_name", resolvedCashierName)
@@ -939,6 +954,8 @@ class AndroidBillingEngine(
             }
             val orderTypeStr = (rawInv?.get("order_type") as? String) ?: inv.optString("order_type", "COUNTER")
             val invNoStr = (rawInv?.get("invoice_number") as? String) ?: inv.optString("invoice_number", "")
+            val parcelNoStr = (rawInv?.get("parcel_order_number") as? String)?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+                ?: if (orderTypeStr == "PARCEL" && invNoStr.isNotBlank()) invNoStr else null
             val tblLabel = (rawInv?.get("consolidated_label") as? String)?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
             val custName = (rawInv?.get("customer_name") as? String)?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
             val cashierDisplay = if (!inv.isNull("cashier_name")) inv.optString("cashier_name", "").trim().ifBlank { null } else null
@@ -951,7 +968,7 @@ class AndroidBillingEngine(
                 put("invoiceId", invoiceId)
                 put("invoiceNumber", invNoStr)
                 put("orderType", orderTypeStr)
-                if (orderTypeStr == "PARCEL" && invNoStr.isNotBlank()) put("parcelOrderNumber", invNoStr)
+                if (parcelNoStr != null) put("parcelOrderNumber", parcelNoStr)
                 if (tblLabel != null) put("tableNumber", tblLabel)
                 put("cashierName", cashierDisplay ?: user.fullName)
                 if (custName != null) put("customerName", custName)

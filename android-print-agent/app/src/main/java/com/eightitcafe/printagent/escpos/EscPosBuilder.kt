@@ -211,7 +211,7 @@ class EscPosBuilder(
         doubleSize(false)
 
         bold(true)
-        line(payload.title.ifEmpty { if (payload.orderType == "PARCEL") "PARCEL / TAKEAWAY ORDER" else "DINE-IN KOT" })
+        line(payload.title.ifEmpty { "KOT" })
         bold(false)
 
         if (payload.isReprint) {
@@ -237,10 +237,18 @@ class EscPosBuilder(
         if (payload.orderType == "PARCEL") {
             line("REF: ${payload.parcelOrderNumber ?: "COUNTER"}")
         } else {
-            line("TABLE: ${payload.tableNumber ?: "N/A"}")
+            val rawTbl = payload.tableNumber?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            val formattedTable = if (rawTbl == null) {
+                "N/A"
+            } else {
+                val numericPart = rawTbl.replace(Regex("^Table\\s+", RegexOption.IGNORE_CASE), "").trim()
+                val num = numericPart.toIntOrNull()
+                if (num != null) "TABLE ${num.toString().padStart(2, '0')}" else rawTbl.uppercase(Locale.getDefault())
+            }
+            line("REF: $formattedTable")
         }
 
-        if (!payload.invoiceNumber.isNullOrBlank() && payload.invoiceNumber != "N/A") {
+        if (!payload.invoiceNumber.isNullOrBlank() && payload.invoiceNumber != "N/A" && !payload.invoiceNumber.equals("null", ignoreCase = true)) {
             line("INV: ${payload.invoiceNumber}")
         }
 
@@ -408,7 +416,9 @@ class EscPosBuilder(
     }
 
     private fun formatTimestamp(raw: String?): String {
-        val sdf = SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.getDefault())
+        val sdf = SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.getDefault()).apply {
+            timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        }
         if (raw.isNullOrBlank()) return sdf.format(Date())
         return try {
             val instant = java.time.Instant.parse(raw.trim())

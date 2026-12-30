@@ -87,7 +87,10 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
 
         val nowIso = Instant.now().toString()
         val outletName = outlet.optString("name", "Android POS Gateway")
-        val seriesPrefix = snapshot.optString("invoiceSeriesPrefix", gatewaySeries).ifBlank { gatewaySeries }
+        val rawSeries = if (!snapshot.isNull("invoiceSeriesPrefix")) snapshot.optString("invoiceSeriesPrefix", "") else ""
+        val seriesPrefix = rawSeries.trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            ?: gatewaySeries.trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            ?: "G1"
         val cleanCloudUrl = cloudBaseUrl.trimEnd('/')
         val compObj = snapshot.optJSONObject("company")
         val companyGstin = compObj?.takeIf { !it.isNull("gstin") }?.optString("gstin", "")?.trim()?.ifBlank { null }

@@ -887,7 +887,8 @@ class SeamlessHybridAuthAndRoutingTest {
         val kotText = simTransport.prints.last().text()
         assertTrue("KOT must include Seri's Hub & 8it Cafe header", kotText.contains("Seri's Hub & 8it Cafe"))
         assertTrue("KOT must NOT include brand labels", !kotText.contains("[ BRAND:"))
-        assertTrue("KOT must include TABLE: 5", kotText.contains("TABLE: 5"))
+        assertTrue("KOT must include REF: TABLE 05", kotText.contains("REF: TABLE 05"))
+        assertTrue("KOT must omit INV when no invoice exists", !kotText.contains("INV:"))
         assertTrue("KOT must include actual staff name $userFullName", kotText.contains("CASHIER: $userFullName"))
         assertTrue("KOT must not print Table: null", !kotText.contains("Table: null"))
 
@@ -1115,5 +1116,77 @@ class SeamlessHybridAuthAndRoutingTest {
         } finally {
             retryServer.stop()
         }
+    }
+
+    @Test
+    fun sequentialParcelKotAndInvoiceNumberingWithNullGuardAndRollover() {
+        // Simulate corrupted gateway_series = 'null' and verify invoice numbers NEVER contain 'INV-null-'
+        driver.exec("UPDATE gateway_state SET gateway_series = 'null', authority_mode = 'HYBRID_ACTIVE' WHERE id = 1")
+        val allocator = GatewaySequenceAllocator(driver)
+
+        val inv1 = kotlinx.coroutines.runBlocking { allocator.allocateNextInvoiceNumber(companyId, "null", "20261230") }
+        val inv2 = kotlinx.coroutines.runBlocking { allocator.allocateNextInvoiceNumber(companyId, "", "20261230") }
+        assertEquals("INV-20261230-00001", inv1)
+        assertEquals("INV-20261230-00002", inv2)
+        assertTrue(!inv1.contains("null"))
+
+        // Sequential daily Parcel references PCL-YYYYMMDD-XXXX
+        val pcl1 = kotlinx.coroutines.runBlocking { allocator.allocateNextParcelNumber(companyId, "20261230") }
+        val pcl2 = kotlinx.coroutines.runBlocking { allocator.allocateNextParcelNumber(companyId, "20261230") }
+        assertEquals("PCL-20261230-0001", pcl1)
+        assertEquals("PCL-20261230-0002", pcl2)
+
+        // Date rollover resets daily PCL & INV to 0001 / 00001
+        val pclNextDay = kotlinx.coroutines.runBlocking { allocator.allocateNextParcelNumber(companyId, "20261231") }
+        val invNextDay = kotlinx.coroutines.runBlocking { allocator.allocateNextInvoiceNumber(companyId, "G1", "20261231") }
+        assertEquals("PCL-20261231-0001", pclNextDay)
+        assertEquals("INV-20261231-00001", invNextDay)
+
+        // Sequential KOT-P-00001 and KOT-D-00001
+        val kotP1 = kotlinx.coroutines.runBlocking { allocator.allocateNextKotNumber(companyId, "PARCEL") }
+        val kotP2 = kotlinx.coroutines.runBlocking { allocator.allocateNextKotNumber(companyId, "PARCEL") }
+        val kotD1 = kotlinx.coroutines.runBlocking { allocator.allocateNextKotNumber(companyId, "DINE_IN") }
+        val kotD2 = kotlinx.coroutines.runBlocking { allocator.allocateNextKotNumber(companyId, "DINE_IN") }
+        assertEquals("KOT-P-00001", kotP1)
+        assertEquals("KOT-P-00002", kotP2)
+        assertEquals("KOT-D-00001", kotD1)
+        assertEquals("KOT-D-00002", kotD2)
+
+        // Re-instantiating allocator (simulating app restart) continues sequences without resetting
+        val restartedAllocator = GatewaySequenceAllocator(driver)
+        assertEquals("PCL-20261230-0003", kotlinx.coroutines.runBlocking { restartedAllocator.allocateNextParcelNumber(companyId, "20261230") })
+        assertEquals("INV-20261230-00003", kotlinx.coroutines.runBlocking { restartedAllocator.allocateNextInvoiceNumber(companyId, "G1", "20261230") })
+        assertEquals("KOT-P-00003", kotlinx.coroutines.runBlocking { restartedAllocator.allocateNextKotNumber(companyId, "PARCEL") })
+        assertEquals("KOT-D-00003", kotlinx.coroutines.runBlocking { restartedAllocator.allocateNextKotNumber(companyId, "DINE_IN") })
+
+        // End-to-end Parcel KOT + additional KOT retains same PCL- while allocating new KOT-P-
+        driver.exec(
+            "INSERT OR IGNORE INTO printers (id, company_id, printer_code, printer_name, printer_role, ip_address, port, is_active) VALUES ('pr-kot-seq', ?, 'KOT1', 'Kitchen', 'KITCHEN_KOT', '192.168.1.8', 9100, 1)",
+            arrayOf(companyId)
+        )
+        val (_, exBody) = postJson("/api/v1/auth/session-exchange", """{"cloudToken":"valid-cloud-cashier-jwt"}""")
+        val cashierToken = JSONObject(exBody).getJSONObject("data").getString("token")
+
+        val (pk1Code, pk1Body) = postJson(
+            "/api/v1/kot/parcel",
+            """{"items":[{"productId":"p1","quantity":1}]}""",
+            token = cashierToken
+        )
+        assertEquals(200, pk1Code)
+        val pk1Data = JSONObject(pk1Body).getJSONObject("data")
+        val parcelRef = pk1Data.getString("parcelOrderNumber")
+        assertTrue(parcelRef.matches(Regex("^PCL-\\d{8}-\\d{4}$")))
+        assertEquals("KOT-P-00004", pk1Data.getString("kotNumber"))
+        assertTrue(pk1Data.getString("invoiceNumber").matches(Regex("^INV-\\d{8}-\\d{5}$")))
+
+        val (pk2Code, pk2Body) = postJson(
+            "/api/v1/kot/parcel",
+            """{"items":[{"productId":"p1","quantity":1}],"parcelOrderNumber":"$parcelRef"}""",
+            token = cashierToken
+        )
+        assertEquals(200, pk2Code)
+        val pk2Data = JSONObject(pk2Body).getJSONObject("data")
+        assertEquals(parcelRef, pk2Data.getString("parcelOrderNumber"))
+        assertEquals("KOT-P-00005", pk2Data.getString("kotNumber"))
     }
 }

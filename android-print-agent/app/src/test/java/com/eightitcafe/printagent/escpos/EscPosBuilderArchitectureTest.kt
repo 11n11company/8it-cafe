@@ -33,7 +33,7 @@ class EscPosBuilderArchitectureTest {
 
         // Verifies content and 48-char divider presence
         assertTrue(text.contains("KITCHEN ORDER TICKET"))
-        assertTrue(text.contains("Table 12"))
+        assertTrue(text.contains("REF: TABLE 12"))
         assertTrue(text.contains("KOT-0042"))
         assertTrue(text.contains("Crispy Chicken Burger"))
         assertTrue(text.contains("=".repeat(48)))
@@ -62,7 +62,7 @@ class EscPosBuilderArchitectureTest {
         val bytes = builder.buildKot(payload)
         val text = String(bytes, Charsets.UTF_8)
 
-        assertTrue(text.contains("Table 5"))
+        assertTrue(text.contains("REF: TABLE 05"))
         assertTrue(text.contains("=".repeat(32)))
         assertFalse(text.contains("=".repeat(48)))
     }

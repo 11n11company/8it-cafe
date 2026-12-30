@@ -575,7 +575,8 @@ class GatewayKtorServer(
                             customerName = if (body.has("customerName")) body.optString("customerName") else null,
                             tableSessionId = if (body.has("tableSessionId")) body.optString("tableSessionId") else null,
                             printerId = if (body.has("printerId")) body.optString("printerId") else null,
-                            idempotencyKey = idem
+                            idempotencyKey = idem,
+                            parcelOrderNumber = if (body.has("parcelOrderNumber") && !body.isNull("parcelOrderNumber")) body.optString("parcelOrderNumber") else null
                         )
                         drainPrints(user.companyId)
                         publishCommittedEvent(user.companyId, "invoice.created", JSONObject().apply {
@@ -846,7 +847,8 @@ class GatewayKtorServer(
                             items = items,
                             customerName = if (body.has("customerName")) body.optString("customerName") else null,
                             printerId = if (body.has("printerId")) body.optString("printerId") else null,
-                            idempotencyKey = call.request.headers["X-Idempotency-Key"]
+                            idempotencyKey = call.request.headers["X-Idempotency-Key"],
+                            existingParcelOrderNumber = if (body.has("parcelOrderNumber") && !body.isNull("parcelOrderNumber")) body.optString("parcelOrderNumber") else null
                         )
                         drainPrints(user.companyId)
                         publishCommittedEvent(user.companyId, "kot.created", JSONObject().apply {

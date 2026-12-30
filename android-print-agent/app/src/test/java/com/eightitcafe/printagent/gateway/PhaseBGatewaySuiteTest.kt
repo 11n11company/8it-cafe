@@ -250,8 +250,8 @@ class PhaseBGatewaySuiteTest {
                 }
             }.awaitAll()
             assertEquals(12, seqResults.toSet().size)
-            assertTrue(seqResults.contains("INV-G1-20261226-00001"))
-            assertTrue(seqResults.contains("INV-G1-20261226-00012"))
+            assertTrue(seqResults.contains("INV-20261226-00001"))
+            assertTrue(seqResults.contains("INV-20261226-00012"))
 
             // 1-4 & 10-12. Start embedded Ktor server with bundled frontend/dist + concurrent HTTP + WS + auth + tenant isolation
             val frontendDist = File("src/main/assets/frontend")

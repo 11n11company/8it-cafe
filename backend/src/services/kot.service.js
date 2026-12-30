@@ -313,15 +313,16 @@ async function createKotForInvoice(companyId, cashierId, invoiceId, idempotencyK
     // 5. Generate concurrency-safe sequential KOT number (Finding 10)
     let kotNumber;
     let attempts = 0;
-    const year = new Date().getFullYear();
+    const kotPrefix = kotOrderType === 'PARCEL' ? 'KOT-P' : 'KOT-D';
+    const seqType = kotOrderType === 'PARCEL' ? 'PARCEL' : 'DINE_IN';
     while (attempts < 10) {
       attempts++;
       const seqRes = await client.query(
-        `SELECT fn_get_next_kot_sequence($1, 'STANDARD') AS seq`,
-        [companyId]
+        `SELECT fn_get_next_kot_sequence($1, $2) AS seq`,
+        [companyId, seqType]
       );
       const nextSeq = seqRes.rows[0].seq;
-      kotNumber = `KOT-${year}-${String(nextSeq).padStart(5, '0')}`;
+      kotNumber = `${kotPrefix}-${String(nextSeq).padStart(5, '0')}`;
       const existingCheck = await client.query(
         `SELECT 1 FROM kots WHERE company_id = $1 AND kot_number = $2`,
         [companyId, kotNumber]
@@ -678,12 +679,31 @@ async function createParcelKot(companyId, cashierId, payload = {}, idempotencyKe
       }
     }
 
-    // 3. Resolve / generate unique parcel reference & acquire concurrency lock (Finding 12)
+    // 3. Resolve / generate unique sequential parcel reference & acquire concurrency lock (Finding 12)
     let parcelOrderNumber = payload.parcelOrderNumber?.trim();
     if (!parcelOrderNumber) {
-      const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-      const randPart = crypto.randomBytes(3).toString('hex').toUpperCase();
-      parcelOrderNumber = `PCL-${datePart}-${randPart}`;
+      const timeZone = process.env.STORE_TIMEZONE || 'Asia/Kolkata';
+      const datePart = new Intl.DateTimeFormat('en-CA', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(new Date()).replace(/-/g, '');
+      const seqLock = crypto.createHash('sha256').update(`${companyId}:parcel_daily:${datePart}`).digest().readInt32BE(0);
+      await client.query('SELECT pg_advisory_xact_lock($1)', [seqLock]);
+      const maxRes = await client.query(
+        `SELECT MAX(CAST(SPLIT_PART(ref, '-', 3) AS INTEGER)) AS max_seq
+         FROM (
+           SELECT parcel_order_number AS ref FROM parcel_orders WHERE company_id = $1 AND parcel_order_number ~ $2
+           UNION ALL
+           SELECT parcel_order_number AS ref FROM kots WHERE company_id = $1 AND parcel_order_number ~ $2
+           UNION ALL
+           SELECT parcel_order_number AS ref FROM invoices WHERE company_id = $1 AND parcel_order_number ~ $2
+         ) refs`,
+        [companyId, `^PCL-${datePart}-[0-9]{4,}$`]
+      );
+      const nextSeq = (parseInt(maxRes.rows[0]?.max_seq || '0', 10) || 0) + 1;
+      parcelOrderNumber = `PCL-${datePart}-${String(nextSeq).padStart(4, '0')}`;
     }
 
     const parcelLockHash = crypto.createHash('sha256').update(`${companyId}:parcel:${parcelOrderNumber}`).digest().readInt32BE(0);
@@ -803,7 +823,7 @@ async function createParcelKot(companyId, cashierId, payload = {}, idempotencyKe
         `SELECT fn_get_next_kot_sequence($1, 'PARCEL') AS seq`,
         [companyId]
       );
-      kotNumber = `KOT-PCL-${String(seqRes.rows[0].seq).padStart(5, '0')}`;
+      kotNumber = `KOT-P-${String(seqRes.rows[0].seq).padStart(5, '0')}`;
       const existingCheck = await client.query(
         `SELECT 1 FROM kots WHERE company_id = $1 AND kot_number = $2`,
         [companyId, kotNumber]

@@ -5,6 +5,8 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 /**
@@ -15,9 +17,11 @@ import java.util.UUID
 class AndroidTableAndKotEngine(
     private val driver: GatewaySqlDriver,
     private val billingEngine: AndroidBillingEngine,
-    private val inventoryEngine: AndroidInventoryEngine? = null
+    private val inventoryEngine: AndroidInventoryEngine? = null,
+    private val sequenceAllocator: GatewaySequenceAllocator = GatewaySequenceAllocator(driver)
 ) {
     private val writeMutex = Mutex()
+    private val istDateFmt = DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneId.of("Asia/Kolkata"))
 
     fun listTables(companyId: String): JSONArray {
         val tables = driver.query(
@@ -162,6 +166,7 @@ class AndroidTableAndKotEngine(
     ): JSONObject {
         AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "WAITER", "CASHIER"))
         val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+        val kotNumber = sequenceAllocator.allocateNextKotNumber(user.companyId, "DINE_IN")
         return writeMutex.withLock {
             driver.inImmediateTransaction {
                 val sessRows = driver.query("SELECT * FROM table_sessions WHERE id = ? AND company_id = ? AND closed_at IS NULL", arrayOf(sessionId, user.companyId))
@@ -174,9 +179,8 @@ class AndroidTableAndKotEngine(
 
                 val nowIso = Instant.now().toString()
                 val kotId = UUID.randomUUID().toString()
-                val kotNumber = "KOT-${ctx.gatewaySeries}-${System.currentTimeMillis()}"
                 driver.exec(
-                    "INSERT INTO kots (id, company_id, kot_number, cashier_id, table_session_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO kots (id, company_id, kot_number, cashier_id, table_session_id, order_type, created_at) VALUES (?, ?, ?, ?, ?, 'DINE_IN', ?)",
                     arrayOf(kotId, user.companyId, kotNumber, user.userId, sessionId, nowIso)
                 )
                 val kotItemsArr = JSONArray()
@@ -244,6 +248,7 @@ class AndroidTableAndKotEngine(
                         """.trimIndent(),
                         arrayOf(printJobId, user.companyId, kotId, resolvedPrinterId, JSONObject().apply {
                             put("type", "KOT")
+                            put("title", "KOT")
                             put("header", "Seri's Hub & 8it Cafe")
                             put("orderType", "DINE_IN")
                             if (sLabel != null) put("tableNumber", sLabel)
@@ -274,6 +279,7 @@ class AndroidTableAndKotEngine(
         AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "WAITER", "CASHIER"))
         if (items.isEmpty()) throw GatewaySecurityException("EMPTY_ITEMS", 400, "Order items are required.")
         val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+        val kotNumber = sequenceAllocator.allocateNextKotNumber(user.companyId, "DINE_IN")
 
         return writeMutex.withLock {
             driver.inImmediateTransaction {
@@ -282,9 +288,8 @@ class AndroidTableAndKotEngine(
 
                 val nowIso = Instant.now().toString()
                 val kotId = UUID.randomUUID().toString()
-                val kotNumber = "KOT-${ctx.gatewaySeries}-${System.currentTimeMillis()}"
                 driver.exec(
-                    "INSERT INTO kots (id, company_id, kot_number, cashier_id, table_session_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO kots (id, company_id, kot_number, cashier_id, table_session_id, order_type, created_at) VALUES (?, ?, ?, ?, ?, 'DINE_IN', ?)",
                     arrayOf(kotId, user.companyId, kotNumber, user.userId, sessionId, nowIso)
                 )
 
@@ -358,6 +363,7 @@ class AndroidTableAndKotEngine(
                         """.trimIndent(),
                         arrayOf(pjId, user.companyId, kotId, resolvedPrinterId, JSONObject().apply {
                             put("type", "KOT")
+                            put("title", "KOT")
                             put("header", "Seri's Hub & 8it Cafe")
                             put("orderType", "DINE_IN")
                             if (sLabel != null) put("tableNumber", sLabel)
@@ -800,8 +806,12 @@ class AndroidTableAndKotEngine(
         items: List<BillingLineItemInput>,
         customerName: String? = null,
         printerId: String? = null,
-        idempotencyKey: String? = null
+        idempotencyKey: String? = null,
+        existingParcelOrderNumber: String? = null
     ): JSONObject {
+        val dateKey = istDateFmt.format(Instant.now())
+        val parcelOrderNumber = existingParcelOrderNumber?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            ?: sequenceAllocator.allocateNextParcelNumber(user.companyId, dateKey)
         val invoiceRes = billingEngine.createAndCheckoutInvoice(
             user = user,
             items = items,
@@ -809,22 +819,23 @@ class AndroidTableAndKotEngine(
             orderType = "PARCEL",
             customerName = customerName,
             printerId = null,
-            idempotencyKey = idempotencyKey
+            idempotencyKey = idempotencyKey,
+            parcelOrderNumber = parcelOrderNumber
         )
         val invoiceId = invoiceRes.getString("invoiceId")
         val invoiceNumber = invoiceRes.getString("invoiceNumber")
+        val kotNumber = sequenceAllocator.allocateNextKotNumber(user.companyId, "PARCEL")
         return writeMutex.withLock {
             driver.inImmediateTransaction {
                 val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
                 val nowIso = Instant.now().toString()
                 val kotId = UUID.randomUUID().toString()
-                val kotNumber = "KOT-P-${System.currentTimeMillis().toString().takeLast(6)}"
                 driver.exec(
                     """
-                    INSERT INTO kots (id, company_id, kot_number, cashier_id, invoice_id, table_session_id, is_reprint, created_at)
-                    VALUES (?, ?, ?, ?, ?, NULL, 0, ?)
+                    INSERT INTO kots (id, company_id, kot_number, cashier_id, invoice_id, table_session_id, order_type, parcel_order_number, is_reprint, created_at)
+                    VALUES (?, ?, ?, ?, ?, NULL, 'PARCEL', ?, 0, ?)
                     """.trimIndent(),
-                    arrayOf(kotId, user.companyId, kotNumber, user.userId, invoiceId, nowIso)
+                    arrayOf(kotId, user.companyId, kotNumber, user.userId, invoiceId, parcelOrderNumber, nowIso)
                 )
                 val invItems = driver.query("SELECT * FROM invoice_items WHERE invoice_id = ?", arrayOf(invoiceId))
                 val pjItems = JSONArray()
@@ -853,13 +864,14 @@ class AndroidTableAndKotEngine(
                     val pjId = UUID.randomUUID().toString()
                     val pjPayload = JSONObject().apply {
                         put("type", "KOT")
+                        put("title", "KOT")
                         put("header", "Seri's Hub & 8it Cafe")
                         put("orderType", "PARCEL")
                         put("kotId", kotId)
                         put("kotNumber", kotNumber)
                         put("invoiceId", invoiceId)
                         put("invoiceNumber", invoiceNumber)
-                        put("parcelOrderNumber", invoiceNumber)
+                        put("parcelOrderNumber", parcelOrderNumber)
                         put("cashierName", user.fullName)
                         put("createdAt", nowIso)
                         if (!customerName.isNullOrBlank()) put("customerName", customerName.trim())
@@ -875,6 +887,8 @@ class AndroidTableAndKotEngine(
                 }
                 invoiceRes.put("kotId", kotId)
                 invoiceRes.put("kotNumber", kotNumber)
+                invoiceRes.put("parcelOrderNumber", parcelOrderNumber)
+                invoiceRes.put("parcel_order_number", parcelOrderNumber)
                 invoiceRes.put("printEnqueued", resolvedPrinterId != null)
                 invoiceRes
             }

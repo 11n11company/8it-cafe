@@ -870,6 +870,33 @@ object GatewayMigrations {
             statements = listOf(
                 "ALTER TABLE print_jobs ADD COLUMN last_error TEXT"
             )
+        ),
+        GatewayMigration(
+            version = 11,
+            name = "011_sequential_parcel_and_kot_sequences",
+            statements = listOf(
+                "UPDATE gateway_state SET gateway_series = 'G1' WHERE gateway_series IS NULL OR TRIM(gateway_series) = '' OR LOWER(TRIM(gateway_series)) = 'null'",
+                "ALTER TABLE invoices ADD COLUMN parcel_order_number TEXT",
+                "ALTER TABLE kots ADD COLUMN parcel_order_number TEXT",
+                "ALTER TABLE kots ADD COLUMN order_type TEXT",
+                """
+                CREATE TABLE IF NOT EXISTS gateway_daily_sequences (
+                    company_id TEXT NOT NULL,
+                    seq_type TEXT NOT NULL,
+                    date_key TEXT NOT NULL,
+                    last_seq INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (company_id, seq_type, date_key)
+                )
+                """.trimIndent(),
+                """
+                CREATE TABLE IF NOT EXISTS gateway_kot_sequences (
+                    company_id TEXT NOT NULL,
+                    kot_prefix TEXT NOT NULL,
+                    last_seq INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (company_id, kot_prefix)
+                )
+                """.trimIndent()
+            )
         )
     )
 
@@ -915,26 +942,106 @@ class GatewaySequenceAllocator(private val driver: GatewaySqlDriver) {
         gatewaySeries: String,
         dateKey: String
     ): String = writeMutex.withLock {
+        val cleanSeries = gatewaySeries.trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) } ?: "G1"
         driver.inImmediateTransaction {
-            val rows = driver.query(
-                "SELECT last_seq FROM gateway_invoice_sequences WHERE company_id = ? AND gateway_series = ? AND date_key = ?",
-                arrayOf(companyId, gatewaySeries, dateKey)
+            val seqRows = driver.query(
+                "SELECT COALESCE(MAX(last_seq), 0) AS max_seq FROM gateway_invoice_sequences WHERE company_id = ? AND date_key = ?",
+                arrayOf(companyId, dateKey)
             )
-            val nextSeq = if (rows.isEmpty()) {
-                driver.exec(
-                    "INSERT INTO gateway_invoice_sequences (company_id, gateway_series, date_key, last_seq) VALUES (?, ?, ?, 1)",
-                    arrayOf(companyId, gatewaySeries, dateKey)
-                )
-                1L
-            } else {
-                val next = ((rows[0]["last_seq"] as Number).toLong()) + 1L
-                driver.exec(
-                    "UPDATE gateway_invoice_sequences SET last_seq = ? WHERE company_id = ? AND gateway_series = ? AND date_key = ?",
-                    arrayOf(next, companyId, gatewaySeries, dateKey)
-                )
-                next
+            var maxSeq = (seqRows.firstOrNull()?.get("max_seq") as? Number)?.toLong() ?: 0L
+
+            val existingInvoices = driver.query(
+                "SELECT invoice_number FROM invoices WHERE company_id = ? AND (invoice_number LIKE ? OR invoice_number LIKE ?)",
+                arrayOf(companyId, "INV-$dateKey-%", "INV-%-$dateKey-%")
+            )
+            for (r in existingInvoices) {
+                val invNo = (r["invoice_number"] as? String) ?: continue
+                val suffix = invNo.substringAfterLast('-', "").toLongOrNull() ?: continue
+                if (suffix > maxSeq) maxSeq = suffix
             }
-            "INV-$gatewaySeries-$dateKey-${nextSeq.toString().padStart(5, '0')}"
+
+            val nextSeq = maxSeq + 1L
+            driver.upsert(
+                table = "gateway_invoice_sequences",
+                whereClause = "company_id = ? AND gateway_series = ? AND date_key = ?",
+                whereArgs = arrayOf(companyId, cleanSeries, dateKey),
+                insertSql = "INSERT INTO gateway_invoice_sequences (company_id, gateway_series, date_key, last_seq) VALUES (?, ?, ?, ?)",
+                insertArgs = arrayOf(companyId, cleanSeries, dateKey, nextSeq),
+                updateSql = "UPDATE gateway_invoice_sequences SET last_seq = ? WHERE company_id = ? AND gateway_series = ? AND date_key = ?",
+                updateArgs = arrayOf(nextSeq, companyId, cleanSeries, dateKey)
+            )
+            "INV-$dateKey-${nextSeq.toString().padStart(5, '0')}"
+        }
+    }
+
+    suspend fun allocateNextParcelNumber(
+        companyId: String,
+        dateKey: String
+    ): String = writeMutex.withLock {
+        driver.inImmediateTransaction {
+            val seqRows = driver.query(
+                "SELECT last_seq FROM gateway_daily_sequences WHERE company_id = ? AND seq_type = 'PARCEL' AND date_key = ?",
+                arrayOf(companyId, dateKey)
+            )
+            var maxSeq = (seqRows.firstOrNull()?.get("last_seq") as? Number)?.toLong() ?: 0L
+
+            val invRefs = driver.query(
+                "SELECT parcel_order_number AS ref FROM invoices WHERE company_id = ? AND parcel_order_number LIKE ? UNION ALL SELECT parcel_order_number AS ref FROM kots WHERE company_id = ? AND parcel_order_number LIKE ?",
+                arrayOf(companyId, "PCL-$dateKey-%", companyId, "PCL-$dateKey-%")
+            )
+            for (r in invRefs) {
+                val ref = (r["ref"] as? String) ?: continue
+                val suffix = ref.substringAfterLast('-', "").toLongOrNull() ?: continue
+                if (suffix > maxSeq) maxSeq = suffix
+            }
+
+            val nextSeq = maxSeq + 1L
+            driver.upsert(
+                table = "gateway_daily_sequences",
+                whereClause = "company_id = ? AND seq_type = 'PARCEL' AND date_key = ?",
+                whereArgs = arrayOf(companyId, dateKey),
+                insertSql = "INSERT INTO gateway_daily_sequences (company_id, seq_type, date_key, last_seq) VALUES (?, 'PARCEL', ?, ?)",
+                insertArgs = arrayOf(companyId, dateKey, nextSeq),
+                updateSql = "UPDATE gateway_daily_sequences SET last_seq = ? WHERE company_id = ? AND seq_type = 'PARCEL' AND date_key = ?",
+                updateArgs = arrayOf(nextSeq, companyId, dateKey)
+            )
+            "PCL-$dateKey-${nextSeq.toString().padStart(4, '0')}"
+        }
+    }
+
+    suspend fun allocateNextKotNumber(
+        companyId: String,
+        orderType: String
+    ): String = writeMutex.withLock {
+        val kotPrefix = if (orderType.equals("PARCEL", ignoreCase = true)) "KOT-P" else "KOT-D"
+        driver.inImmediateTransaction {
+            val seqRows = driver.query(
+                "SELECT last_seq FROM gateway_kot_sequences WHERE company_id = ? AND kot_prefix = ?",
+                arrayOf(companyId, kotPrefix)
+            )
+            var maxSeq = (seqRows.firstOrNull()?.get("last_seq") as? Number)?.toLong() ?: 0L
+
+            val existingKots = driver.query(
+                "SELECT kot_number FROM kots WHERE company_id = ? AND kot_number LIKE ?",
+                arrayOf(companyId, "$kotPrefix-%")
+            )
+            for (r in existingKots) {
+                val kn = (r["kot_number"] as? String) ?: continue
+                val suffix = kn.removePrefix("$kotPrefix-").toLongOrNull() ?: continue
+                if (suffix > maxSeq) maxSeq = suffix
+            }
+
+            val nextSeq = maxSeq + 1L
+            driver.upsert(
+                table = "gateway_kot_sequences",
+                whereClause = "company_id = ? AND kot_prefix = ?",
+                whereArgs = arrayOf(companyId, kotPrefix),
+                insertSql = "INSERT INTO gateway_kot_sequences (company_id, kot_prefix, last_seq) VALUES (?, ?, ?)",
+                insertArgs = arrayOf(companyId, kotPrefix, nextSeq),
+                updateSql = "UPDATE gateway_kot_sequences SET last_seq = ? WHERE company_id = ? AND kot_prefix = ?",
+                updateArgs = arrayOf(nextSeq, companyId, kotPrefix)
+            )
+            "$kotPrefix-${nextSeq.toString().padStart(5, '0')}"
         }
     }
 }

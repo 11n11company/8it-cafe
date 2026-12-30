@@ -1310,7 +1310,7 @@ async function sendKotForTableSession(companyId, sessionId, waiterId, idempotenc
         `SELECT fn_get_next_kot_sequence($1, 'DINE_IN') AS seq`,
         [companyId]
       );
-      kotNumber = `KOT-T${session.table_number}-B${batchNumber}-${String(seqRes.rows[0].seq).padStart(4, '0')}`;
+      kotNumber = `KOT-D-${String(seqRes.rows[0].seq).padStart(5, '0')}`;
       const existingCheck = await dbClient.query(
         `SELECT 1 FROM kots WHERE company_id = $1 AND kot_number = $2`,
         [companyId, kotNumber]
