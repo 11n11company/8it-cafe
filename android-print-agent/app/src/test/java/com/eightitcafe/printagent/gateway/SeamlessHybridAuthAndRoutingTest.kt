@@ -1189,6 +1189,7 @@ class SeamlessHybridAuthAndRoutingTest {
         assertEquals(200, pk2Code)
         val pk2Data = JSONObject(pk2Body).getJSONObject("data")
         assertEquals(parcelRef, pk2Data.getString("parcelOrderNumber"))
+        assertEquals(pk1Data.getString("invoiceNumber"), pk2Data.getString("invoiceNumber"))
         val kot2Num = pk2Data.getString("kotNumber")
         assertTrue(kot2Num.matches(Regex("^KOT-P-\\d{8}-\\d{5}$")))
         assertTrue(kot2Num != kot1Num)

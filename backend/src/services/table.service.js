@@ -1300,31 +1300,10 @@ async function sendKotForTableSession(companyId, sessionId, waiterId, idempotenc
     const batchNumber = parseInt(batchRes.rows[0].next_batch, 10);
     const isAdditional = batchNumber > 1;
 
-    // 8. Generate concurrency-safe distinct Dine-In KOT number (Finding 10)
+    // 8. Generate concurrency-safe distinct daily Dine-In KOT number (Finding 10)
     const kotId = crypto.randomUUID();
-    let kotNumber;
-    let attempts = 0;
-    while (attempts < 10) {
-      attempts++;
-      const seqRes = await dbClient.query(
-        `SELECT fn_get_next_kot_sequence($1, 'DINE_IN') AS seq`,
-        [companyId]
-      );
-      const kotDatePart = new Intl.DateTimeFormat('en-CA', {
-        timeZone: process.env.STORE_TIMEZONE || 'Asia/Kolkata',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit'
-      }).format(new Date()).replace(/-/g, '');
-      kotNumber = `KOT-D-${kotDatePart}-${String(seqRes.rows[0].seq).padStart(5, '0')}`;
-      const existingCheck = await dbClient.query(
-        `SELECT 1 FROM kots WHERE company_id = $1 AND kot_number = $2`,
-        [companyId, kotNumber]
-      );
-      if (existingCheck.rows.length === 0) {
-        break;
-      }
-    }
+    const { generateDailyKotNumber } = require('./kot.service');
+    const kotNumber = await generateDailyKotNumber(dbClient, companyId, 'DINE_IN');
     const waiterName = session.waiter_name || session.waiter_username || 'Staff';
 
     // 9. Insert KOT record with is_additional flag

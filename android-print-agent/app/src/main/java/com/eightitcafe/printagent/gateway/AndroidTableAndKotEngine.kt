@@ -810,18 +810,34 @@ class AndroidTableAndKotEngine(
         existingParcelOrderNumber: String? = null
     ): JSONObject {
         val dateKey = istDateFmt.format(Instant.now())
-        val parcelOrderNumber = existingParcelOrderNumber?.trim()?.takeIf { it.matches(Regex("^PCL-\\d{8}-\\d{4,}$")) }
+        val validExistingParcel = existingParcelOrderNumber?.trim()?.takeIf { it.matches(Regex("^PCL-\\d{8}-\\d{4,}$")) }
+        val parcelOrderNumber = validExistingParcel
             ?: sequenceAllocator.allocateNextParcelNumber(user.companyId, dateKey)
-        val invoiceRes = billingEngine.createAndCheckoutInvoice(
-            user = user,
-            items = items,
-            tenders = emptyList(),
-            orderType = "PARCEL",
-            customerName = customerName,
-            printerId = null,
-            idempotencyKey = idempotencyKey,
-            parcelOrderNumber = parcelOrderNumber
-        )
+        val existingOpenInv = if (validExistingParcel != null) {
+            driver.query(
+                "SELECT id, invoice_number FROM invoices WHERE company_id = ? AND parcel_order_number = ? AND payment_status != 'PAID' ORDER BY created_at DESC LIMIT 1",
+                arrayOf(user.companyId, validExistingParcel)
+            ).firstOrNull()
+        } else null
+        val invoiceRes = if (existingOpenInv != null) {
+            JSONObject().apply {
+                put("invoiceId", existingOpenInv["id"])
+                put("invoiceNumber", existingOpenInv["invoice_number"])
+                put("parcelOrderNumber", validExistingParcel)
+                put("parcel_order_number", validExistingParcel)
+            }
+        } else {
+            billingEngine.createAndCheckoutInvoice(
+                user = user,
+                items = items,
+                tenders = emptyList(),
+                orderType = "PARCEL",
+                customerName = customerName,
+                printerId = null,
+                idempotencyKey = idempotencyKey,
+                parcelOrderNumber = parcelOrderNumber
+            )
+        }
         val invoiceId = invoiceRes.getString("invoiceId")
         val invoiceNumber = invoiceRes.getString("invoiceNumber")
         val kotNumber = sequenceAllocator.allocateNextKotNumber(user.companyId, "PARCEL", dateKey)
