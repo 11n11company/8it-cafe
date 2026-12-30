@@ -1110,7 +1110,21 @@ class GatewayKtorServer(
                 }
                 get("/api/v1/inventory/cashier/context") {
                     withAuthed(call) { user ->
-                        val items = driver.query("SELECT * FROM inventory_items WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
+                        val items = driver.query(
+                            """
+                            SELECT ii.*,
+                                   '' AS uom_code,
+                                   '' AS uom_name,
+                                   ROUND(COALESCE(SUM(sb.quantity_on_hand_millis), 0) / 1000.0, 3) AS total_on_hand,
+                                   ROUND(COALESCE(SUM(sb.reserved_quantity_millis), 0) / 1000.0, 3) AS total_reserved,
+                                   ROUND(COALESCE(ii.minimum_stock_millis, 0) / 1000.0, 3) AS minimum_stock
+                            FROM inventory_items ii
+                            LEFT JOIN stock_balances sb ON sb.inventory_item_id = ii.id AND sb.company_id = ii.company_id
+                            WHERE ii.company_id = ? AND ii.is_active = 1
+                            GROUP BY ii.id
+                            """.trimIndent(),
+                            arrayOf(user.companyId)
+                        )
                         val locs = driver.query("SELECT * FROM stock_locations WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
                         val suppliers = driver.query("SELECT * FROM suppliers WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
                         val uoms = driver.query("SELECT * FROM units_of_measurement WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
@@ -1128,36 +1142,99 @@ class GatewayKtorServer(
                 post("/api/v1/inventory/wastage-adjustments") {
                     withAuthed(call) { user ->
                         val body = JSONObject(call.receiveText())
-                        val deltaMillis = if (body.has("deltaMillis")) body.getLong("deltaMillis") else -(kotlin.math.abs(body.getDouble("quantity") * 1000.0)).toLong()
-                        val data = inventoryEngine.recordStockMovement(
-                            user = user,
-                            inventoryItemId = body.getString("inventoryItemId"),
-                            locationId = body.getString("locationId"),
-                            movementType = body.optString("movementType", "WASTAGE"),
-                            deltaMillis = deltaMillis,
-                            unitCostMicros = body.optLong("unitCostMicros", 0L)
-                        )
-                        publishCommittedEvent(user.companyId, "inventory.updated", data)
-                        data
+                        val defaultLoc = driver.query("SELECT id FROM stock_locations WHERE company_id = ? AND is_active = 1 LIMIT 1", arrayOf(user.companyId))
+                            .firstOrNull()?.get("id")?.toString() ?: ""
+                        val locationId = body.optString("locationId", "").ifBlank { defaultLoc }
+                        val results = JSONArray()
+                        if (body.has("items")) {
+                            val arr = body.getJSONArray("items")
+                            for (i in 0 until arr.length()) {
+                                val it = arr.getJSONObject(i)
+                                val deltaMillis = if (it.has("deltaMillis")) it.getLong("deltaMillis") else -(kotlin.math.abs(it.optDouble("quantity", 0.0) * 1000.0)).toLong()
+                                results.put(inventoryEngine.recordStockMovement(
+                                    user = user,
+                                    inventoryItemId = it.getString("inventoryItemId"),
+                                    locationId = locationId,
+                                    movementType = body.optString("adjustmentType", body.optString("movementType", "WASTAGE")),
+                                    deltaMillis = deltaMillis,
+                                    unitCostMicros = it.optLong("unitCostMicros", 0L)
+                                ))
+                            }
+                        } else {
+                            val deltaMillis = if (body.has("deltaMillis")) body.getLong("deltaMillis") else -(kotlin.math.abs(body.getDouble("quantity") * 1000.0)).toLong()
+                            results.put(inventoryEngine.recordStockMovement(
+                                user = user,
+                                inventoryItemId = body.getString("inventoryItemId"),
+                                locationId = locationId,
+                                movementType = body.optString("movementType", "WASTAGE"),
+                                deltaMillis = deltaMillis,
+                                unitCostMicros = body.optLong("unitCostMicros", 0L)
+                            ))
+                        }
+                        val out = if (results.length() == 1) results.getJSONObject(0) else JSONObject().put("items", results)
+                        publishCommittedEvent(user.companyId, "inventory.updated", out)
+                        out
+                    }
+                }
+                post("/api/v1/inventory/stock-counts/submit") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        val defaultLoc = driver.query("SELECT id FROM stock_locations WHERE company_id = ? AND is_active = 1 LIMIT 1", arrayOf(user.companyId))
+                            .firstOrNull()?.get("id")?.toString() ?: ""
+                        val locationId = body.optString("locationId", "").ifBlank { defaultLoc }
+                        val lines = body.optJSONArray("lines") ?: JSONArray()
+                        val recorded = JSONArray()
+                        for (i in 0 until lines.length()) {
+                            val ln = lines.getJSONObject(i)
+                            val itemId = ln.getString("inventoryItemId")
+                            val actualMillis = (ln.getDouble("countedQuantity") * 1000.0).toLong()
+                            val curMillis = ((driver.query(
+                                "SELECT COALESCE(quantity_on_hand_millis, 0) AS q FROM stock_balances WHERE company_id = ? AND inventory_item_id = ? AND location_id = ?",
+                                arrayOf(user.companyId, itemId, locationId)
+                            ).firstOrNull()?.get("q") as? Number)?.toLong()) ?: 0L
+                            val diffMillis = actualMillis - curMillis
+                            if (diffMillis != 0L) {
+                                recorded.put(inventoryEngine.recordStockMovement(
+                                    user = user,
+                                    inventoryItemId = itemId,
+                                    locationId = locationId,
+                                    movementType = "CYCLE_COUNT",
+                                    deltaMillis = diffMillis,
+                                    unitCostMicros = 0L
+                                ))
+                            }
+                        }
+                        val resObj = JSONObject().apply {
+                            put("submitted", true)
+                            put("adjustedCount", recorded.length())
+                        }
+                        publishCommittedEvent(user.companyId, "inventory.updated", resObj)
+                        resObj
                     }
                 }
                 post("/api/v1/inventory/purchases") {
                     withAuthed(call) { user ->
                         val body = JSONObject(call.receiveText())
+                        val defaultLoc = driver.query("SELECT id FROM stock_locations WHERE company_id = ? AND is_active = 1 LIMIT 1", arrayOf(user.companyId))
+                            .firstOrNull()?.get("id")?.toString() ?: ""
+                        val locationId = body.optString("locationId", "").ifBlank { defaultLoc }
+                        val supplierId = body.optString("supplierId", "").ifBlank { "DIRECT" }
                         val itemsArr = body.getJSONArray("items")
                         val items = (0 until itemsArr.length()).map { i ->
                             val o = itemsArr.getJSONObject(i)
-                            val qtyMillis = if (o.has("quantityOrderedMillis")) o.getLong("quantityOrderedMillis") else (o.getDouble("qtyBase") * 1000.0).toLong()
+                            val rawQty = if (o.has("qtyBase")) o.getDouble("qtyBase") else o.optDouble("quantity", 0.0)
+                            val qtyMillis = if (o.has("quantityOrderedMillis")) o.getLong("quantityOrderedMillis") else (rawQty * 1000.0).toLong()
                             val recMillis = if (o.has("quantityReceivedMillis")) o.getLong("quantityReceivedMillis") else qtyMillis
-                            val costMicros = if (o.has("unitCostMicros")) o.getLong("unitCostMicros") else o.optLong("unitCostPaise", 0L) * 100L
+                            val costMicros = if (o.has("unitCostMicros")) o.getLong("unitCostMicros") else if (o.has("unitCostPaise")) o.getLong("unitCostPaise") * 100L else (o.optDouble("unitCost", 0.0) * 1000000.0).toLong()
                             PurchaseLineInput(o.getString("inventoryItemId"), qtyMillis, recMillis, costMicros)
                         }
+                        val receiveNow = if (body.has("receiveNow")) body.getBoolean("receiveNow") else body.optString("status", "RECEIVED") == "RECEIVED"
                         val data = supplierAndExpenseEngine.createAndReceivePurchase(
                             user = user,
-                            supplierId = body.getString("supplierId"),
-                            locationId = body.getString("locationId"),
+                            supplierId = supplierId,
+                            locationId = locationId,
                             lines = items,
-                            receiveNow = body.optBoolean("receiveNow", true)
+                            receiveNow = receiveNow
                         )
                         publishCommittedEvent(user.companyId, "inventory.updated", data)
                         data

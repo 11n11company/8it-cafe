@@ -1164,6 +1164,14 @@ export const api = {
       request('/inventory/shortage-policy', { method: 'PATCH', body: data }),
     listReservations: () => request('/inventory/reservations'),
     listAlerts: () => request('/inventory/reports/low-stock'),
+    getLowStockReport: () => request('/inventory/reports/low-stock'),
+    getOutOfStockReport: () => request('/inventory/reports/out-of-stock'),
+    getWastageReport: (params = {}) => {
+      const q = new URLSearchParams(params);
+      const qs = q.toString();
+      return request(`/inventory/reports/wastage${qs ? `?${qs}` : ''}`);
+    },
+    getValuationReport: () => request('/inventory/reports/valuation'),
     listHistory: (params = {}) => {
       const q = new URLSearchParams(params);
       return request(`/inventory/movements?${q.toString()}`);

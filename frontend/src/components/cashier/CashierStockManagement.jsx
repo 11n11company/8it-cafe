@@ -7,9 +7,9 @@ import { useRealtime } from '../../context/RealtimeContext';
 import { api } from '../../services/api';
 
 const TABS = [
-  { id: 'receive', label: 'Stock Received' },
+  { id: 'receive', label: 'Add Stock' },
   { id: 'current', label: 'Current Stock' },
-  { id: 'count', label: 'Physical Stock Count' },
+  { id: 'count', label: 'Daily Stock Check' },
   { id: 'wastage', label: 'Record Wastage' },
   { id: 'alerts', label: 'Low-Stock Alerts' }
 ];
@@ -163,15 +163,24 @@ export function CashierStockManagement() {
   };
 
   const selectedCountItem = ctx.items.find((i) => i.id === countForm.inventoryItemId);
+  const countExpected = Number(selectedCountItem?.total_on_hand || 0);
+  const countHasVal = countForm.countedQuantity !== '' && countForm.countedQuantity !== null;
+  const countDiff = countHasVal ? Number(countForm.countedQuantity) - countExpected : null;
+  const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
 
   return (
     <div style={{ padding: '20px', maxWidth: '1100px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
         <div>
           <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 700 }}>Stock Management</h2>
-          <p className="text-xs text-muted" style={{ margin: '2px 0 0' }}>Daily stock receiving, physical counts, wastage reporting, and low-stock alerts.</p>
+          <p className="text-xs text-muted" style={{ margin: '2px 0 0' }}>Add purchased stock, check physical quantities, record wastage, and view low-stock alerts.</p>
         </div>
-        <Button size="sm" variant="secondary" onClick={loadContext} disabled={loading}>Refresh</Button>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <Badge variant={isOffline ? 'warning' : 'success'}>
+            {isOffline ? 'Saved locally — awaiting sync' : 'Synced'}
+          </Badge>
+          <Button size="sm" variant="secondary" onClick={loadContext} disabled={loading}>Refresh</Button>
+        </div>
       </div>
 
       {error && <Alert type="danger" message={error} onClose={() => setError(null)} />}
@@ -274,7 +283,12 @@ export function CashierStockManagement() {
               {ctx.items.map((it) => <option key={it.id} value={it.id}>{it.name}</option>)}
             </select>
             <div className="input" style={{ display: 'flex', alignItems: 'center', background: 'var(--bg-subtle, #f9fafb)' }}>
-              Expected: <strong style={{ marginLeft: '6px' }}>{selectedCountItem ? `${Number(selectedCountItem.total_on_hand || 0).toFixed(2)} ${selectedCountItem.uom_code}` : '—'}</strong>
+              Expected: <strong style={{ marginLeft: '6px' }}>{selectedCountItem ? `${countExpected.toFixed(2)} ${selectedCountItem.uom_code || ''}` : '—'}</strong>
+              {countDiff !== null && (
+                <span style={{ marginLeft: '10px', fontWeight: 700, color: countDiff < 0 ? 'var(--color-danger)' : (countDiff > 0 ? 'var(--color-success)' : 'inherit') }}>
+                  ({countDiff > 0 ? '+' : ''}{countDiff.toFixed(2)})
+                </span>
+              )}
             </div>
             <input className="input" type="number" step="0.01" placeholder="Actual Counted Qty *" value={countForm.countedQuantity} onChange={(e) => setCountForm({ ...countForm, countedQuantity: e.target.value })} required />
             <input className="input" placeholder="Variance Reason *" value={countForm.reason} onChange={(e) => setCountForm({ ...countForm, reason: e.target.value })} required />

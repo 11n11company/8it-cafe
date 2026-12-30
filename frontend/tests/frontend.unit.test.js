@@ -2125,7 +2125,7 @@ describe('Frontend POS & Administration Interface Tests', () => {
 
       assert.ok(opsCode.includes('Opening Stock Initialization') && opsCode.includes('Supplier Management'), 'Admin stock ops includes opening stock and suppliers');
       assert.ok(opsCode.includes('Complete Costing') && opsCode.includes('reviewStockCount'), 'Admin stock ops includes missing costing and count review');
-      assert.ok(cashCode.includes('Stock Received') && cashCode.includes('Physical Stock Count') && cashCode.includes('Record Wastage'), 'CashierStockManagement exposes daily stock tabs');
+      assert.ok(cashCode.includes('Add Stock') && cashCode.includes('Daily Stock Check') && cashCode.includes('Record Wastage'), 'CashierStockManagement exposes simplified daily stock tabs');
       assert.ok(hdrCode.includes('Stock Management') && appCode.includes('CashierStockManagement'), 'Cashier header and App wire Stock Management');
     });
 
