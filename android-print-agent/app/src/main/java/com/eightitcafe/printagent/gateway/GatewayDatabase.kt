@@ -854,6 +854,15 @@ object GatewayMigrations {
                 )
                 """.trimIndent()
             )
+        ),
+        GatewayMigration(
+            version = 9,
+            name = "009_company_receipt_metadata",
+            statements = listOf(
+                "ALTER TABLE gateway_state ADD COLUMN company_gstin TEXT",
+                "ALTER TABLE gateway_state ADD COLUMN company_address TEXT",
+                "ALTER TABLE invoices ADD COLUMN cashier_name TEXT"
+            )
         )
     )
 

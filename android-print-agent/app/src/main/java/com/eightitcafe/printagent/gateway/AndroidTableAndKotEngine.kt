@@ -227,6 +227,15 @@ class AndroidTableAndKotEngine(
                 ).firstOrNull()?.get("id") as? String)
                 var printJobId: String? = null
                 if (resolvedPrinterId != null) {
+                    val sLabel = (driver.query(
+                        """
+                        SELECT COALESCE(ts.group_label_snapshot, rt.table_number) AS tbl
+                        FROM table_sessions ts
+                        LEFT JOIN restaurant_tables rt ON rt.id = ts.table_id
+                        WHERE ts.id = ?
+                        """.trimIndent(),
+                        arrayOf(sessionId)
+                    ).firstOrNull()?.get("tbl") as? String)?.trim()?.ifBlank { null }
                     printJobId = UUID.randomUUID().toString()
                     driver.exec(
                         """
@@ -235,7 +244,12 @@ class AndroidTableAndKotEngine(
                         """.trimIndent(),
                         arrayOf(printJobId, user.companyId, kotId, resolvedPrinterId, JSONObject().apply {
                             put("type", "KOT")
+                            put("header", "Seri's Hub & 8it Cafe")
+                            put("orderType", "DINE_IN")
+                            if (sLabel != null) put("tableNumber", sLabel)
+                            if (user.roleCode == "WAITER") put("waiterName", user.fullName) else put("cashierName", user.fullName)
                             put("kotNumber", kotNumber)
+                            put("createdAt", nowIso)
                             put("items", kotItemsArr)
                         }.toString(), nowIso, nowIso)
                     )
@@ -327,6 +341,15 @@ class AndroidTableAndKotEngine(
                     arrayOf(user.companyId)
                 ).firstOrNull()?.get("id") as? String)
                 if (resolvedPrinterId != null) {
+                    val sLabel = (driver.query(
+                        """
+                        SELECT COALESCE(ts.group_label_snapshot, rt.table_number) AS tbl
+                        FROM table_sessions ts
+                        LEFT JOIN restaurant_tables rt ON rt.id = ts.table_id
+                        WHERE ts.id = ?
+                        """.trimIndent(),
+                        arrayOf(sessionId)
+                    ).firstOrNull()?.get("tbl") as? String)?.trim()?.ifBlank { null }
                     val pjId = UUID.randomUUID().toString()
                     driver.exec(
                         """
@@ -335,7 +358,12 @@ class AndroidTableAndKotEngine(
                         """.trimIndent(),
                         arrayOf(pjId, user.companyId, kotId, resolvedPrinterId, JSONObject().apply {
                             put("type", "KOT")
+                            put("header", "Seri's Hub & 8it Cafe")
+                            put("orderType", "DINE_IN")
+                            if (sLabel != null) put("tableNumber", sLabel)
+                            if (user.roleCode == "WAITER") put("waiterName", user.fullName) else put("cashierName", user.fullName)
                             put("kotNumber", kotNumber)
+                            put("createdAt", nowIso)
                             put("items", kotItemsArr)
                         }.toString(), nowIso, nowIso)
                     )
@@ -527,12 +555,30 @@ class AndroidTableAndKotEngine(
         user: GatewayAuthUser,
         sessionIds: List<String>,
         tenders: List<TenderInput>,
-        consolidatedLabel: String,
-        idempotencyKey: String? = null
+        consolidatedLabel: String? = null,
+        idempotencyKey: String? = null,
+        customerName: String? = null
     ): JSONObject {
         if (sessionIds.isEmpty()) throw GatewaySecurityException("EMPTY_SESSIONS", 400, "At least one session is required.")
         val items = mutableListOf<BillingLineItemInput>()
+        val tableLabels = mutableListOf<String>()
+        var sessionCustomerName: String? = null
         for (sid in sessionIds) {
+            val sMeta = driver.query(
+                """
+                SELECT COALESCE(ts.group_label_snapshot, rt.table_number) AS tbl, ts.customer_name
+                FROM table_sessions ts
+                LEFT JOIN restaurant_tables rt ON rt.id = ts.table_id
+                WHERE ts.id = ?
+                """.trimIndent(),
+                arrayOf(sid)
+            ).firstOrNull()
+            (sMeta?.get("tbl") as? String)?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }?.let {
+                if (!tableLabels.contains(it)) tableLabels.add(it)
+            }
+            if (sessionCustomerName == null) {
+                sessionCustomerName = (sMeta?.get("customer_name") as? String)?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            }
             val sItems = driver.query(
                 "SELECT product_id, (quantity - cancelled_quantity) AS net_qty FROM table_session_items WHERE session_id = ? AND (quantity - cancelled_quantity) > 0",
                 arrayOf(sid)
@@ -541,13 +587,19 @@ class AndroidTableAndKotEngine(
                 items.add(BillingLineItemInput(r["product_id"] as String, (r["net_qty"] as Number).toInt()))
             }
         }
+        val resolvedLabel = consolidatedLabel?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            ?: tableLabels.joinToString(", ").ifBlank { null }
+        val resolvedCustomer = customerName?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            ?: sessionCustomerName
         return billingEngine.createAndCheckoutInvoice(
             user = user,
             items = items,
             tenders = tenders,
             orderType = "DINE_IN",
+            tableSessionId = if (sessionIds.size == 1) sessionIds.first() else null,
+            customerName = resolvedCustomer,
             consolidatedSessionIds = sessionIds,
-            consolidatedLabel = consolidatedLabel,
+            consolidatedLabel = resolvedLabel,
             idempotencyKey = idempotencyKey
         )
     }
@@ -801,13 +853,16 @@ class AndroidTableAndKotEngine(
                     val pjId = UUID.randomUUID().toString()
                     val pjPayload = JSONObject().apply {
                         put("type", "KOT")
+                        put("header", "Seri's Hub & 8it Cafe")
                         put("orderType", "PARCEL")
                         put("kotId", kotId)
                         put("kotNumber", kotNumber)
                         put("invoiceId", invoiceId)
                         put("invoiceNumber", invoiceNumber)
-                        put("tableLabel", "PARCEL")
-                        if (!customerName.isNullOrBlank()) put("customerName", customerName)
+                        put("parcelOrderNumber", invoiceNumber)
+                        put("cashierName", user.fullName)
+                        put("createdAt", nowIso)
+                        if (!customerName.isNullOrBlank()) put("customerName", customerName.trim())
                         put("items", pjItems)
                     }
                     driver.exec(

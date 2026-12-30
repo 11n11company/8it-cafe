@@ -278,25 +278,59 @@ class LocalGatewayPrintBridge(
                 amount = o.optDouble("amount", 0.0)
             )
         }
+        fun optNonBlank(obj: JSONObject, vararg keys: String): String? {
+            for (k in keys) {
+                if (!obj.isNull(k)) {
+                    val v = obj.optString(k, "").trim()
+                    if (v.isNotEmpty() && !v.equals("null", ignoreCase = true)) return v
+                }
+            }
+            return null
+        }
+
+        val gwRow = driver.query("SELECT company_gstin, company_address FROM gateway_state WHERE id = 1").firstOrNull()
+        val gwGstin = (gwRow?.get("company_gstin") as? String)?.trim()?.ifBlank { null }
+        val gwAddress = (gwRow?.get("company_address") as? String)?.trim()?.ifBlank { null }
+
+        val rawTable = optNonBlank(payloadJson, "tableNumber", "tableLabel", "consolidated_label")
+            ?.replace(Regex("^Table\\s+", RegexOption.IGNORE_CASE), "")
+            ?.trim()
+            ?.ifBlank { null }
+        val isReprintFlag = payloadJson.optBoolean("isReprint", false)
+        val defaultTitle = if (jobType == "RECEIPT") {
+            if (isReprintFlag) "TAX INVOICE (DUPLICATE / REPRINT)" else "TAX INVOICE"
+        } else {
+            jobType
+        }
+
         val payload = PrintJobPayload(
-            title = payloadJson.optString("title", jobType),
-            header = payloadJson.optString("header", "8it Cafe"),
-            orderType = payloadJson.optString("orderType", payloadJson.optString("order_type", "DINE_IN")),
-            tableNumber = payloadJson.optString("tableLabel", payloadJson.optString("tableNumber", "")).ifBlank { null },
-            parcelOrderNumber = payloadJson.optString("parcelOrderNumber", "").ifBlank { null },
-            kotNumber = payloadJson.optString("kotNumber", "").ifBlank { null },
-            invoiceNumber = payloadJson.optString("invoiceNumber", payloadJson.optString("invoice_number", "")).ifBlank { null },
-            isReprint = payloadJson.optBoolean("isReprint", false),
+            title = optNonBlank(payloadJson, "title") ?: defaultTitle,
+            header = optNonBlank(payloadJson, "header") ?: "Seri's Hub & 8it Cafe",
+            orderType = optNonBlank(payloadJson, "orderType", "order_type") ?: "DINE_IN",
+            tableNumber = rawTable,
+            parcelOrderNumber = optNonBlank(payloadJson, "parcelOrderNumber"),
+            waiterName = optNonBlank(payloadJson, "waiterName"),
+            cashierName = optNonBlank(payloadJson, "cashierName", "cashier_name"),
+            kotNumber = optNonBlank(payloadJson, "kotNumber", "kot_number"),
+            invoiceNumber = optNonBlank(payloadJson, "invoiceNumber", "invoice_number"),
+            isReprint = isReprintFlag,
+            createdAt = optNonBlank(payloadJson, "createdAt", "created_at") ?: "",
             items = items,
-            subtotalGross = payloadJson.optDouble("subtotal", payloadJson.optDouble("subtotalGross", 0.0)),
+            gstin = optNonBlank(payloadJson, "gstin") ?: gwGstin ?: "32AAACA0000A1Z0",
+            address = optNonBlank(payloadJson, "address") ?: gwAddress ?: "Swagathamad Kottakkal Kerala",
+            subtotalGross = payloadJson.optDouble("subtotalGross", payloadJson.optDouble("subtotal", 0.0)),
+            totalDiscountAmount = payloadJson.optDouble("totalDiscountAmount", payloadJson.optDouble("discount_total", 0.0)),
             totalTaxableAmount = payloadJson.optDouble("totalTaxableAmount", payloadJson.optDouble("subtotal", 0.0)),
-            totalCgstAmount = payloadJson.optDouble("cgstTotal", payloadJson.optDouble("totalCgstAmount", 0.0)),
-            totalSgstAmount = payloadJson.optDouble("sgstTotal", payloadJson.optDouble("totalSgstAmount", 0.0)),
-            grandTotal = payloadJson.optDouble("grand_total", payloadJson.optDouble("grandTotal", 0.0)),
+            totalCgstAmount = payloadJson.optDouble("totalCgstAmount", payloadJson.optDouble("cgstTotal", 0.0)),
+            totalSgstAmount = payloadJson.optDouble("totalSgstAmount", payloadJson.optDouble("sgstTotal", 0.0)),
+            roundingAdjustment = payloadJson.optDouble("roundingAdjustment", 0.0),
+            grandTotal = payloadJson.optDouble("grandTotal", payloadJson.optDouble("grand_total", 0.0)),
             payments = payments,
-            cancellationReason = payloadJson.optString("reason", "").ifBlank { null },
-            reprintReason = payloadJson.optString("reprintReason", "").ifBlank { null },
-            customerName = payloadJson.optString("customer_name", payloadJson.optString("customerName", "")).ifBlank { null }
+            cancellationReason = optNonBlank(payloadJson, "reason"),
+            reprintReason = optNonBlank(payloadJson, "reprintReason"),
+            batchNumber = if (payloadJson.isNull("batchNumber")) null else payloadJson.optInt("batchNumber"),
+            isAdditional = payloadJson.optBoolean("isAdditional", false),
+            customerName = optNonBlank(payloadJson, "customerName", "customer_name")
         )
 
         return when (jobType) {

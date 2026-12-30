@@ -819,4 +819,134 @@ class SeamlessHybridAuthAndRoutingTest {
         val secondDrain = kotlinx.coroutines.runBlocking { bridge.drainPendingJobs(companyId) }
         assertEquals(0, secondDrain.size)
     }
+
+    @Test
+    fun receiptAndKotFormatMatchesApprovedEightItCafeLayout() {
+        // Seed company GSTIN & address in gateway_state and printers for KOT & Receipt
+        driver.exec(
+            "UPDATE gateway_state SET authority_mode = 'HYBRID_ACTIVE', company_gstin = '32AAACA0000A1Z0', company_address = 'Swagathamad Kottakkal Kerala' WHERE id = 1"
+        )
+        driver.exec(
+            "INSERT OR IGNORE INTO printers (id, company_id, printer_code, printer_name, printer_role, ip_address, port, is_active) VALUES ('pr-kot-1', ?, 'KOT1', 'Kitchen', 'KITCHEN_KOT', '192.168.1.8', 9100, 1)",
+            arrayOf(companyId)
+        )
+        driver.exec(
+            "INSERT OR IGNORE INTO printers (id, company_id, printer_code, printer_name, printer_role, ip_address, port, is_active) VALUES ('pr-rec-1', ?, 'REC1', 'Receipt', 'COUNTER_RECEIPT', '192.168.1.8', 9100, 1)",
+            arrayOf(companyId)
+        )
+        val (_, exBody) = postJson("/api/v1/auth/session-exchange", """{"cloudToken":"valid-cloud-cashier-jwt"}""")
+        val cashierToken = JSONObject(exBody).getJSONObject("data").getString("token")
+        val userFullName = driver.query("SELECT full_name FROM staff_offline_auth WHERE user_id = 'u-cashier'").firstOrNull()?.get("full_name") as? String ?: "Cashier One"
+
+        // Ensure a table exists
+        driver.exec(
+            "INSERT OR IGNORE INTO restaurant_tables (id, company_id, table_number, name, billing_group_count, is_active) VALUES ('t-5', ?, 5, 'Table 5', 1, 1)",
+            arrayOf(companyId)
+        )
+        driver.exec(
+            "INSERT OR IGNORE INTO table_billing_groups (id, company_id, table_id, group_index, display_label, is_active) VALUES ('bg-5', ?, 't-5', 1, 'Table 5', 1)",
+            arrayOf(companyId)
+        )
+
+        val simTransport = SimulatedPrinterTransport()
+        val bridge = LocalGatewayPrintBridge(
+            driver = driver,
+            printJobStore = InMemoryPrintJobStore(),
+            printerTransport = simTransport,
+            fallbackPrinterProvider = { role ->
+                com.eightitcafe.printagent.data.PrinterDeviceConfig(
+                    id = "local-$role",
+                    printerCode = "LOCAL-$role",
+                    displayName = "Unified $role",
+                    role = role,
+                    ipAddress = "192.168.1.8",
+                    port = 9100,
+                    isEnabled = true
+                )
+            }
+        )
+
+        // 1. Open Table 5 & send Dine-In KOT
+        val (openCode, openBody) = postJson(
+            "/api/v1/tables/t-5/open",
+            """{"billingGroupId":"bg-5","customerName":"Rahul"}""",
+            token = cashierToken
+        )
+        assertEquals(200, openCode)
+        val sessionId = JSONObject(openBody).getJSONObject("data").getString("sessionId")
+
+        val (kotCode, _) = postJson(
+            "/api/v1/tables/sessions/$sessionId/kot",
+            """{"items":[{"productId":"p1","quantity":2,"notes":"Less sugar"}]}""",
+            token = cashierToken
+        )
+        assertEquals(200, kotCode)
+
+        val kotOutcomes = kotlinx.coroutines.runBlocking { bridge.drainPendingJobs(companyId) }
+        assertTrue(kotOutcomes.isNotEmpty())
+        val kotText = simTransport.prints.last().text()
+        assertTrue("KOT must include Seri's Hub & 8it Cafe header", kotText.contains("Seri's Hub & 8it Cafe"))
+        assertTrue("KOT must NOT include brand labels", !kotText.contains("[ BRAND:"))
+        assertTrue("KOT must include TABLE: 5", kotText.contains("TABLE: 5"))
+        assertTrue("KOT must include actual staff name $userFullName", kotText.contains("CASHIER: $userFullName"))
+        assertTrue("KOT must not print Table: null", !kotText.contains("Table: null"))
+
+        // 2. Checkout Table 5 with Customer Name (2 x 160.00 + 5% GST = 336.00)
+        val (chkCode, chkBody) = postJson(
+            "/api/v1/tables/sessions/$sessionId/checkout",
+            """{"tenders":[{"payment_method":"CASH","amount":"336.00","tendered_amount":"336.00"}],"customerName":"Rahul"}""",
+            token = cashierToken,
+            idempKey = "idem-tbl5-chk"
+        )
+        assertEquals(200, chkCode)
+        val chkData = JSONObject(chkBody).getJSONObject("data")
+        assertEquals("PAID", chkData.getString("paymentStatus"))
+        val invoiceId = chkData.getString("id")
+
+        val recOutcomes = kotlinx.coroutines.runBlocking { bridge.drainPendingJobs(companyId) }
+        assertTrue(recOutcomes.isNotEmpty())
+        val recText = simTransport.prints.last().text()
+        assertTrue(recText.contains("Seri's Hub & 8it Cafe"))
+        assertTrue(recText.contains("TAX INVOICE"))
+        assertTrue(recText.contains("Swagathamad Kottakkal Kerala"))
+        assertTrue(recText.contains("GSTIN: 32AAACA0000A1Z0"))
+        assertTrue(recText.contains("DINE-IN (Table: 5)"))
+        assertTrue(recText.contains("CASHIER: $userFullName"))
+        assertTrue(recText.contains("CUSTOMER: Rahul"))
+        assertTrue(recText.contains("Please consume food within two hours."))
+        assertTrue(recText.contains("Thank you for visiting! Have a wonderful day."))
+        assertTrue(!recText.contains("INV-null"))
+        assertTrue(!recText.contains("Table: null"))
+        assertTrue(!recText.contains("[ BRAND:"))
+
+        // 3. Reprint preserves Customer Name, Cashier Name, Table 5, and Duplicate header
+        val (repCode, _) = postJson(
+            "/api/v1/billing/invoices/$invoiceId/print-receipt",
+            """{}""",
+            token = cashierToken
+        )
+        assertEquals(200, repCode)
+        val repOutcomes = kotlinx.coroutines.runBlocking { bridge.drainPendingJobs(companyId) }
+        assertTrue(repOutcomes.isNotEmpty())
+        val repText = simTransport.prints.last().text()
+        assertTrue(repText.contains("TAX INVOICE (DUPLICATE / REPRINT)"))
+        assertTrue(repText.contains("CUSTOMER: Rahul"))
+        assertTrue(repText.contains("DINE-IN (Table: 5)"))
+        assertTrue(repText.contains("CASHIER: $userFullName"))
+        assertTrue(repText.contains("GSTIN: 32AAACA0000A1Z0"))
+
+        // 4. Parcel checkout without customer name omits CUSTOMER line (1 x 160.00 + 5% GST = 168.00)
+        val (parcelCode, parcelBody) = postJson(
+            "/api/v1/billing/invoices",
+            """{"items":[{"productId":"p1","quantity":1}],"tenders":[{"payment_method":"CASH","amount":"168.00","tendered_amount":"168.00"}],"orderType":"PARCEL"}""",
+            token = cashierToken,
+            idempKey = "idem-parcel-no-cust"
+        )
+        assertEquals(200, parcelCode)
+        assertTrue(JSONObject(parcelBody).getBoolean("success"))
+        kotlinx.coroutines.runBlocking { bridge.drainPendingJobs(companyId) }
+        val parcelText = simTransport.prints.last().text()
+        assertTrue(parcelText.contains("PARCEL (Ref: "))
+        assertTrue(!parcelText.contains("CUSTOMER:"))
+    }
 }

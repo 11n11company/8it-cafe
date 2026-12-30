@@ -89,6 +89,7 @@ data class PrintJobPayload(
     val gstin: String? = null,
     val address: String? = null,
     val subtotalGross: Double = 0.0,
+    val totalDiscountAmount: Double = 0.0,
     val totalTaxableAmount: Double = 0.0,
     val totalCgstAmount: Double = 0.0,
     val totalSgstAmount: Double = 0.0,
@@ -148,7 +149,7 @@ data class PrintJobPayload(
 
             return PrintJobPayload(
                 title = json.optString("title", "PRINT TICKET"),
-                header = json.optString("header", "8itcafe & Seri's Hub"),
+                header = json.optString("header", "Seri's Hub & 8it Cafe"),
                 orderType = json.optString("orderType", "DINE_IN"),
                 tableNumber = if (json.isNull("tableNumber")) null else json.optString("tableNumber", null),
                 parcelOrderNumber = if (json.isNull("parcelOrderNumber")) null else json.optString("parcelOrderNumber", null),
@@ -162,6 +163,7 @@ data class PrintJobPayload(
                 gstin = if (json.isNull("gstin")) null else json.optString("gstin", null),
                 address = if (json.isNull("address")) null else json.optString("address", null),
                 subtotalGross = json.optDouble("subtotalGross", 0.0),
+                totalDiscountAmount = json.optDouble("totalDiscountAmount", 0.0),
                 totalTaxableAmount = json.optDouble("totalTaxableAmount", 0.0),
                 totalCgstAmount = json.optDouble("totalCgstAmount", 0.0),
                 totalSgstAmount = json.optDouble("totalSgstAmount", 0.0),

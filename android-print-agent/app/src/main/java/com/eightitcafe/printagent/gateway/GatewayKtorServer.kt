@@ -386,7 +386,11 @@ class GatewayKtorServer(
                         JSONObject().apply {
                             put("id", user.companyId)
                             put("outletId", user.outletId)
-                            put("name", gw?.get("company_name") ?: "8it Cafe")
+                            put("name", "Seri's Hub & 8it Cafe")
+                            put("legal_name", gw?.get("company_name") ?: "8itcafe")
+                            put("trade_name", gw?.get("company_name") ?: "8itcafe")
+                            put("gstin", gw?.get("company_gstin") ?: "32AAACA0000A1Z0")
+                            put("address_line1", gw?.get("company_address") ?: "Swagathamad Kottakkal Kerala")
                             put("mode", "LOCAL_GATEWAY")
                         }
                     }
@@ -782,7 +786,15 @@ class GatewayKtorServer(
                         val body = JSONObject(call.receiveText())
                         val tenders = parseTenders(body.getJSONArray("tenders"))
                         val sessionId = call.parameters["id"]!!
-                        val data = tableAndKotEngine.checkoutCombinedSessions(user, listOf(sessionId), tenders, body.optString("customerName", "Table Bill"), call.request.headers["X-Idempotency-Key"])
+                        val custName = if (!body.isNull("customerName")) body.optString("customerName", "").trim().ifBlank { null } else null
+                        val data = tableAndKotEngine.checkoutCombinedSessions(
+                            user = user,
+                            sessionIds = listOf(sessionId),
+                            tenders = tenders,
+                            consolidatedLabel = null,
+                            idempotencyKey = call.request.headers["X-Idempotency-Key"],
+                            customerName = custName
+                        )
                         drainPrints(user.companyId)
                         publishCommittedEvent(user.companyId, "invoice.created", data)
                         data

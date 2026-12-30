@@ -36,13 +36,15 @@ export function ReceiptContent({ invoice, company, isReprint: forceReprint = und
     invoice.company_gstin_snapshot ||
     invoice.companyGstinSnapshot ||
     invoice.company_gstin ||
+    invoice.gstin ||
     company?.gstin ||
     ''
   ).trim();
 
-  const defaultAddress = 'Swagathamad Kottakkal Malappuram Kerala';
+  const defaultAddress = 'Swagathamad Kottakkal Kerala';
   const rawAddressLine1 = (
     invoice.company_address_snapshot ||
+    invoice.address ||
     company?.address_line1 ||
     company?.addressLine1 ||
     ''
@@ -139,13 +141,13 @@ export function ReceiptContent({ invoice, company, isReprint: forceReprint = und
         <div className="receipt-meta-row">
           <span>Order Type: <strong>{orderTypeLabel}</strong></span>
           {isDineIn ? (
-            <span>Table: <strong>{invoice.table_number_snapshot || invoice.table_number || 'Dine-In'}</strong></span>
+            <span>Table: <strong>{invoice.table_number_snapshot || invoice.table_number || invoice.consolidated_label || 'Dine-In'}</strong></span>
           ) : (
             <span>Parcel Ref: <strong>{invoice.parcel_order_number || invoice.invoice_number}</strong></span>
           )}
         </div>
         <div className="receipt-meta-row">
-          <span>Cashier: <strong>{invoice.cashier_name_snapshot || invoice.created_by_name || 'Staff'}</strong></span>
+          <span>Cashier: <strong>{invoice.cashier_name_snapshot || invoice.cashier_name || invoice.created_by_name || 'Staff'}</strong></span>
         </div>
         {customerName && (
           <div className="receipt-meta-row receipt-meta-customer">

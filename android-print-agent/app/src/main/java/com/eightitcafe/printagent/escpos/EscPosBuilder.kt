@@ -248,7 +248,7 @@ class EscPosBuilder(
         val staffRole = if (payload.waiterName != null && payload.cashierName == null) "WAITER: $staffName" else "CASHIER: $staffName"
         line(staffRole)
 
-        val timeStr = SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.getDefault()).format(Date())
+        val timeStr = formatTimestamp(payload.createdAt)
         line("DATE: $timeStr")
 
         divider('-')
@@ -262,23 +262,14 @@ class EscPosBuilder(
         bold(false)
         divider('-')
 
-        // Group items by brand for kitchen clarity
-        val groupedByBrand = payload.items.groupBy { it.brandName.ifEmpty { "8BIT CAFE" } }
-
-        for ((brand, items) in groupedByBrand) {
-            bold(true)
-            line("[ BRAND: ${brand.uppercase(Locale.getDefault())} ]")
-            bold(false)
-
-            for (item in items) {
-                val qtyStr = "${item.quantity}".padEnd(if (is58mm) 5 else 8)
-                line("$qtyStr${item.itemName}")
-                if (!item.notes.isNullOrBlank()) {
-                    line("        * Note: ${item.notes.trim()} *")
-                }
+        for (item in payload.items) {
+            val qtyStr = "${item.quantity}".padEnd(if (is58mm) 5 else 8)
+            line("$qtyStr${item.itemName}")
+            if (!item.notes.isNullOrBlank()) {
+                line("        * Note: ${item.notes.trim()} *")
             }
-            divider('-')
         }
+        divider('-')
 
         alignCenter()
         val totalKitchenItems = payload.items.sumOf { it.quantity }
@@ -309,7 +300,7 @@ class EscPosBuilder(
         bold(false)
 
         val rawAddress = payload.address?.trim()
-        val defaultAddress = "Swagathamad Kottakkal Malappuram Kerala"
+        val defaultAddress = "Swagathamad Kottakkal Kerala"
         val addressToPrint = if (rawAddress.isNullOrBlank() || rawAddress.contains("Main Street", ignoreCase = true)) {
             defaultAddress
         } else {
@@ -323,7 +314,7 @@ class EscPosBuilder(
         divider('-')
 
         alignLeft()
-        val dateFormatted = SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.getDefault()).format(Date())
+        val dateFormatted = formatTimestamp(payload.createdAt)
         twoColumns("INVOICE: ${payload.invoiceNumber ?: "N/A"}", dateFormatted)
         val orderTypeDesc = if (payload.orderType == "PARCEL") {
             "PARCEL" + (if (!payload.parcelOrderNumber.isNullOrBlank()) " (Ref: ${payload.parcelOrderNumber})" else "")
@@ -378,6 +369,9 @@ class EscPosBuilder(
         divider('-')
         alignRight()
         twoColumns("Gross Subtotal:", String.format(Locale.US, "Rs. %.2f", payload.subtotalGross))
+        if (payload.totalDiscountAmount > 0.005) {
+            twoColumns("Discount:", String.format(Locale.US, "-Rs. %.2f", payload.totalDiscountAmount))
+        }
         if (payload.totalTaxableAmount > 0) {
             twoColumns("Taxable Value:", String.format(Locale.US, "Rs. %.2f", payload.totalTaxableAmount))
         }
@@ -386,6 +380,9 @@ class EscPosBuilder(
         }
         if (payload.totalSgstAmount > 0) {
             twoColumns("SGST Amount:", String.format(Locale.US, "Rs. %.2f", payload.totalSgstAmount))
+        }
+        if (kotlin.math.abs(payload.roundingAdjustment) > 0.005) {
+            twoColumns("Rounding:", String.format(Locale.US, "Rs. %.2f", payload.roundingAdjustment))
         }
 
         doubleDivider()
@@ -408,6 +405,22 @@ class EscPosBuilder(
 
         cut()
         return toByteArray()
+    }
+
+    private fun formatTimestamp(raw: String?): String {
+        val sdf = SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.getDefault())
+        if (raw.isNullOrBlank()) return sdf.format(Date())
+        return try {
+            val instant = java.time.Instant.parse(raw.trim())
+            sdf.format(Date.from(instant))
+        } catch (_: Exception) {
+            try {
+                val odt = java.time.OffsetDateTime.parse(raw.trim())
+                sdf.format(Date.from(odt.toInstant()))
+            } catch (_: Exception) {
+                sdf.format(Date())
+            }
+        }
     }
 
     /**
