@@ -1099,11 +1099,44 @@ class GatewayKtorServer(
                 }
                 get("/api/v1/printers/alerts") {
                     withAuthed(call) { user ->
-                        val rows = driver.query(
-                            "SELECT * FROM print_jobs WHERE company_id = ? AND status IN ('FAILED','RETRY_REQUIRED') ORDER BY created_at DESC LIMIT 20",
-                            arrayOf(user.companyId)
-                        )
-                        JSONArray(rows)
+                        val bridge = printBridge
+                        if (bridge != null) {
+                            bridge.getPrintAlerts(user)
+                        } else {
+                            JSONArray()
+                        }
+                    }
+                }
+                post("/api/v1/printers/jobs/{id}/retry") {
+                    withAuthed(call) { user ->
+                        val bridge = printBridge ?: throw GatewaySecurityException("PRINT_BRIDGE_UNAVAILABLE", 503, "Print bridge not initialized.")
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val confirmUncertain = body.optBoolean("confirmUncertain", false)
+                        val jobId = call.parameters["id"]!!
+                        val retried = bridge.retryPrintJob(user, jobId, confirmUncertain)
+                        drainPrints(user.companyId)
+                        val afterRow = driver.query(
+                            "SELECT status, last_error, updated_at FROM print_jobs WHERE id = ? AND company_id = ?",
+                            arrayOf(jobId, user.companyId)
+                        ).firstOrNull()
+                        val finalStatus = (afterRow?.get("status") as? String) ?: "PENDING"
+                        val lastErr = (afterRow?.get("last_error") as? String)?.trim()?.ifBlank { null }
+                        if (finalStatus in setOf("FAILED", "RETRY_WAIT", "RETRY_REQUIRED", "UNCERTAIN")) {
+                            throw GatewaySecurityException(
+                                if (finalStatus == "UNCERTAIN") "PRINT_DELIVERY_UNCERTAIN" else "PRINT_RETRY_FAILED",
+                                502,
+                                lastErr ?: "Printer unreachable or offline"
+                            )
+                        }
+                        retried.apply {
+                            put("status", finalStatus)
+                            put("last_error", JSONObject.NULL)
+                            if (afterRow?.get("updated_at") != null) put("updated_at", afterRow["updated_at"])
+                        }
+                        if (finalStatus == "COMPLETED") {
+                            publishCommittedEvent(user.companyId, "print_job.completed", retried)
+                        }
+                        retried
                     }
                 }
                 get("/api/v1/printers/monitoring") {

@@ -949,4 +949,171 @@ class SeamlessHybridAuthAndRoutingTest {
         assertTrue(parcelText.contains("PARCEL (Ref: "))
         assertTrue(!parcelText.contains("CUSTOMER:"))
     }
+
+    @Test
+    fun printFailureAlertsAndRetryPreserveOrdersAndRequireConfirmationForUncertain() {
+        driver.exec(
+            "UPDATE gateway_state SET authority_mode = 'HYBRID_ACTIVE', company_gstin = '32AAACA0000A1Z0', company_address = 'Swagathamad Kottakkal Kerala' WHERE id = 1"
+        )
+        driver.exec(
+            "INSERT OR IGNORE INTO printers (id, company_id, printer_code, printer_name, printer_role, ip_address, port, is_active) VALUES ('pr-kot-retry', ?, 'KOT1', 'Kitchen Printer', 'KITCHEN_KOT', '192.168.1.8', 9100, 1)",
+            arrayOf(companyId)
+        )
+        driver.exec(
+            "INSERT OR IGNORE INTO printers (id, company_id, printer_code, printer_name, printer_role, ip_address, port, is_active) VALUES ('pr-rec-retry', ?, 'REC1', 'Counter Receipt Printer', 'COUNTER_RECEIPT', '192.168.1.8', 9100, 1)",
+            arrayOf(companyId)
+        )
+        driver.exec(
+            "INSERT OR IGNORE INTO restaurant_tables (id, company_id, table_number, name, billing_group_count, is_active) VALUES ('t-9', ?, 9, 'Table 9', 1, 1)",
+            arrayOf(companyId)
+        )
+        driver.exec(
+            "INSERT OR IGNORE INTO table_billing_groups (id, company_id, table_id, group_index, display_label, is_active) VALUES ('bg-9', ?, 't-9', 1, 'Table 9', 1)",
+            arrayOf(companyId)
+        )
+
+        val (_, exBody) = postJson("/api/v1/auth/session-exchange", """{"cloudToken":"valid-cloud-cashier-jwt"}""")
+        val cashierToken = JSONObject(exBody).getJSONObject("data").getString("token")
+        val (_, wExBody) = postJson("/api/v1/auth/session-exchange", """{"cloudToken":"valid-cloud-waiter-jwt"}""")
+        val waiterToken = JSONObject(wExBody).getJSONObject("data").getString("token")
+
+        // Create a dedicated server WITH printBridge wired so /printers/alerts and /printers/jobs/{id}/retry run end-to-end
+        val simTransport = SimulatedPrinterTransport()
+        val bridge = LocalGatewayPrintBridge(driver, InMemoryPrintJobStore(), simTransport)
+        val retryServerPort = ServerSocket(0).use { it.localPort }
+        val retryServer = GatewayKtorServer(
+            driver = driver,
+            securityManager = security,
+            assetProvider = object : FrontendAssetProvider {
+                override fun loadAsset(relativePath: String): Pair<ByteArray, String>? = null
+            },
+            host = "127.0.0.1",
+            port = retryServerPort,
+            printBridge = bridge
+        )
+        retryServer.start(wait = false)
+        try {
+            fun req(method: String, path: String, body: String? = null, token: String = cashierToken): Pair<Int, String> {
+                val rb = Request.Builder().url("http://127.0.0.1:$retryServerPort$path")
+                    .header("Authorization", "Bearer $token")
+                if (method == "POST") {
+                    rb.post((body ?: "{}").toRequestBody("application/json".toMediaType()))
+                } else {
+                    rb.get()
+                }
+                http.newCall(rb.build()).execute().use { resp ->
+                    return resp.code to (resp.body?.string() ?: "")
+                }
+            }
+
+            // 1. Kitchen KOT fails while printer is OFFLINE
+            simTransport.injectMode = "OFFLINE"
+            val (openCode, openBody) = req("POST", "/api/v1/tables/t-9/open", """{"billingGroupId":"bg-9"}""", waiterToken)
+            assertEquals(200, openCode)
+            val sessionId = JSONObject(openBody).getJSONObject("data").getString("sessionId")
+            val (kotCode, kotBody) = req("POST", "/api/v1/tables/sessions/$sessionId/kot", """{"items":[{"productId":"p1","quantity":1}]}""", waiterToken)
+            assertEquals(200, kotCode)
+            val kotNumber = JSONObject(kotBody).getJSONObject("data").getString("kotNumber")
+            val kotCountBefore = (driver.query("SELECT COUNT(*) AS c FROM kots")[0]["c"] as Number).toLong()
+
+            // Force status to FAILED if RETRY_WAIT (SimulatedPrinterTransport failure is retryable)
+            driver.exec("UPDATE print_jobs SET status = 'FAILED' WHERE kot_id IS NOT NULL")
+
+            val (alertsCode, alertsBody) = req("GET", "/api/v1/printers/alerts", token = waiterToken)
+            assertEquals(200, alertsCode)
+            val alertsArr = JSONObject(alertsBody).getJSONArray("data")
+            assertEquals(1, alertsArr.length())
+            val kotAlert = alertsArr.getJSONObject(0)
+            val kotJobId = kotAlert.getString("id")
+            assertEquals("Kitchen Printer", kotAlert.getString("printer_name"))
+            assertEquals("KOT", kotAlert.getString("job_type"))
+            assertEquals(kotNumber, kotAlert.getString("kot_number"))
+            assertEquals(kotNumber, kotAlert.getString("order_reference"))
+            assertTrue(kotAlert.getString("last_error").contains("Simulated printer offline"))
+
+            // Retry while still offline returns 502 with meaningful error and creates NO duplicate KOT
+            val (failRetryCode, failRetryBody) = req("POST", "/api/v1/printers/jobs/$kotJobId/retry", "{}", waiterToken)
+            assertEquals(502, failRetryCode)
+            assertTrue(failRetryBody.contains("Simulated printer offline"))
+            assertEquals(kotCountBefore, (driver.query("SELECT COUNT(*) AS c FROM kots")[0]["c"] as Number).toLong())
+
+            // Printer comes back online -> Retry Print succeeds and clears alert
+            simTransport.injectMode = "OK"
+            val (okRetryCode, okRetryBody) = req("POST", "/api/v1/printers/jobs/$kotJobId/retry", "{}", waiterToken)
+            assertEquals(200, okRetryCode)
+            val okData = JSONObject(okRetryBody).getJSONObject("data")
+            assertEquals("COMPLETED", okData.getString("status"))
+            assertEquals("Kitchen Printer", okData.getString("printer_name"))
+            assertEquals(kotNumber, okData.getString("order_reference"))
+            assertEquals(kotCountBefore, (driver.query("SELECT COUNT(*) AS c FROM kots")[0]["c"] as Number).toLong())
+
+            val (_, alertsAfterKot) = req("GET", "/api/v1/printers/alerts", token = waiterToken)
+            assertEquals(0, JSONObject(alertsAfterKot).getJSONArray("data").length())
+
+            // 2. Missing & already-completed job handling
+            val (missingCode, _) = req("POST", "/api/v1/printers/jobs/nonexistent-job-id/retry", "{}", cashierToken)
+            assertEquals(404, missingCode)
+            val (completedCode, _) = req("POST", "/api/v1/printers/jobs/$kotJobId/retry", "{}", cashierToken)
+            assertEquals(400, completedCode)
+
+            // 3. Uncertain print outcome requires explicit confirmation
+            simTransport.injectMode = "UNCERTAIN"
+            val (uncKotCode, _) = req("POST", "/api/v1/tables/sessions/$sessionId/kot", """{"items":[{"productId":"p1","quantity":1}]}""", waiterToken)
+            assertEquals(200, uncKotCode)
+            val (_, uncAlertsBody) = req("GET", "/api/v1/printers/alerts", token = waiterToken)
+            val uncJobId = JSONObject(uncAlertsBody).getJSONArray("data").getJSONObject(0).getString("id")
+
+            val (unconfirmedCode, unconfirmedBody) = req("POST", "/api/v1/printers/jobs/$uncJobId/retry", "{}", waiterToken)
+            assertEquals(409, unconfirmedCode)
+            assertTrue(unconfirmedBody.contains("UNCERTAIN_CONFIRMATION_REQUIRED"))
+
+            simTransport.injectMode = "OK"
+            val (confirmedCode, confirmedBody) = req("POST", "/api/v1/printers/jobs/$uncJobId/retry", """{"confirmUncertain":true}""", waiterToken)
+            assertEquals(200, confirmedCode)
+            assertEquals("COMPLETED", JSONObject(confirmedBody).getJSONObject("data").getString("status"))
+
+            // 4. Cashier receipt failure & retry (waiter forbidden, cashier succeeds without duplicate invoice/payment)
+            simTransport.injectMode = "OFFLINE"
+            val (chkCode, chkBody) = req(
+                "POST",
+                "/api/v1/tables/sessions/$sessionId/checkout",
+                """{"tenders":[{"payment_method":"CASH","amount":"336.00","tendered_amount":"336.00"}]}""",
+                cashierToken
+            )
+            assertEquals(200, chkCode)
+            val invNumber = JSONObject(chkBody).getJSONObject("data").getString("invoiceNumber")
+            val invCountBefore = (driver.query("SELECT COUNT(*) AS c FROM invoices")[0]["c"] as Number).toLong()
+            val payCountBefore = (driver.query("SELECT COUNT(*) AS c FROM payments")[0]["c"] as Number).toLong()
+
+            // Waiter must NOT see receipt alerts
+            val (_, waiterRecAlerts) = req("GET", "/api/v1/printers/alerts", token = waiterToken)
+            assertEquals(0, JSONObject(waiterRecAlerts).getJSONArray("data").length())
+
+            // Cashier sees receipt alert with actual printer name and invoice number
+            val (_, cashierRecAlerts) = req("GET", "/api/v1/printers/alerts", token = cashierToken)
+            val recArr = JSONObject(cashierRecAlerts).getJSONArray("data")
+            assertEquals(1, recArr.length())
+            val recAlert = recArr.getJSONObject(0)
+            val recJobId = recAlert.getString("id")
+            assertEquals("Counter Receipt Printer", recAlert.getString("printer_name"))
+            assertEquals("RECEIPT", recAlert.getString("job_type"))
+            assertEquals(invNumber, recAlert.getString("invoice_number"))
+
+            // Waiter cannot retry receipt job
+            val (waiterForbiddenCode, _) = req("POST", "/api/v1/printers/jobs/$recJobId/retry", "{}", waiterToken)
+            assertEquals(403, waiterForbiddenCode)
+
+            // Cashier retries after printer comes online -> clears alert, zero duplicate invoice/payment
+            simTransport.injectMode = "OK"
+            val (recOkCode, recOkBody) = req("POST", "/api/v1/printers/jobs/$recJobId/retry", "{}", cashierToken)
+            assertEquals(200, recOkCode)
+            assertEquals("COMPLETED", JSONObject(recOkBody).getJSONObject("data").getString("status"))
+            assertEquals(invCountBefore, (driver.query("SELECT COUNT(*) AS c FROM invoices")[0]["c"] as Number).toLong())
+            assertEquals(payCountBefore, (driver.query("SELECT COUNT(*) AS c FROM payments")[0]["c"] as Number).toLong())
+            val (_, alertsAfterRec) = req("GET", "/api/v1/printers/alerts", token = cashierToken)
+            assertEquals(0, JSONObject(alertsAfterRec).getJSONArray("data").length())
+        } finally {
+            retryServer.stop()
+        }
+    }
 }

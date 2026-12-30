@@ -45,6 +45,7 @@ class LocalGatewayPrintBridge(
 ) {
     private val dispatchMutex = Mutex()
     private val attemptCounts = ConcurrentHashMap<String, Int>()
+    private val confirmedUncertainRetries = ConcurrentHashMap.newKeySet<String>()
 
     suspend fun drainPendingJobs(companyId: String? = null, maxJobs: Int = 25): List<LocalPrintDispatchOutcome> {
         return dispatchMutex.withLock {
@@ -77,7 +78,8 @@ class LocalGatewayPrintBridge(
 
         // Guard against duplicate physical printing via PrintJobStore
         val existing = printJobStore.getJob(jobId)
-        if (existing != null && existing.executionState in setOf("SENT_TO_PRINTER", "PRINTER_STATUS_CONFIRMED", "ACKNOWLEDGED", "UNCERTAIN")) {
+        val allowConfirmedUncertain = existing?.executionState == "UNCERTAIN" && confirmedUncertainRetries.remove(jobId)
+        if (!allowConfirmedUncertain && existing != null && existing.executionState in setOf("SENT_TO_PRINTER", "PRINTER_STATUS_CONFIRMED", "ACKNOWLEDGED", "UNCERTAIN")) {
             val mappedStatus = if (existing.executionState == "UNCERTAIN") "UNCERTAIN" else "COMPLETED"
             driver.exec(
                 "UPDATE print_jobs SET status = ?, local_status = ?, updated_at = ? WHERE id = ?",
@@ -89,12 +91,13 @@ class LocalGatewayPrintBridge(
         val config = resolvePrinterConfig(compId, printerId, jobType)
         if (config == null || !config.isEnabled || config.ipAddress.isBlank()) {
             val nowIso = Instant.now().toString()
+            val errMsg = "No active printer configured for $jobType"
             attemptCounts[jobId] = attemptCount + 1
             driver.exec(
-                "UPDATE print_jobs SET status = 'FAILED', local_status = 'FAILED', updated_at = ? WHERE id = ?",
-                arrayOf(nowIso, jobId)
+                "UPDATE print_jobs SET status = 'FAILED', local_status = 'FAILED', last_error = ?, updated_at = ? WHERE id = ?",
+                arrayOf(errMsg, nowIso, jobId)
             )
-            printJobStore.recordFailed(jobId, "PRINTER_NOT_CONFIGURED", "No active printer configured for $jobType", 0L)
+            printJobStore.recordFailed(jobId, "PRINTER_NOT_CONFIGURED", errMsg, 0L)
             onJobUpdated?.invoke(jobId, "FAILED", jobType)
             return LocalPrintDispatchOutcome(jobId, jobType, "FAILED", "", 0, errorCode = "PRINTER_NOT_CONFIGURED", errorMessage = "No active printer configured")
         }
@@ -118,7 +121,7 @@ class LocalGatewayPrintBridge(
                 printJobStore.recordWritten(jobId, jobId, txResult.executionState, txResult.bytesWritten, durationMs)
                 printJobStore.recordAcknowledged(jobId)
                 driver.exec(
-                    "UPDATE print_jobs SET status = 'COMPLETED', local_status = 'COMPLETED', updated_at = ? WHERE id = ?",
+                    "UPDATE print_jobs SET status = 'COMPLETED', local_status = 'COMPLETED', last_error = NULL, updated_at = ? WHERE id = ?",
                     arrayOf(nowIso, jobId)
                 )
                 onJobUpdated?.invoke(jobId, "COMPLETED", jobType)
@@ -128,8 +131,8 @@ class LocalGatewayPrintBridge(
                 printJobStore.recordFailed(jobId, txResult.errorCode, txResult.message, durationMs)
                 val nextStatus = if (txResult.isRetryable && (attemptCount + 1) < config.maxRetries) "RETRY_WAIT" else "FAILED"
                 driver.exec(
-                    "UPDATE print_jobs SET status = ?, local_status = ?, updated_at = ? WHERE id = ?",
-                    arrayOf(nextStatus, nextStatus, nowIso, jobId)
+                    "UPDATE print_jobs SET status = ?, local_status = ?, last_error = ?, updated_at = ? WHERE id = ?",
+                    arrayOf(nextStatus, nextStatus, txResult.message, nowIso, jobId)
                 )
                 onJobUpdated?.invoke(jobId, nextStatus, jobType)
                 LocalPrintDispatchOutcome(jobId, jobType, nextStatus, config.ipAddress, config.port, errorCode = txResult.errorCode, errorMessage = txResult.message)
@@ -138,12 +141,174 @@ class LocalGatewayPrintBridge(
                 // CRITICAL SAFETY RULE: Never auto-reprint when physical delivery is uncertain!
                 printJobStore.recordUncertain(jobId, txResult.errorCode, txResult.message, durationMs)
                 driver.exec(
-                    "UPDATE print_jobs SET status = 'UNCERTAIN', local_status = 'UNCERTAIN', updated_at = ? WHERE id = ?",
-                    arrayOf(nowIso, jobId)
+                    "UPDATE print_jobs SET status = 'UNCERTAIN', local_status = 'UNCERTAIN', last_error = ?, updated_at = ? WHERE id = ?",
+                    arrayOf(txResult.message, nowIso, jobId)
                 )
                 onJobUpdated?.invoke(jobId, "UNCERTAIN", jobType)
                 LocalPrintDispatchOutcome(jobId, jobType, "UNCERTAIN", config.ipAddress, config.port, errorCode = txResult.errorCode, errorMessage = txResult.message)
             }
+        }
+    }
+
+    fun getPrintAlerts(user: GatewayAuthUser): JSONArray {
+        val rows = driver.query(
+            """
+            SELECT
+                pj.id,
+                pj.kot_id,
+                pj.invoice_id,
+                pj.printer_id,
+                pj.payload_json,
+                pj.status,
+                pj.last_error,
+                pj.created_at,
+                p.printer_name,
+                p.printer_role,
+                k.kot_number,
+                inv.invoice_number,
+                inv.order_type
+            FROM print_jobs pj
+            LEFT JOIN printers p ON p.id = pj.printer_id
+            LEFT JOIN kots k ON k.id = pj.kot_id
+            LEFT JOIN invoices inv ON inv.id = pj.invoice_id
+            WHERE pj.company_id = ?
+              AND pj.status IN ('FAILED', 'RETRY_WAIT', 'RETRY_REQUIRED', 'UNCERTAIN')
+            ORDER BY pj.created_at DESC
+            LIMIT 20
+            """.trimIndent(),
+            arrayOf(user.companyId)
+        )
+        val isWaiter = user.roleCode == "WAITER"
+        val out = JSONArray()
+        for (r in rows) {
+            val payloadJson = try {
+                JSONObject((r["payload_json"] as? String) ?: "{}")
+            } catch (_: Exception) {
+                JSONObject()
+            }
+            val jobType = payloadJson.optString("type", if (r["kot_id"] != null) "KOT" else "RECEIPT")
+            val printerRole = (r["printer_role"] as? String)?.trim()?.ifBlank { null }
+                ?: if (jobType == "RECEIPT") "COUNTER_RECEIPT" else "KITCHEN_KOT"
+            if (isWaiter && (jobType == "RECEIPT" || printerRole == "COUNTER_RECEIPT")) continue
+
+            val printerName = (r["printer_name"] as? String)?.trim()?.ifBlank { null }
+                ?: if (printerRole == "COUNTER_RECEIPT") "Counter Receipt Printer" else "Kitchen KOT Printer"
+            val kotNumber = (r["kot_number"] as? String)?.trim()?.ifBlank { null }
+                ?: payloadJson.optString("kotNumber", "").trim().takeIf { it.isNotEmpty() && !it.equals("null", true) }
+            val invoiceNumber = (r["invoice_number"] as? String)?.trim()?.ifBlank { null }
+                ?: payloadJson.optString("invoiceNumber", "").trim().takeIf { it.isNotEmpty() && !it.equals("null", true) }
+            val parcelOrderNumber = payloadJson.optString("parcelOrderNumber", "").trim().takeIf { it.isNotEmpty() && !it.equals("null", true) }
+            val status = (r["status"] as? String) ?: "FAILED"
+            val lastError = (r["last_error"] as? String)?.trim()?.ifBlank { null }
+                ?: (if (status == "UNCERTAIN") "Delivery uncertain — confirm before retrying" else "Printer unreachable or offline")
+            val orderReference = kotNumber ?: invoiceNumber ?: parcelOrderNumber ?: jobType
+
+            out.put(JSONObject().apply {
+                put("id", r["id"])
+                put("job_type", jobType)
+                put("status", status)
+                put("last_error", lastError)
+                put("created_at", r["created_at"])
+                put("printer_id", r["printer_id"])
+                put("printer_name", printerName)
+                put("printer_role", printerRole)
+                if (kotNumber != null) put("kot_number", kotNumber)
+                if (invoiceNumber != null) put("invoice_number", invoiceNumber)
+                if (parcelOrderNumber != null) put("parcel_order_number", parcelOrderNumber)
+                put("order_reference", orderReference)
+            })
+        }
+        return out
+    }
+
+    fun retryPrintJob(user: GatewayAuthUser, jobId: String, confirmUncertain: Boolean = false): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "CASHIER", "WAITER"))
+        val rows = driver.query(
+            """
+            SELECT
+                pj.id,
+                pj.company_id,
+                pj.kot_id,
+                pj.invoice_id,
+                pj.printer_id,
+                pj.payload_json,
+                pj.status,
+                pj.last_error,
+                p.printer_name,
+                p.printer_role,
+                k.kot_number,
+                inv.invoice_number
+            FROM print_jobs pj
+            LEFT JOIN printers p ON p.id = pj.printer_id
+            LEFT JOIN kots k ON k.id = pj.kot_id
+            LEFT JOIN invoices inv ON inv.id = pj.invoice_id
+            WHERE pj.id = ? AND pj.company_id = ?
+            """.trimIndent(),
+            arrayOf(jobId, user.companyId)
+        )
+        if (rows.isEmpty()) {
+            throw GatewaySecurityException("JOB_NOT_FOUND", 404, "Print job not found.")
+        }
+        val row = rows[0]
+        val payloadJson = try {
+            JSONObject((row["payload_json"] as? String) ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val jobType = payloadJson.optString("type", if (row["kot_id"] != null) "KOT" else "RECEIPT")
+        val printerRole = (row["printer_role"] as? String)?.trim()?.ifBlank { null }
+            ?: if (jobType == "RECEIPT") "COUNTER_RECEIPT" else "KITCHEN_KOT"
+        if (user.roleCode == "WAITER" && (jobType == "RECEIPT" || printerRole == "COUNTER_RECEIPT")) {
+            throw GatewaySecurityException("FORBIDDEN_RECEIPT_QUEUE", 403, "Waiters can only retry kitchen KOT print jobs.")
+        }
+        val prevStatus = (row["status"] as? String) ?: "FAILED"
+        if (prevStatus == "COMPLETED") {
+            throw GatewaySecurityException("JOB_ALREADY_COMPLETED", 400, "Completed print jobs cannot be retried.")
+        }
+        if (prevStatus == "UNCERTAIN" && !confirmUncertain) {
+            throw GatewaySecurityException(
+                "UNCERTAIN_CONFIRMATION_REQUIRED",
+                409,
+                "Print delivery was uncertain and may have already printed. Confirm before retrying to avoid duplicate kitchen tickets."
+            )
+        }
+
+        val nowIso = Instant.now().toString()
+        attemptCounts.remove(jobId)
+        if (prevStatus == "UNCERTAIN" && confirmUncertain) {
+            confirmedUncertainRetries.add(jobId)
+        }
+
+        driver.inImmediateTransaction {
+            driver.exec(
+                "UPDATE print_jobs SET status = 'PENDING', local_status = 'PENDING', last_error = NULL, updated_at = ? WHERE id = ? AND company_id = ?",
+                arrayOf(nowIso, jobId, user.companyId)
+            )
+            AndroidPosSupport.recordAudit(driver, user.companyId, user.userId, "PRINT_JOB_RETRIED", "PRINT_JOB", jobId, JSONObject().apply {
+                put("previousStatus", prevStatus)
+                put("confirmUncertain", confirmUncertain)
+                put("retriedAt", nowIso)
+            })
+        }
+
+        val printerName = (row["printer_name"] as? String)?.trim()?.ifBlank { null }
+            ?: if (printerRole == "COUNTER_RECEIPT") "Counter Receipt Printer" else "Kitchen KOT Printer"
+        val kotNumber = (row["kot_number"] as? String)?.trim()?.ifBlank { null }
+            ?: payloadJson.optString("kotNumber", "").trim().takeIf { it.isNotEmpty() && !it.equals("null", true) }
+        val invoiceNumber = (row["invoice_number"] as? String)?.trim()?.ifBlank { null }
+            ?: payloadJson.optString("invoiceNumber", "").trim().takeIf { it.isNotEmpty() && !it.equals("null", true) }
+        val parcelOrderNumber = payloadJson.optString("parcelOrderNumber", "").trim().takeIf { it.isNotEmpty() && !it.equals("null", true) }
+        val orderReference = kotNumber ?: invoiceNumber ?: parcelOrderNumber ?: jobType
+
+        return JSONObject().apply {
+            put("id", jobId)
+            put("printer_id", row["printer_id"])
+            put("printer_name", printerName)
+            put("job_type", jobType)
+            put("order_reference", orderReference)
+            put("status", "PENDING")
+            put("attempts_count", 0)
+            put("updated_at", nowIso)
         }
     }
 

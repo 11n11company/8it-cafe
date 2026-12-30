@@ -1021,7 +1021,7 @@ export const api = {
     testConnection: (id) => request(`/printers/${id}/test-connection`, { method: 'POST' }),
     getMonitoring: (reqOpts = {}) => request('/printers/monitoring', reqOpts),
     getAlerts: (reqOpts = {}) => request('/printers/alerts', reqOpts),
-    retryJob: (jobId) => request(`/printers/jobs/${jobId}/retry`, { method: 'POST' }),
+    retryJob: (jobId, data = {}) => request(`/printers/jobs/${jobId}/retry`, { method: 'POST', body: data }),
     listAgents: (reqOpts = {}) => request('/printers/agents', reqOpts),
     registerAgent: (data) =>
       request('/printers/agents/register', {

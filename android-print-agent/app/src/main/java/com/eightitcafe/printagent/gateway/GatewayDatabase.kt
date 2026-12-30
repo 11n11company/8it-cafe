@@ -863,6 +863,13 @@ object GatewayMigrations {
                 "ALTER TABLE gateway_state ADD COLUMN company_address TEXT",
                 "ALTER TABLE invoices ADD COLUMN cashier_name TEXT"
             )
+        ),
+        GatewayMigration(
+            version = 10,
+            name = "010_print_jobs_last_error",
+            statements = listOf(
+                "ALTER TABLE print_jobs ADD COLUMN last_error TEXT"
+            )
         )
     )
 
