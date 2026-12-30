@@ -45,7 +45,7 @@ function createHybridAuthorityGuard(options = {}) {
       let resDb;
       if (outletId) {
         resDb = await dbPool.query(
-          `SELECT outlet_id, authority_mode, active_gateway_id
+          `SELECT outlet_id, authority_mode, active_gateway_id, authority_generation
            FROM outlet_hybrid_configs
            WHERE company_id = $1 AND outlet_id = $2 AND hybrid_mode_enabled = TRUE AND authority_mode = 'HYBRID_ACTIVE'
            LIMIT 1`,
@@ -54,7 +54,7 @@ function createHybridAuthorityGuard(options = {}) {
       } else {
         // If no outletId header is supplied, block if the company's default/active outlet is HYBRID_ACTIVE
         resDb = await dbPool.query(
-          `SELECT ohc.outlet_id, ohc.authority_mode, ohc.active_gateway_id
+          `SELECT ohc.outlet_id, ohc.authority_mode, ohc.active_gateway_id, ohc.authority_generation
            FROM outlet_hybrid_configs ohc
            JOIN outlets o ON o.id = ohc.outlet_id
            WHERE ohc.company_id = $1
@@ -69,40 +69,113 @@ function createHybridAuthorityGuard(options = {}) {
       if (resDb.rows.length > 0) {
         const cfg = resDb.rows[0];
         const isAdminRole = ['ADMIN', 'STORE_MANAGER'].includes(String(userRole || '').toUpperCase());
-        const relPath = String(req.originalUrl || req.url || '');
-        const deleteInvoiceMatch = req.method === 'DELETE' && relPath.match(/\/billing\/invoices\/([0-9a-fA-F-]{36})/);
-        if (isAdminRole && deleteInvoiceMatch) {
-          try {
-            const cmdId = require('crypto').randomUUID();
-            const idempKey = req.headers['x-idempotency-key'] || null;
-            await dbPool.query(
-              `INSERT INTO hybrid_admin_commands (
-                 id, company_id, outlet_id, target_gateway_id, command_type,
-                 aggregate_type, aggregate_id, payload_json, idempotency_key, requested_by
-               ) VALUES ($1, $2, $3, $4, 'DELETE_INVOICE', 'INVOICE', $5, $6, $7, $8)
-               ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING`,
-              [
-                cmdId,
-                companyId,
-                cfg.outlet_id,
-                cfg.active_gateway_id || null,
-                deleteInvoiceMatch[1],
-                JSON.stringify({ invoiceId: deleteInvoiceMatch[1], reason: req.body?.reason || 'Cloud Admin delete' }),
-                idempKey,
-                userId
-              ]
-            );
-            return res.status(202).json({
-              success: true,
-              pendingGatewayExecution: true,
-              data: {
-                commandId: cmdId,
-                status: 'PENDING_GATEWAY',
-                message: 'Invoice deletion command queued for Local Gateway execution.'
+        const relPath = String(req.originalUrl || req.url || '').split('?')[0];
+
+        // Class A: Cloud-authoritative master-data mutations on /inventory and /tables
+        // execute directly on Cloud PostgreSQL (which atomically bumps config_version)
+        const isCloudMasterData = isAdminRole && (
+          /^\/api\/v1\/inventory\/(uom|categories|items|conversions|recipes|mappings|suppliers|shortage-policy|setup-activate)(\/|$)/.test(relPath) ||
+          (relPath === '/api/v1/tables' && req.method === 'POST') ||
+          (/^\/api\/v1\/tables\/[0-9a-fA-F-]{36}$/.test(relPath) && ['PATCH', 'PUT', 'DELETE'].includes(req.method))
+        );
+        if (isCloudMasterData) {
+          return next();
+        }
+
+        // Class B: Explicitly allowlisted gateway-authoritative operational commands for Cloud Admin
+        if (isAdminRole) {
+          let cmdSpec = null;
+          const mDelInv = req.method === 'DELETE' && relPath.match(/\/billing\/invoices\/([0-9a-fA-F-]{36})$/);
+          const mRefundInv = req.method === 'POST' && relPath.match(/\/billing\/invoices\/([0-9a-fA-F-]{36})\/refund$/);
+          const mPur = req.method === 'POST' && /\/inventory\/purchases$/.test(relPath);
+          const mRecPur = req.method === 'POST' && relPath.match(/\/inventory\/purchases\/([0-9a-fA-F-]{36})\/receive$/);
+          const mAdj = req.method === 'POST' && /\/inventory\/(adjustments|wastage-adjustments)$/.test(relPath);
+          const mOpenStk = req.method === 'POST' && /\/inventory\/opening-stock\/initialize$/.test(relPath);
+          const mRevCnt = req.method === 'POST' && relPath.match(/\/inventory\/stock-counts\/([0-9a-fA-F-]{36})\/review$/);
+          const mExp = req.method === 'POST' && /\/expenses$/.test(relPath);
+          const mRevExp = req.method === 'POST' && relPath.match(/\/expenses\/([0-9a-fA-F-]{36})\/review$/);
+          const mReopen = req.method === 'POST' && relPath.match(/\/tables\/sessions\/([0-9a-fA-F-]{36})\/reopen$/);
+          const mCancelSess = req.method === 'POST' && relPath.match(/\/tables\/sessions\/([0-9a-fA-F-]{36})\/cancel$/);
+
+          const synthId = require('crypto').randomUUID();
+          if (mDelInv) {
+            cmdSpec = { commandType: 'DELETE_INVOICE', aggregateType: 'INVOICE', aggregateId: mDelInv[1], payload: { invoiceId: mDelInv[1], reason: req.body?.reason || 'Cloud Admin delete' } };
+          } else if (mRefundInv) {
+            cmdSpec = { commandType: 'REFUND_INVOICE', aggregateType: 'INVOICE', aggregateId: mRefundInv[1], payload: { ...(req.body || {}), invoiceId: mRefundInv[1] } };
+          } else if (mPur) {
+            cmdSpec = { commandType: 'INVENTORY_PURCHASE', aggregateType: 'PURCHASE', aggregateId: synthId, payload: req.body || {} };
+          } else if (mRecPur) {
+            cmdSpec = { commandType: 'INVENTORY_RECEIVE_PURCHASE', aggregateType: 'PURCHASE', aggregateId: mRecPur[1], payload: { purchaseId: mRecPur[1] } };
+          } else if (mAdj) {
+            cmdSpec = { commandType: 'INVENTORY_ADJUSTMENT', aggregateType: 'INVENTORY', aggregateId: synthId, payload: req.body || {} };
+          } else if (mOpenStk) {
+            cmdSpec = { commandType: 'INVENTORY_OPENING_STOCK', aggregateType: 'INVENTORY', aggregateId: synthId, payload: req.body || {} };
+          } else if (mRevCnt) {
+            cmdSpec = { commandType: 'REVIEW_STOCK_COUNT', aggregateType: 'STOCK_COUNT', aggregateId: mRevCnt[1], payload: { ...(req.body || {}), sessionId: mRevCnt[1] } };
+          } else if (mExp) {
+            cmdSpec = { commandType: 'CREATE_EXPENSE', aggregateType: 'EXPENSE', aggregateId: synthId, payload: req.body || {} };
+          } else if (mRevExp) {
+            cmdSpec = { commandType: 'REVIEW_EXPENSE', aggregateType: 'EXPENSE', aggregateId: mRevExp[1], payload: { ...(req.body || {}), expenseId: mRevExp[1] } };
+          } else if (mReopen) {
+            cmdSpec = { commandType: 'REOPEN_SESSION', aggregateType: 'TABLE_SESSION', aggregateId: mReopen[1], payload: { ...(req.body || {}), sessionId: mReopen[1] } };
+          } else if (mCancelSess) {
+            cmdSpec = { commandType: 'CANCEL_EMPTY_SESSION', aggregateType: 'TABLE_SESSION', aggregateId: mCancelSess[1], payload: { ...(req.body || {}), sessionId: mCancelSess[1] } };
+          }
+
+          if (cmdSpec) {
+            try {
+              const cmdId = require('crypto').randomUUID();
+              const idempKey = req.headers['x-idempotency-key'] || null;
+              const expiresInSec = Math.min(Math.max(Number(req.body?.expiresInSeconds || 86400), 60), 7 * 86400);
+              const insRes = await dbPool.query(
+                `INSERT INTO hybrid_admin_commands (
+                   id, company_id, outlet_id, target_gateway_id, authority_generation, command_type,
+                   aggregate_type, aggregate_id, payload_json, idempotency_key, requested_by, requested_role, expires_at
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, clock_timestamp() + ($13 || ' seconds')::interval)
+                 ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+                 RETURNING id, status`,
+                [
+                  cmdId,
+                  companyId,
+                  cfg.outlet_id,
+                  cfg.active_gateway_id || null,
+                  Number(cfg.authority_generation || 1),
+                  cmdSpec.commandType,
+                  cmdSpec.aggregateType,
+                  cmdSpec.aggregateId,
+                  JSON.stringify(cmdSpec.payload),
+                  idempKey,
+                  userId,
+                  String(userRole || '').toUpperCase(),
+                  String(expiresInSec)
+                ]
+              );
+              let finalId = insRes.rows[0]?.id || cmdId;
+              let finalStatus = insRes.rows[0]?.status || 'PENDING_GATEWAY';
+              if (insRes.rowCount === 0 && idempKey) {
+                const existingCmd = await dbPool.query(
+                  `SELECT id, status FROM hybrid_admin_commands WHERE company_id = $1 AND idempotency_key = $2 LIMIT 1`,
+                  [companyId, idempKey]
+                );
+                if (existingCmd.rowCount > 0) {
+                  finalId = existingCmd.rows[0].id;
+                  finalStatus = existingCmd.rows[0].status;
+                }
               }
-            });
-          } catch {
-            // Fall through to 409 if relay table not migrated yet
+              return res.status(202).json({
+                success: true,
+                pendingGatewayExecution: true,
+                data: {
+                  commandId: finalId,
+                  commandType: cmdSpec.commandType,
+                  status: finalStatus,
+                  authorityGeneration: Number(cfg.authority_generation || 1),
+                  message: `Queued ${cmdSpec.commandType} for Local Gateway execution.`
+                }
+              });
+            } catch {
+              // Fall through to 409 if relay table not migrated yet
+            }
           }
         }
         return res.status(409).json({

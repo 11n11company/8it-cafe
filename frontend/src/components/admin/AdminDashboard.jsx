@@ -179,6 +179,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
   const [deleteClassification, setDeleteClassification] = useState('ACCIDENTAL_ENTRY');
   const [confirmPermanentDelete, setConfirmPermanentDelete] = useState(false);
   const [reverseInventoryOnDelete, setReverseInventoryOnDelete] = useState(false);
+  const [adminCommands, setAdminCommands] = useState([]);
   const [deleting, setDeleting] = useState(false);
   const [deleteFeedback, setDeleteFeedback] = useState(null);
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -591,6 +592,25 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
       loadKots({ noRetry: true });
       loadStats({ noRetry: true });
     });
+    const unsubAdminCmd = subscribeRealtime(['admin.command.updated'], () => {
+      api.hybrid.listAdminCommands(10).then((r) => setAdminCommands(r?.data || [])).catch(() => {});
+      loadOrdersAndInvoices({ noRetry: true });
+      loadStats({ noRetry: true });
+    });
+    const onCmdQueued = (ev) => {
+      const cmd = ev?.detail;
+      if (cmd?.commandId) {
+        setAdminCommands((prev) => [{
+          id: cmd.commandId,
+          command_type: cmd.commandType || 'REMOTE_COMMAND',
+          status: cmd.status || 'PENDING_GATEWAY',
+          created_at: new Date().toISOString()
+        }, ...prev.filter((c) => c.id !== cmd.commandId)].slice(0, 10));
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('8it:admin-command-queued', onCmdQueued);
+    }
 
     const handleSaleCompleted = () => {
       loadOrdersAndInvoices();
@@ -619,7 +639,11 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
       unsubKots();
       unsubStats();
       unsubResync();
+      unsubAdminCmd();
       window.removeEventListener('sale_completed', handleSaleCompleted);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('8it:admin-command-queued', onCmdQueued);
+      }
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
@@ -2454,6 +2478,34 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
                     ))
                 )}
               </div>
+            </div>
+          )}
+
+          {adminCommands.some((c) => ['PENDING_GATEWAY', 'EXECUTED', 'REJECTED', 'EXPIRED'].includes(c.status)) && (
+            <div style={{ margin: '0 0 12px', padding: '10px 14px', borderRadius: '10px', border: '1px solid var(--color-border)', background: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: '0.84rem' }}>Remote Gateway Commands:</strong>
+                {adminCommands.slice(0, 3).map((cmd) => {
+                  const label = cmd.status === 'PENDING_GATEWAY'
+                    ? 'Awaiting restaurant connection'
+                    : (cmd.status === 'EXECUTED'
+                      ? 'Saved successfully'
+                      : `Failed — ${cmd.error_message || cmd.status}`);
+                  const color = cmd.status === 'EXECUTED' ? '#065f46' : (cmd.status === 'PENDING_GATEWAY' ? '#92400e' : '#991b1b');
+                  return (
+                    <span key={cmd.id} style={{ fontSize: '0.78rem', padding: '3px 8px', borderRadius: '999px', background: '#ffffff', border: '1px solid #e5e7eb', color }}>
+                      <strong>{cmd.command_type}</strong>: {label}
+                    </span>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={() => api.hybrid.listAdminCommands(10).then((r) => setAdminCommands(r?.data || [])).catch(() => {})}
+                style={{ background: 'none', border: 'none', color: 'var(--color-primary, #16a34a)', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' }}
+              >
+                Check Status
+              </button>
             </div>
           )}
 

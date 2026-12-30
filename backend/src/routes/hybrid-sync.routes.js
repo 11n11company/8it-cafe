@@ -185,6 +185,7 @@ function createSyncRouter(options = {}) {
 
   router.use(syncLimiter);
   router.use(express.json({ limit: '512kb' }));
+  const authenticate = createAuthMiddleware({ dbPool });
 
   // Gateway enrollment using Admin-issued one-time enrollment token
   router.post('/enroll', async (req, res, next) => {
@@ -273,13 +274,25 @@ function createSyncRouter(options = {}) {
 
   router.get('/commands', requireGatewayAuth, async (req, res, next) => {
     try {
+      await dbPool.query(
+        `UPDATE hybrid_admin_commands
+         SET status = 'EXPIRED', error_message = COALESCE(error_message, 'Command expired before gateway execution')
+         WHERE company_id = $1 AND outlet_id = $2 AND status = 'PENDING_GATEWAY' AND expires_at <= clock_timestamp()`,
+        [req.gateway.companyId, req.gateway.outletId]
+      );
       const cmdRes = await dbPool.query(
-        `SELECT id, command_type, aggregate_type, aggregate_id, payload_json, requested_by, created_at
+        `SELECT id, command_type, aggregate_type, aggregate_id, payload_json, authority_generation,
+                requested_by, requested_role, expires_at, created_at
          FROM hybrid_admin_commands
-         WHERE company_id = $1 AND outlet_id = $2 AND status = 'PENDING_GATEWAY'
+         WHERE company_id = $1
+           AND outlet_id = $2
+           AND status = 'PENDING_GATEWAY'
+           AND (target_gateway_id IS NULL OR target_gateway_id = $3)
+           AND authority_generation <= $4
+           AND expires_at > clock_timestamp()
          ORDER BY created_at ASC
          LIMIT 25`,
-        [req.gateway.companyId, req.gateway.outletId]
+        [req.gateway.companyId, req.gateway.outletId, req.gateway.id, Number(req.gateway.authorityGeneration || 1)]
       );
       res.json({ success: true, data: { commands: cmdRes.rows } });
     } catch (err) {
@@ -293,13 +306,14 @@ function createSyncRouter(options = {}) {
       if (!['EXECUTED', 'REJECTED'].includes(status)) {
         return res.status(400).json({ success: false, error: { code: 'INVALID_STATUS', message: 'Status must be EXECUTED or REJECTED.' } });
       }
-      await dbPool.query(
+      const upd = await dbPool.query(
         `UPDATE hybrid_admin_commands
          SET status = $1,
              result_json = $2,
              error_message = $3,
              executed_at = clock_timestamp()
-         WHERE id = $4 AND company_id = $5 AND outlet_id = $6`,
+         WHERE id = $4 AND company_id = $5 AND outlet_id = $6 AND status = 'PENDING_GATEWAY'
+         RETURNING id, command_type, status`,
         [
           status,
           req.body?.result ? JSON.stringify(req.body.result) : null,
@@ -309,7 +323,51 @@ function createSyncRouter(options = {}) {
           req.gateway.outletId
         ]
       );
+      try {
+        const realtimeEvents = require('../services/realtime-events.service');
+        realtimeEvents.publishEvent({
+          companyId: req.gateway.companyId,
+          eventType: 'admin.command.updated',
+          payload: { id: req.params.id, status, commandType: upd.rows[0]?.command_type || null }
+        });
+      } catch {}
       res.json({ success: true, data: { id: req.params.id, status } });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
+  router.get('/commands/admin-list', authenticate, authorizeRoles('ADMIN', 'STORE_MANAGER'), async (req, res, next) => {
+    try {
+      const limit = Math.min(Math.max(Number(req.query.limit || 25), 1), 100);
+      const listRes = await dbPool.query(
+        `SELECT id, command_type, aggregate_type, aggregate_id, status, error_message, result_json,
+                authority_generation, requested_by, requested_role, expires_at, created_at, executed_at
+         FROM hybrid_admin_commands
+         WHERE company_id = $1
+         ORDER BY created_at DESC
+         LIMIT $2`,
+        [req.tenant.companyId, limit]
+      );
+      res.json({ success: true, data: listRes.rows });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
+  router.get('/commands/:id/status', authenticate, authorizeRoles('ADMIN', 'STORE_MANAGER'), async (req, res, next) => {
+    try {
+      const rowRes = await dbPool.query(
+        `SELECT id, command_type, aggregate_type, aggregate_id, status, error_message, result_json,
+                authority_generation, expires_at, created_at, executed_at
+         FROM hybrid_admin_commands
+         WHERE id = $1 AND company_id = $2`,
+        [req.params.id, req.tenant.companyId]
+      );
+      if (rowRes.rowCount === 0) {
+        return res.status(404).json({ success: false, error: { code: 'COMMAND_NOT_FOUND', message: 'Command not found.' } });
+      }
+      res.json({ success: true, data: rowRes.rows[0] });
     } catch (err) {
       handleHybridError(res, err, next);
     }

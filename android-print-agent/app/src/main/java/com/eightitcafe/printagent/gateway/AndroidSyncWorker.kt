@@ -213,31 +213,162 @@ class AndroidSyncWorker(
             // Config pull failure never invalidates synced transactions
         }
 
-        // 4. Execute queued remote Cloud Admin commands (e.g. eligible invoice delete)
+        // 4. Execute queued remote Cloud Admin commands atomically with local deduplication
         try {
             val cmds = cloudClient.fetchPendingAdminCommands(creds)
             if (cmds.length() > 0) {
-                val billingEngine = AndroidBillingEngine(driver, GatewaySequenceAllocator(driver))
+                val seqAlloc = GatewaySequenceAllocator(driver)
+                val billingEngine = AndroidBillingEngine(driver, seqAlloc)
+                val inventoryEngine = AndroidInventoryEngine(driver)
+                val supplierEngine = AndroidSupplierAndExpenseEngine(driver, inventoryEngine)
+                val tableEngine = AndroidTableAndKotEngine(driver, billingEngine, inventoryEngine)
+                val defaultLoc = driver.query("SELECT id FROM stock_locations WHERE company_id = ? AND is_active = 1 LIMIT 1", arrayOf(creds.companyId))
+                    .firstOrNull()?.get("id")?.toString() ?: ""
+
                 for (i in 0 until cmds.length()) {
                     val cmd = cmds.getJSONObject(i)
                     val cmdId = cmd.getString("id")
                     val cmdType = cmd.optString("command_type", "")
                     val aggId = cmd.optString("aggregate_id", "")
                     val reqBy = cmd.optString("requested_by", creds.gatewayId).ifBlank { creds.gatewayId }
+                    val reqRole = cmd.optString("requested_role", "ADMIN").uppercase()
                     val payloadObj = cmd.optJSONObject("payload_json") ?: JSONObject()
-                    try {
-                        when (cmdType) {
-                            "DELETE_INVOICE" -> {
-                                val res = billingEngine.deleteEligibleInvoice(creds.companyId, reqBy, aggId, payloadObj.optString("reason", ""))
-                                cloudClient.ackAdminCommand(creds, cmdId, "EXECUTED", res, null)
-                            }
-                            else -> {
-                                cloudClient.ackAdminCommand(creds, cmdId, "REJECTED", null, "Unsupported command: $cmdType")
-                            }
-                        }
-                    } catch (e: Exception) {
-                        cloudClient.ackAdminCommand(creds, cmdId, "REJECTED", null, e.message ?: "Command failed")
+
+                    // Deduplicate: if already executed/rejected locally (e.g. lost ack or crash), re-ack without re-executing
+                    val prev = driver.query(
+                        "SELECT status, result_json, error_message FROM executed_admin_commands WHERE command_id = ?",
+                        arrayOf(cmdId)
+                    )
+                    if (prev.isNotEmpty()) {
+                        val p = prev[0]
+                        val prevRes = (p["result_json"] as? String)?.let { runCatching { JSONObject(it) }.getOrNull() }
+                        cloudClient.ackAdminCommand(
+                            creds, cmdId, p["status"].toString(), prevRes, p["error_message"] as? String
+                        )
+                        continue
                     }
+
+                    // Validate role, expiration, and authority generation
+                    val expiresAtStr = cmd.optString("expires_at", "")
+                    val isExpired = expiresAtStr.isNotBlank() && runCatching {
+                        Instant.parse(expiresAtStr).isBefore(Instant.now())
+                    }.getOrDefault(false)
+                    val cmdAuthGen = cmd.optLong("authority_generation", 1L)
+                    val localAuthGen = ((driver.query("SELECT authority_generation FROM gateway_state WHERE id = 1").firstOrNull()?.get("authority_generation") as? Number)?.toLong()) ?: 1L
+
+                    val cmdUser = GatewayAuthUser(
+                        userId = reqBy,
+                        companyId = creds.companyId,
+                        outletId = creds.outletId,
+                        username = "cloud_admin",
+                        fullName = "Cloud Admin",
+                        roleCode = reqRole,
+                        tokenVersion = 1,
+                        permissions = listOf("*")
+                    )
+
+                    var finalStatus = "EXECUTED"
+                    var finalRes: JSONObject? = null
+                    var finalErr: String? = null
+
+                    if (reqRole !in setOf("ADMIN", "STORE_MANAGER")) {
+                        finalStatus = "REJECTED"
+                        finalErr = "Unauthorized role for remote admin command: $reqRole"
+                    } else if (isExpired) {
+                        finalStatus = "REJECTED"
+                        finalErr = "Command expired before gateway execution"
+                    } else if (cmdAuthGen > localAuthGen) {
+                        finalStatus = "REJECTED"
+                        finalErr = "Authority generation mismatch (cmd=$cmdAuthGen, local=$localAuthGen)"
+                    } else {
+                        try {
+                            finalRes = when (cmdType) {
+                                "DELETE_INVOICE" -> billingEngine.deleteEligibleInvoice(
+                                    creds.companyId, reqBy, aggId, payloadObj.optString("reason", "")
+                                )
+                                "REFUND_INVOICE" -> billingEngine.refundInvoice(
+                                    cmdUser,
+                                    aggId,
+                                    payloadObj.optLong("amountPaise", (payloadObj.optDouble("amount", 0.0) * 100.0).toLong()),
+                                    payloadObj.optString("refundMethod", "CASH"),
+                                    payloadObj.optString("reason", "Cloud Admin refund")
+                                )
+                                "INVENTORY_ADJUSTMENT" -> {
+                                    val locId = payloadObj.optString("locationId", "").ifBlank { defaultLoc }
+                                    val adjType = payloadObj.optString("adjustmentType", "ADJUSTMENT")
+                                    val itemsArr = payloadObj.optJSONArray("items") ?: JSONArray()
+                                    val arrRes = JSONArray()
+                                    for (j in 0 until itemsArr.length()) {
+                                        val it = itemsArr.getJSONObject(j)
+                                        val rawQty = it.optDouble("quantity", 0.0)
+                                        val signedQty = if (adjType == "WASTAGE" || adjType == "DECREASE") -kotlin.math.abs(rawQty) else rawQty
+                                        arrRes.put(inventoryEngine.recordStockMovement(
+                                            user = cmdUser,
+                                            inventoryItemId = it.getString("inventoryItemId"),
+                                            locationId = locId,
+                                            movementType = adjType,
+                                            deltaMillis = (signedQty * 1000.0).toLong(),
+                                            unitCostMicros = (it.optDouble("unitCost", 0.0) * 1000000.0).toLong()
+                                        ))
+                                    }
+                                    JSONObject().put("items", arrRes)
+                                }
+                                "INVENTORY_PURCHASE" -> {
+                                    val locId = payloadObj.optString("locationId", "").ifBlank { defaultLoc }
+                                    val supId = payloadObj.optString("supplierId", "").ifBlank { "DIRECT" }
+                                    val itemsArr = payloadObj.optJSONArray("items") ?: JSONArray()
+                                    val lines = (0 until itemsArr.length()).map { j ->
+                                        val o = itemsArr.getJSONObject(j)
+                                        val qtyMillis = (o.optDouble("quantity", 0.0) * 1000.0).toLong()
+                                        val costMicros = (o.optDouble("unitCost", 0.0) * 1000000.0).toLong()
+                                        PurchaseLineInput(o.getString("inventoryItemId"), qtyMillis, qtyMillis, costMicros)
+                                    }
+                                    supplierEngine.createAndReceivePurchase(
+                                        user = cmdUser,
+                                        supplierId = supId,
+                                        locationId = locId,
+                                        lines = lines,
+                                        receiveNow = payloadObj.optString("status", "RECEIVED") == "RECEIVED"
+                                    )
+                                }
+                                "CREATE_EXPENSE" -> supplierEngine.createExpense(
+                                    user = cmdUser,
+                                    categoryId = payloadObj.getString("categoryId"),
+                                    description = payloadObj.optString("description", "Cloud Admin expense"),
+                                    amountPaise = payloadObj.optLong("amountPaise", (payloadObj.optDouble("amount", 0.0) * 100.0).toLong()),
+                                    paidAmountPaise = payloadObj.optLong("paidAmountPaise", (payloadObj.optDouble("paidAmount", 0.0) * 100.0).toLong()),
+                                    paymentMethod = payloadObj.optString("paymentMethod", "CASH"),
+                                    paymentSource = payloadObj.optString("paymentSource", "POS_CASH_DRAWER"),
+                                    requiresApproval = payloadObj.optBoolean("requiresApproval", false)
+                                )
+                                "REVIEW_EXPENSE" -> supplierEngine.reviewExpense(
+                                    cmdUser, aggId, payloadObj.optString("decision", "APPROVED")
+                                )
+                                "REOPEN_SESSION" -> tableEngine.reopenSession(cmdUser, aggId)
+                                "CANCEL_EMPTY_SESSION" -> tableEngine.cancelSession(
+                                    cmdUser, aggId, payloadObj.optString("reason", "Cloud Admin cancel")
+                                )
+                                else -> {
+                                    finalStatus = "REJECTED"
+                                    finalErr = "Unsupported command: $cmdType"
+                                    null
+                                }
+                            }
+                        } catch (e: Exception) {
+                            finalStatus = "REJECTED"
+                            finalErr = e.message ?: "Command failed"
+                        }
+                    }
+
+                    driver.exec(
+                        """
+                        INSERT OR IGNORE INTO executed_admin_commands (
+                            command_id, command_type, status, result_json, error_message, executed_at
+                        ) VALUES (?, ?, ?, ?, ?, ?)
+                        """.trimIndent(),
+                        arrayOf(cmdId, cmdType, finalStatus, finalRes?.toString(), finalErr, Instant.now().toString())
+                    )
+                    cloudClient.ackAdminCommand(creds, cmdId, finalStatus, finalRes, finalErr)
                 }
             }
         } catch (_: Exception) {

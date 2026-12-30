@@ -172,23 +172,8 @@ function createApp(options = {}) {
   const companyRouter = createCompanyRouter({ dbPool: options.dbPool });
   app.use(`${config.API_PREFIX}/company`, companyRouter);
 
-  const autoBumpConfig = (req, res, next) => {
-    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
-      res.on('finish', () => {
-        if (res.statusCode >= 200 && res.statusCode < 300) {
-          const cid = req.tenant?.companyId || req.user?.companyId || null;
-          if (cid && options.dbPool) {
-            const { bumpOutletConfigVersionTx } = require('./services/hybrid-gateway.service');
-            bumpOutletConfigVersionTx(options.dbPool, cid).catch(() => {});
-          }
-        }
-      });
-    }
-    next();
-  };
-
   const brandRouter = createBrandRouter({ dbPool: options.dbPool });
-  app.use(`${config.API_PREFIX}/brands`, autoBumpConfig, brandRouter);
+  app.use(`${config.API_PREFIX}/brands`, brandRouter);
 
   const userRouter = createUserRouter({ dbPool: options.dbPool });
   app.use(`${config.API_PREFIX}/users`, userRouter);
@@ -197,16 +182,16 @@ function createApp(options = {}) {
   app.use(`${config.API_PREFIX}/roles`, roleRouter);
 
   const categoryRouter = createCategoryRouter({ dbPool: options.dbPool });
-  app.use(`${config.API_PREFIX}/categories`, autoBumpConfig, categoryRouter);
+  app.use(`${config.API_PREFIX}/categories`, categoryRouter);
 
   const productRouter = createProductRouter({ dbPool: options.dbPool });
-  app.use(`${config.API_PREFIX}/products`, autoBumpConfig, productRouter);
+  app.use(`${config.API_PREFIX}/products`, productRouter);
 
   // Product image uploads & serving
   app.use(`${config.API_PREFIX}/media`, createMediaRouter({ dbPool: options.dbPool }));
 
   const taxRateRouter = createTaxRateRouter({ dbPool: options.dbPool });
-  app.use(`${config.API_PREFIX}/tax-rates`, autoBumpConfig, taxRateRouter);
+  app.use(`${config.API_PREFIX}/tax-rates`, taxRateRouter);
 
   const hybridGuard = createHybridAuthorityGuard({ dbPool: options.dbPool });
 
@@ -214,7 +199,7 @@ function createApp(options = {}) {
   app.use(`${config.API_PREFIX}/billing`, hybridGuard, billingRouter);
 
   const inventoryRouter = createInventoryRouter({ dbPool: options.dbPool });
-  app.use(`${config.API_PREFIX}/inventory`, autoBumpConfig, hybridGuard, inventoryRouter);
+  app.use(`${config.API_PREFIX}/inventory`, hybridGuard, inventoryRouter);
 
   const expenseRouter = createExpenseRouter({ dbPool: options.dbPool });
   app.use(`${config.API_PREFIX}/expenses`, hybridGuard, expenseRouter);
@@ -226,7 +211,7 @@ function createApp(options = {}) {
   app.use(`${config.API_PREFIX}/kot`, hybridGuard, kotRouter);
 
   const tableRouter = createTableRouter({ dbPool: options.dbPool });
-  app.use(`${config.API_PREFIX}/tables`, autoBumpConfig, hybridGuard, tableRouter);
+  app.use(`${config.API_PREFIX}/tables`, hybridGuard, tableRouter);
 
   const parcelRouter = createParcelRouter({ dbPool: options.dbPool });
   app.use(`${config.API_PREFIX}/parcel-orders`, hybridGuard, parcelRouter);

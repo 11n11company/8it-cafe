@@ -379,6 +379,10 @@ async function executeRequest(endpoint, options = {}, url, config, method, meta 
     throw err;
   }
 
+  if (response.status === 202 && json?.pendingGatewayExecution && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('8it:admin-command-queued', { detail: json.data || {} }));
+  }
+
   return json;
 }
 
@@ -475,7 +479,9 @@ export const api = {
 
   hybrid: {
     listOutlets: () => request('/hybrid/outlets'),
-    getReconciliation: (outletId) => request(`/hybrid/outlets/${outletId}/reconciliation`)
+    getReconciliation: (outletId) => request(`/hybrid/outlets/${outletId}/reconciliation`),
+    listAdminCommands: (limit = 25) => request(`/sync/commands/admin-list?limit=${limit}`),
+    getAdminCommandStatus: (id) => request(`/sync/commands/${id}/status`)
   },
 
   // Company Profile

@@ -953,6 +953,22 @@ object GatewayMigrations {
                 )
                 """.trimIndent()
             )
+        ),
+        GatewayMigration(
+            version = 14,
+            name = "014_executed_admin_commands",
+            statements = listOf(
+                """
+                CREATE TABLE IF NOT EXISTS executed_admin_commands (
+                    command_id TEXT PRIMARY KEY,
+                    command_type TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    result_json TEXT,
+                    error_message TEXT,
+                    executed_at TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
         )
     )
 
