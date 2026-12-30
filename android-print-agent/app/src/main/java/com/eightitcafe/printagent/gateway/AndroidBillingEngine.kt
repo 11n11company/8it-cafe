@@ -598,7 +598,8 @@ class AndroidBillingEngine(
         invoiceId: String,
         refundAmountPaise: Long,
         refundMethod: String = "CASH",
-        reason: String
+        reason: String,
+        adminCommandId: String? = null
     ): JSONObject {
         AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER"))
         if (reason.isBlank()) throw GatewaySecurityException("REASON_REQUIRED", 400, "Refund reason is required.")
@@ -684,12 +685,14 @@ class AndroidBillingEngine(
                     })
                 })
 
-                JSONObject().apply {
+                val out = JSONObject().apply {
                     put("refundVoucherId", rvId)
                     put("voucherNumber", rvNum)
                     put("creditNoteNumber", cnNum)
                     put("refundAmountPaise", refundAmountPaise)
                 }
+                AndroidPosSupport.recordExecutedAdminCommandInTx(driver, adminCommandId, "REFUND_INVOICE", "EXECUTED", out.toString())
+                out
             }
         }
     }
@@ -1085,7 +1088,8 @@ class AndroidBillingEngine(
         companyId: String,
         userId: String,
         invoiceId: String,
-        reason: String? = null
+        reason: String? = null,
+        adminCommandId: String? = null
     ): JSONObject = writeMutex.withLock {
         driver.inImmediateTransaction {
             val ctx = AndroidPosSupport.requireGatewayAuthority(driver, companyId)
@@ -1111,11 +1115,13 @@ class AndroidBillingEngine(
                 put("invoiceId", invoiceId)
                 put("invoiceNumber", inv["invoice_number"])
             })
-            JSONObject().apply {
+            val out = JSONObject().apply {
                 put("deleted", true)
                 put("invoiceId", invoiceId)
                 put("invoiceNumber", inv["invoice_number"])
             }
+            AndroidPosSupport.recordExecutedAdminCommandInTx(driver, adminCommandId, "DELETE_INVOICE", "EXECUTED", out.toString())
+            out
         }
     }
 }

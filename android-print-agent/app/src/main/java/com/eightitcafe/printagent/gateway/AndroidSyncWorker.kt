@@ -290,18 +290,19 @@ class AndroidSyncWorker(
                         finalErr = "Authority generation mismatch (cmd=$cmdAuthGen, local=$localAuthGen)"
                     } else {
                         try {
-                            val res = when (cmdType) {
+                            finalRes = when (cmdType) {
                                     "DELETE_INVOICE" -> billingEngine.deleteEligibleInvoice(
-                                        creds.companyId, reqBy, aggId, payloadObj.optString("reason", "")
+                                        creds.companyId, reqBy, aggId, payloadObj.optString("reason", ""), adminCommandId = cmdId
                                     )
                                     "REFUND_INVOICE" -> billingEngine.refundInvoice(
                                         cmdUser,
                                         aggId,
                                         payloadObj.optLong("amountPaise", (payloadObj.optDouble("amount", 0.0) * 100.0).toLong()),
                                         payloadObj.optString("refundMethod", "CASH"),
-                                        payloadObj.optString("reason", "Cloud Admin refund")
+                                        payloadObj.optString("reason", "Cloud Admin refund"),
+                                        adminCommandId = cmdId
                                     )
-                                    "INVENTORY_ADJUSTMENT" -> {
+                                    "INVENTORY_ADJUSTMENT" -> driver.inImmediateTransaction {
                                         val locId = payloadObj.optString("locationId", "").ifBlank { defaultLoc }
                                         val adjType = payloadObj.optString("adjustmentType", "ADJUSTMENT")
                                         val itemsArr = payloadObj.optJSONArray("items") ?: JSONArray()
@@ -319,25 +320,37 @@ class AndroidSyncWorker(
                                                 unitCostMicros = (it.optDouble("unitCost", 0.0) * 1000000.0).toLong()
                                             ))
                                         }
-                                        JSONObject().put("items", arrRes)
+                                        val out = JSONObject().put("items", arrRes)
+                                        AndroidPosSupport.recordExecutedAdminCommandInTx(driver, cmdId, cmdType, "EXECUTED", out.toString())
+                                        out
                                     }
-                                    "INVENTORY_OPENING_STOCK" -> {
+                                    "INVENTORY_OPENING_STOCK" -> driver.inImmediateTransaction {
                                         val locId = payloadObj.optString("locationId", "").ifBlank { defaultLoc }
                                         val itemsArr = payloadObj.optJSONArray("items") ?: JSONArray()
                                         val arrRes = JSONArray()
                                         for (j in 0 until itemsArr.length()) {
                                             val it = itemsArr.getJSONObject(j)
+                                            val itemId = it.getString("inventoryItemId")
+                                            val existingOpening = ((driver.query(
+                                                "SELECT COUNT(*) AS c FROM stock_movements WHERE company_id = ? AND inventory_item_id = ? AND location_id = ? AND movement_type = 'OPENING_STOCK'",
+                                                arrayOf(creds.companyId, itemId, locId)
+                                            ).firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+                                            if (existingOpening > 0L) {
+                                                throw GatewaySecurityException("OPENING_STOCK_ALREADY_INITIALIZED", 409, "Opening stock has already been initialized for item $itemId.")
+                                            }
                                             val qty = it.optDouble("quantity", 0.0)
                                             arrRes.put(inventoryEngine.recordStockMovement(
                                                 user = cmdUser,
-                                                inventoryItemId = it.getString("inventoryItemId"),
+                                                inventoryItemId = itemId,
                                                 locationId = locId,
                                                 movementType = "OPENING_STOCK",
                                                 deltaMillis = (qty * 1000.0).toLong(),
                                                 unitCostMicros = (it.optDouble("unitCost", 0.0) * 1000000.0).toLong()
                                             ))
                                         }
-                                        JSONObject().put("items", arrRes)
+                                        val out = JSONObject().put("items", arrRes)
+                                        AndroidPosSupport.recordExecutedAdminCommandInTx(driver, cmdId, cmdType, "EXECUTED", out.toString())
+                                        out
                                     }
                                     "INVENTORY_PURCHASE" -> {
                                         val locId = payloadObj.optString("locationId", "").ifBlank { defaultLoc }
@@ -354,11 +367,12 @@ class AndroidSyncWorker(
                                             supplierId = supId,
                                             locationId = locId,
                                             lines = lines,
-                                            receiveNow = payloadObj.optString("status", "RECEIVED") == "RECEIVED"
+                                            receiveNow = payloadObj.optString("status", "RECEIVED") == "RECEIVED",
+                                            adminCommandId = cmdId
                                         )
                                     }
-                                    "INVENTORY_RECEIVE_PURCHASE" -> supplierEngine.receivePurchaseOrder(cmdUser, aggId)
-                                    "REVIEW_STOCK_COUNT" -> {
+                                    "INVENTORY_RECEIVE_PURCHASE" -> supplierEngine.receivePurchaseOrder(cmdUser, aggId, adminCommandId = cmdId)
+                                    "REVIEW_STOCK_COUNT" -> driver.inImmediateTransaction {
                                         val decision = payloadObj.optString("decision", "APPROVED").uppercase()
                                         val locId = payloadObj.optString("locationId", "").ifBlank { defaultLoc }
                                         val adjArr = JSONArray()
@@ -385,11 +399,13 @@ class AndroidSyncWorker(
                                                 }
                                             }
                                         }
-                                        JSONObject().apply {
+                                        val out = JSONObject().apply {
                                             put("sessionId", aggId)
                                             put("decision", decision)
                                             put("adjustments", adjArr)
                                         }
+                                        AndroidPosSupport.recordExecutedAdminCommandInTx(driver, cmdId, cmdType, "EXECUTED", out.toString())
+                                        out
                                     }
                                     "CREATE_EXPENSE" -> supplierEngine.createExpense(
                                         user = cmdUser,
@@ -399,26 +415,18 @@ class AndroidSyncWorker(
                                         paidAmountPaise = payloadObj.optLong("paidAmountPaise", (payloadObj.optDouble("paidAmount", 0.0) * 100.0).toLong()),
                                         paymentMethod = payloadObj.optString("paymentMethod", "CASH"),
                                         paymentSource = payloadObj.optString("paymentSource", "POS_CASH_DRAWER"),
-                                        requiresApproval = payloadObj.optBoolean("requiresApproval", false)
+                                        requiresApproval = payloadObj.optBoolean("requiresApproval", false),
+                                        adminCommandId = cmdId
                                     )
                                     "REVIEW_EXPENSE" -> supplierEngine.reviewExpense(
-                                        cmdUser, aggId, payloadObj.optString("decision", "APPROVED")
+                                        cmdUser, aggId, payloadObj.optString("decision", "APPROVED"), adminCommandId = cmdId
                                     )
-                                    "REOPEN_SESSION" -> tableEngine.reopenSession(cmdUser, aggId)
+                                    "REOPEN_SESSION" -> tableEngine.reopenSession(cmdUser, aggId, adminCommandId = cmdId)
                                     "CANCEL_EMPTY_SESSION" -> tableEngine.cancelSession(
-                                        cmdUser, aggId, payloadObj.optString("reason", "Cloud Admin cancel")
+                                        cmdUser, aggId, payloadObj.optString("reason", "Cloud Admin cancel"), adminCommandId = cmdId
                                     )
                                     else -> throw GatewaySecurityException("UNSUPPORTED_COMMAND", 400, "Unsupported command: $cmdType")
                                 }
-                            driver.exec(
-                                """
-                                INSERT OR IGNORE INTO executed_admin_commands (
-                                    command_id, command_type, status, result_json, error_message, executed_at
-                                ) VALUES (?, ?, 'EXECUTED', ?, NULL, ?)
-                                """.trimIndent(),
-                                arrayOf(cmdId, cmdType, res.toString(), Instant.now().toString())
-                            )
-                            finalRes = res
                         } catch (e: Exception) {
                             finalStatus = "REJECTED"
                             finalErr = e.message ?: "Command failed"

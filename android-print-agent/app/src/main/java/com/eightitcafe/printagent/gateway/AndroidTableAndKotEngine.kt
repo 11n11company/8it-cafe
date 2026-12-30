@@ -835,7 +835,7 @@ class AndroidTableAndKotEngine(
         }
     }
 
-    suspend fun cancelSession(user: GatewayAuthUser, sessionId: String, reason: String? = null): JSONObject {
+    suspend fun cancelSession(user: GatewayAuthUser, sessionId: String, reason: String? = null, adminCommandId: String? = null): JSONObject {
         AndroidPosSupport.requireRole(user, setOf("WAITER", "CASHIER", "ADMIN", "STORE_MANAGER"))
         return writeMutex.withLock {
             driver.inImmediateTransaction {
@@ -891,17 +891,19 @@ class AndroidTableAndKotEngine(
                         put("performed_by", user.userId)
                     })
                 })
-                JSONObject().apply {
+                val out = JSONObject().apply {
                     put("sessionId", sessionId)
                     put("status", "CANCELLED")
                     put("isFullCancel", true)
                     put("message", "Empty table session cancelled.")
                 }
+                AndroidPosSupport.recordExecutedAdminCommandInTx(driver, adminCommandId, "CANCEL_EMPTY_SESSION", "EXECUTED", out.toString())
+                out
             }
         }
     }
 
-    suspend fun reopenSession(user: GatewayAuthUser, sessionId: String): JSONObject {
+    suspend fun reopenSession(user: GatewayAuthUser, sessionId: String, adminCommandId: String? = null): JSONObject {
         AndroidPosSupport.requireRole(user, setOf("WAITER", "CASHIER", "ADMIN", "STORE_MANAGER"))
         return writeMutex.withLock {
             driver.inImmediateTransaction {
@@ -933,7 +935,9 @@ class AndroidTableAndKotEngine(
                         put("performed_by", user.userId)
                     })
                 })
-                JSONObject().apply { put("sessionId", sessionId); put("status", "OCCUPIED") }
+                val out = JSONObject().apply { put("sessionId", sessionId); put("status", "OCCUPIED") }
+                AndroidPosSupport.recordExecutedAdminCommandInTx(driver, adminCommandId, "REOPEN_SESSION", "EXECUTED", out.toString())
+                out
             }
         }
     }

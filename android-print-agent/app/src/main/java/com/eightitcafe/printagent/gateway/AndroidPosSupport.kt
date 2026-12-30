@@ -146,4 +146,23 @@ object AndroidPosSupport {
         val p = abs % 100
         return "${if (neg) "-" else ""}$rs.${p.toString().padStart(2, '0')}"
     }
+
+    fun recordExecutedAdminCommandInTx(
+        driver: GatewaySqlDriver,
+        commandId: String?,
+        commandType: String,
+        status: String,
+        resultJson: String? = null,
+        errorMessage: String? = null
+    ) {
+        if (commandId.isNullOrBlank()) return
+        driver.exec(
+            """
+            INSERT OR IGNORE INTO executed_admin_commands (
+                command_id, command_type, status, result_json, error_message, executed_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """.trimIndent(),
+            arrayOf(commandId, commandType, status, resultJson, errorMessage, Instant.now().toString())
+        )
+    }
 }

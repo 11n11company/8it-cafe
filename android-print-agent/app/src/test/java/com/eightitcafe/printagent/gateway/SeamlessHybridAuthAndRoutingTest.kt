@@ -78,18 +78,22 @@ class SeamlessHybridAuthAndRoutingTest {
             }
         }
 
+        private var txDepth = 0
         override fun <T> inImmediateTransaction(block: () -> T): T {
+            val isOuter = txDepth == 0
             val prev = conn.autoCommit
-            conn.autoCommit = false
+            if (isOuter) conn.autoCommit = false
+            txDepth++
             return try {
                 val res = block()
-                conn.commit()
+                if (isOuter) conn.commit()
                 res
             } catch (t: Throwable) {
-                conn.rollback()
+                if (isOuter) conn.rollback()
                 throw t
             } finally {
-                conn.autoCommit = prev
+                txDepth--
+                if (isOuter) conn.autoCommit = prev
             }
         }
 
@@ -1471,5 +1475,57 @@ class SeamlessHybridAuthAndRoutingTest {
             assertEquals(409, resp.code)
         }
         assertEquals(1, driver.query("SELECT id FROM invoices WHERE id = ?", arrayOf(paidId)).size)
+    }
+
+    @Test
+    fun atomicAdminCommandDedupAndInventoryParityHoldAcrossReplay() = kotlinx.coroutines.runBlocking {
+        driver.exec("UPDATE gateway_state SET authority_mode = 'HYBRID_ACTIVE' WHERE id = 1")
+        driver.exec(
+            "INSERT OR IGNORE INTO inventory_items (id, company_id, sku, name, item_type, current_cost_micros, minimum_stock_millis, is_active) VALUES ('inv-milk', ?, 'MILK-1', 'Milk', 'INGREDIENT', 50000000, 2000, 1)",
+            arrayOf(companyId)
+        )
+        driver.exec(
+            "INSERT OR IGNORE INTO suppliers (id, company_id, name, is_active) VALUES ('sup-1', ?, 'Dairy Farm', 1)",
+            arrayOf(companyId)
+        )
+
+        val invEngine = AndroidInventoryEngine(driver)
+        val supEngine = AndroidSupplierAndExpenseEngine(driver, invEngine)
+        val adminUser = GatewayAuthUser("u-admin", companyId, outletId, "admin", "Admin", "ADMIN", 1, listOf("*"))
+
+        // 1. Purchase order with receiveNow=false does NOT increase stock before receiving
+        val poCmdId = "cmd-po-ordered-1"
+        val poRes = supEngine.createAndReceivePurchase(
+            user = adminUser,
+            supplierId = "sup-1",
+            locationId = "loc-1",
+            lines = listOf(PurchaseLineInput("inv-milk", 5000L, 5000L, 50000000L)),
+            receiveNow = false,
+            adminCommandId = poCmdId
+        )
+        val poId = poRes.getString("purchaseId")
+        assertEquals("ORDERED", poRes.getString("status"))
+        assertEquals(0, driver.query("SELECT * FROM stock_balances WHERE inventory_item_id = 'inv-milk'").size)
+        // Verify atomic executed_admin_commands record committed in same transaction
+        assertEquals(1, driver.query("SELECT * FROM executed_admin_commands WHERE command_id = ?", arrayOf(poCmdId)).size)
+
+        // 2. Receiving purchase increases stock and records executed_admin_commands atomically
+        val rcvCmdId = "cmd-po-rcv-1"
+        val rcvRes = supEngine.receivePurchaseOrder(adminUser, poId, adminCommandId = rcvCmdId)
+        assertEquals("RECEIVED", rcvRes.getString("status"))
+        val bal1 = (driver.query("SELECT quantity_on_hand_millis FROM stock_balances WHERE inventory_item_id = 'inv-milk'")[0]["quantity_on_hand_millis"] as Number).toLong()
+        assertEquals(5000L, bal1)
+        assertEquals(1, driver.query("SELECT * FROM executed_admin_commands WHERE command_id = ?", arrayOf(rcvCmdId)).size)
+
+        // 3. Receiving the same purchase twice is prevented with 409 ALREADY_RECEIVED
+        var duplicateBlocked = false
+        try {
+            supEngine.receivePurchaseOrder(adminUser, poId)
+        } catch (e: GatewaySecurityException) {
+            duplicateBlocked = e.code == "ALREADY_RECEIVED" && e.httpStatus == 409
+        }
+        assertTrue(duplicateBlocked)
+        val bal2 = (driver.query("SELECT quantity_on_hand_millis FROM stock_balances WHERE inventory_item_id = 'inv-milk'")[0]["quantity_on_hand_millis"] as Number).toLong()
+        assertEquals(5000L, bal2)
     }
 }

@@ -31,7 +31,8 @@ class AndroidSupplierAndExpenseEngine(
         supplierId: String,
         locationId: String,
         lines: List<PurchaseLineInput>,
-        receiveNow: Boolean = true
+        receiveNow: Boolean = true,
+        adminCommandId: String? = null
     ): JSONObject {
         AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "CASHIER"))
         if (lines.isEmpty()) throw GatewaySecurityException("EMPTY_PURCHASE", 400, "Purchase lines required.")
@@ -111,12 +112,14 @@ class AndroidSupplierAndExpenseEngine(
                     put("items", itemArr)
                 })
 
-                JSONObject().apply {
+                val out = JSONObject().apply {
                     put("purchaseId", purchaseId)
                     put("purchaseNumber", poNum)
                     put("status", status)
                     put("totalAmountPaise", totalPaise)
                 }
+                AndroidPosSupport.recordExecutedAdminCommandInTx(driver, adminCommandId, "INVENTORY_PURCHASE", "EXECUTED", out.toString())
+                out
             }
         }
     }
@@ -216,7 +219,8 @@ class AndroidSupplierAndExpenseEngine(
         paidAmountPaise: Long = 0L,
         paymentMethod: String = "CASH",
         paymentSource: String = "POS_CASH_DRAWER",
-        requiresApproval: Boolean = false
+        requiresApproval: Boolean = false,
+        adminCommandId: String? = null
     ): JSONObject {
         AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "CASHIER"))
         if (amountPaise <= 0 || paidAmountPaise < 0 || paidAmountPaise > amountPaise) {
@@ -317,18 +321,20 @@ class AndroidSupplierAndExpenseEngine(
                     put("drawerMovements", drawerArr)
                 })
 
-                JSONObject().apply {
+                val out = JSONObject().apply {
                     put("expenseId", expId)
                     put("expenseNumber", expNum)
                     put("approvalStatus", approvalStatus)
                     put("paymentStatus", paymentStatus)
                     put("outstandingPaise", amountPaise - paidAmountPaise)
                 }
+                AndroidPosSupport.recordExecutedAdminCommandInTx(driver, adminCommandId, "CREATE_EXPENSE", "EXECUTED", out.toString())
+                out
             }
         }
     }
 
-    suspend fun reviewExpense(user: GatewayAuthUser, expenseId: String, decision: String): JSONObject {
+    suspend fun reviewExpense(user: GatewayAuthUser, expenseId: String, decision: String, adminCommandId: String? = null): JSONObject {
         AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER"))
         if (decision !in setOf("APPROVED", "REJECTED")) throw GatewaySecurityException("INVALID_DECISION", 400, "Decision must be APPROVED or REJECTED.")
         val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
@@ -353,7 +359,9 @@ class AndroidSupplierAndExpenseEngine(
                         put("recorded_by", e["recorded_by"])
                     })
                 })
-                JSONObject().apply { put("expenseId", expenseId); put("approvalStatus", decision) }
+                val out = JSONObject().apply { put("expenseId", expenseId); put("approvalStatus", decision) }
+                AndroidPosSupport.recordExecutedAdminCommandInTx(driver, adminCommandId, "REVIEW_EXPENSE", "EXECUTED", out.toString())
+                out
             }
         }
     }
@@ -384,7 +392,7 @@ class AndroidSupplierAndExpenseEngine(
         return JSONObject().apply { put("queueId", qId); put("sha256", sha); put("status", "PENDING_UPLOAD") }
     }
 
-    suspend fun receivePurchaseOrder(user: GatewayAuthUser, purchaseId: String): JSONObject {
+    suspend fun receivePurchaseOrder(user: GatewayAuthUser, purchaseId: String, adminCommandId: String? = null): JSONObject {
         AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER", "CASHIER"))
         val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
         return writeMutex.withLock {
@@ -428,7 +436,9 @@ class AndroidSupplierAndExpenseEngine(
                         put("purchase_number", p["purchase_number"])
                     })
                 })
-                JSONObject().apply { put("purchaseId", purchaseId); put("status", "RECEIVED") }
+                val out = JSONObject().apply { put("purchaseId", purchaseId); put("status", "RECEIVED") }
+                AndroidPosSupport.recordExecutedAdminCommandInTx(driver, adminCommandId, "INVENTORY_RECEIVE_PURCHASE", "EXECUTED", out.toString())
+                out
             }
         }
     }
