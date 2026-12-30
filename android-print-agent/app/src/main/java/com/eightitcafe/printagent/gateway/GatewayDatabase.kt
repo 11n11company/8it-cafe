@@ -904,6 +904,55 @@ object GatewayMigrations {
             statements = listOf(
                 "DELETE FROM gateway_kot_sequences WHERE last_seq >= 100000"
             )
+        ),
+        GatewayMigration(
+            version = 13,
+            name = "013_indexes_and_offline_digital_menu",
+            statements = listOf(
+                "CREATE INDEX IF NOT EXISTS idx_invoices_company_created ON invoices (company_id, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_print_jobs_company_status ON print_jobs (company_id, status, created_at)",
+                "CREATE INDEX IF NOT EXISTS idx_sync_outbox_company_status ON sync_outbox (company_id, status, operation_seq)",
+                "CREATE INDEX IF NOT EXISTS idx_table_sessions_lookup ON table_sessions (company_id, table_id, closed_at, status)",
+                "ALTER TABLE restaurant_tables ADD COLUMN qr_token TEXT",
+                "DROP TRIGGER IF EXISTS trg_invoices_immutable_delete",
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_invoices_immutable_delete
+                BEFORE DELETE ON invoices
+                WHEN OLD.payment_status NOT IN ('PENDING', 'DRAFT')
+                BEGIN
+                    SELECT RAISE(ABORT, 'Finalized local invoices cannot be deleted');
+                END
+                """.trimIndent(),
+                """
+                CREATE TABLE IF NOT EXISTS digital_menu_orders (
+                    id TEXT PRIMARY KEY,
+                    company_id TEXT NOT NULL,
+                    table_id TEXT NOT NULL,
+                    billing_group_id TEXT,
+                    table_session_id TEXT,
+                    customer_name TEXT,
+                    guest_token TEXT,
+                    items_json TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'PENDING_APPROVAL',
+                    notes TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """.trimIndent(),
+                """
+                CREATE TABLE IF NOT EXISTS digital_menu_service_calls (
+                    id TEXT PRIMARY KEY,
+                    company_id TEXT NOT NULL,
+                    table_id TEXT NOT NULL,
+                    table_session_id TEXT,
+                    customer_name TEXT,
+                    call_type TEXT NOT NULL DEFAULT 'WAITER',
+                    status TEXT NOT NULL DEFAULT 'OPEN',
+                    created_at TEXT NOT NULL,
+                    resolved_at TEXT
+                )
+                """.trimIndent()
+            )
         )
     )
 

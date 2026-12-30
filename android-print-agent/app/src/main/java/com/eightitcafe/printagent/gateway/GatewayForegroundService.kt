@@ -203,6 +203,7 @@ class GatewayForegroundService : Service() {
             lastError = null
             isRunning = true
 
+            AndroidPosSupport.onOutboxEnqueued = { triggerSyncNow() }
             registerNetworkMonitor(tlsPort)
             startBackgroundSyncLoop(sqlDriver, ktor)
         } catch (e: Throwable) {
@@ -263,7 +264,7 @@ class GatewayForegroundService : Service() {
                             res.transientError != null -> "Retry pending: ${res.transientError}"
                             else -> "Synced ${res.acknowledgedCount} ops, cfg v${res.configVersion}"
                         }
-                        backoffMs = if (res.cloudReachable && res.transientError == null) 15_000L else (backoffMs * 2).coerceAtMost(300_000L)
+                        backoffMs = if (res.cloudReachable && res.transientError == null) 60_000L else (backoffMs * 2).coerceAtMost(300_000L)
                     } catch (e: Exception) {
                         isCloudReachable = false
                         lastSyncSummary = "Sync error: ${e.message}"

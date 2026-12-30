@@ -213,6 +213,46 @@ class AndroidSyncWorker(
             // Config pull failure never invalidates synced transactions
         }
 
+        // 4. Execute queued remote Cloud Admin commands (e.g. eligible invoice delete)
+        try {
+            val cmds = cloudClient.fetchPendingAdminCommands(creds)
+            if (cmds.length() > 0) {
+                val billingEngine = AndroidBillingEngine(driver, GatewaySequenceAllocator(driver))
+                for (i in 0 until cmds.length()) {
+                    val cmd = cmds.getJSONObject(i)
+                    val cmdId = cmd.getString("id")
+                    val cmdType = cmd.optString("command_type", "")
+                    val aggId = cmd.optString("aggregate_id", "")
+                    val reqBy = cmd.optString("requested_by", creds.gatewayId).ifBlank { creds.gatewayId }
+                    val payloadObj = cmd.optJSONObject("payload_json") ?: JSONObject()
+                    try {
+                        when (cmdType) {
+                            "DELETE_INVOICE" -> {
+                                val res = billingEngine.deleteEligibleInvoice(creds.companyId, reqBy, aggId, payloadObj.optString("reason", ""))
+                                cloudClient.ackAdminCommand(creds, cmdId, "EXECUTED", res, null)
+                            }
+                            else -> {
+                                cloudClient.ackAdminCommand(creds, cmdId, "REJECTED", null, "Unsupported command: $cmdType")
+                            }
+                        }
+                    } catch (e: Exception) {
+                        cloudClient.ackAdminCommand(creds, cmdId, "REJECTED", null, e.message ?: "Command failed")
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Admin command fetch errors are retried on next sync cycle
+        }
+
+        // 5. Safe outbox retention cleanup (purge ACKNOWLEDGED rows older than 30 days)
+        try {
+            val cutoffIso = Instant.now().minusSeconds(30L * 24L * 3600L).toString()
+            driver.exec(
+                "DELETE FROM sync_outbox WHERE company_id = ? AND status = 'ACKNOWLEDGED' AND acknowledged_at IS NOT NULL AND acknowledged_at < ?",
+                arrayOf(creds.companyId, cutoffIso)
+            )
+        } catch (_: Exception) {}
+
         return SyncCycleResult(
             cloudReachable = true,
             pushedCount = pushedCount,

@@ -1011,6 +1011,35 @@ const SYNC_OPERATION_HANDLERS = {
       }
       return { applied: true, refundVoucherId: rv.id };
     }
+  },
+
+  INVOICE_DELETED_SYNC: {
+    validate(op) {
+      const invoiceId = op.payload?.invoice_id || op.payload?.invoiceId;
+      assertUuid(invoiceId, 'payload.invoice_id');
+    },
+    async apply(client, op, gateway) {
+      const invoiceId = op.payload.invoice_id || op.payload.invoiceId;
+      const existing = await client.query(
+        `SELECT id, payment_status FROM invoices WHERE id = $1 AND company_id = $2 FOR UPDATE`,
+        [invoiceId, gateway.companyId]
+      );
+      if (existing.rowCount === 0) {
+        return { applied: true, invoiceId, alreadyAbsent: true };
+      }
+      if (!['PENDING', 'DRAFT'].includes(existing.rows[0].payment_status)) {
+        return {
+          applied: false,
+          invoiceId,
+          skippedReason: `Cannot delete invoice in status ${existing.rows[0].payment_status}`
+        };
+      }
+      await client.query(`DELETE FROM kot_items WHERE kot_id IN (SELECT id FROM kitchen_order_tickets WHERE invoice_id = $1)`, [invoiceId]);
+      await client.query(`DELETE FROM kitchen_order_tickets WHERE invoice_id = $1 AND company_id = $2`, [invoiceId, gateway.companyId]);
+      await client.query(`DELETE FROM invoice_items WHERE invoice_id = $1`, [invoiceId]);
+      await client.query(`DELETE FROM invoices WHERE id = $1 AND company_id = $2`, [invoiceId, gateway.companyId]);
+      return { applied: true, invoiceId, deleted: true };
+    }
   }
 };
 

@@ -1080,4 +1080,42 @@ class AndroidBillingEngine(
             }
         }
     }
+
+    suspend fun deleteEligibleInvoice(
+        companyId: String,
+        userId: String,
+        invoiceId: String,
+        reason: String? = null
+    ): JSONObject = writeMutex.withLock {
+        driver.inImmediateTransaction {
+            val ctx = AndroidPosSupport.requireGatewayAuthority(driver, companyId)
+            val rows = driver.query("SELECT * FROM invoices WHERE id = ? AND company_id = ?", arrayOf(invoiceId, companyId))
+            if (rows.isEmpty()) throw GatewaySecurityException("INVOICE_NOT_FOUND", 404, "Invoice not found.")
+            val inv = rows[0]
+            val payStatus = (inv["payment_status"] as? String) ?: "PAID"
+            if (payStatus !in setOf("PENDING", "DRAFT")) {
+                throw GatewaySecurityException("INVOICE_NOT_ELIGIBLE", 409, "Paid or partially paid invoices cannot be permanently deleted; use refund workflow.")
+            }
+            val payCount = ((driver.query("SELECT COUNT(*) AS c FROM payments WHERE invoice_id = ? AND status = 'SUCCESS'", arrayOf(invoiceId)).firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+            val kotCount = ((driver.query("SELECT COUNT(*) AS c FROM kots WHERE invoice_id = ?", arrayOf(invoiceId)).firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+            if (payCount > 0L || kotCount > 0L) {
+                throw GatewaySecurityException("INVOICE_HAS_DEPENDENCIES", 409, "Invoices with payments or dispatched KOTs cannot be deleted.")
+            }
+            driver.exec("DELETE FROM invoice_items WHERE invoice_id = ? AND company_id = ?", arrayOf(invoiceId, companyId))
+            driver.exec("DELETE FROM invoices WHERE id = ? AND company_id = ?", arrayOf(invoiceId, companyId))
+            AndroidPosSupport.recordAudit(driver, companyId, userId, "INVOICE_DELETED_ADMIN", "INVOICE", invoiceId, JSONObject().apply {
+                put("invoiceNumber", inv["invoice_number"])
+                if (!reason.isNullOrBlank()) put("reason", reason)
+            })
+            AndroidPosSupport.enqueueOutbox(driver, ctx, "INVOICE", invoiceId, "INVOICE_DELETED_SYNC", JSONObject().apply {
+                put("invoiceId", invoiceId)
+                put("invoiceNumber", inv["invoice_number"])
+            })
+            JSONObject().apply {
+                put("deleted", true)
+                put("invoiceId", invoiceId)
+                put("invoiceNumber", inv["invoice_number"])
+            }
+        }
+    }
 }

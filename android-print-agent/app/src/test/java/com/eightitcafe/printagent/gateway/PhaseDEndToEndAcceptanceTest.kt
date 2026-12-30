@@ -217,9 +217,8 @@ class PhaseDEndToEndAcceptanceTest {
             assertEquals(200, swCode)
             assertTrue(swBody.contains("8it-local-gateway-v1") && swBody.contains("startsWith('/api/')"))
 
-            val (qrCode, qrBody) = get("/api/v1/public/menu/tbl-token-1")
-            assertEquals(501, qrCode)
-            assertTrue(qrBody.contains("NOT_SUPPORTED_OFFLINE"))
+            val (qrCode, _) = get("/api/v1/public/menu/tbl-token-1")
+            assertEquals(404, qrCode)
 
             // 3-4. Cashier & Waiter login + Admin login
             val (_, cLogin) = post("/api/v1/auth/login", """{"username":"cashier1","pin":"1234"}""")

@@ -888,8 +888,23 @@ async function getActiveHybridGatewayInfo(dbPool, companyId) {
   }
 }
 
+async function bumpOutletConfigVersionTx(dbClient, companyId) {
+  if (!dbClient || !companyId) return;
+  try {
+    await dbClient.query(
+      `UPDATE outlet_hybrid_configs
+       SET config_version = config_version + 1, updated_at = clock_timestamp()
+       WHERE company_id = $1 AND hybrid_mode_enabled = TRUE`,
+      [companyId]
+    );
+  } catch {
+    // Safe no-op in minimal unit test mocks or pre-058 schemas
+  }
+}
+
 module.exports = {
   HybridError,
+  bumpOutletConfigVersionTx,
   recordGatewayLanUrl,
   getActiveHybridGatewayInfo,
   isHybridActivationGloballyEnabled,

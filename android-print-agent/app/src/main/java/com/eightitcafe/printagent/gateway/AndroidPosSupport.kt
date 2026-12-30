@@ -78,6 +78,9 @@ object AndroidPosSupport {
         )
     }
 
+    @Volatile
+    var onOutboxEnqueued: (() -> Unit)? = null
+
     fun enqueueOutbox(
         driver: GatewaySqlDriver,
         ctx: GatewayContextInfo,
@@ -102,6 +105,7 @@ object AndroidPosSupport {
                 aggregateType, aggregateId, operationType, payloadJson, sha, Instant.now().toString()
             )
         )
+        try { onOutboxEnqueued?.invoke() } catch (_: Throwable) {}
         return opId
     }
 

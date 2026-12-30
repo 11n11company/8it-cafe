@@ -872,6 +872,8 @@ class AndroidTableAndKotEngine(
                 }
 
                 val nowIso = Instant.now().toString()
+                val tableId = sRows[0]["table_id"] as String
+                val histId = UUID.randomUUID().toString()
                 driver.exec(
                     "UPDATE table_sessions SET status = 'CANCELLED', closed_at = ?, updated_at = ? WHERE id = ? AND company_id = ?",
                     arrayOf(nowIso, nowIso, sessionId, user.companyId)
@@ -879,10 +881,15 @@ class AndroidTableAndKotEngine(
                 AndroidPosSupport.recordAudit(driver, user.companyId, user.userId, "SESSION_CANCELLED_EMPTY", "TABLE_SESSION", sessionId, JSONObject().apply {
                     if (!reason.isNullOrBlank()) put("reason", reason)
                 })
-                AndroidPosSupport.enqueueOutbox(driver, ctx, "TABLE_OP", sessionId, "TABLE_OP_SYNC", JSONObject().apply {
-                    put("sessionId", sessionId)
-                    put("action", "CANCEL_EMPTY_SESSION")
-                    put("closedAt", nowIso)
+                AndroidPosSupport.enqueueOutbox(driver, ctx, "TABLE_OP", histId, "TABLE_OP_SYNC", JSONObject().apply {
+                    put("history", JSONObject().apply {
+                        put("id", histId)
+                        put("operation_type", "CANCEL_EMPTY_SESSION")
+                        put("source_table_ids", JSONArray(listOf(tableId)))
+                        put("destination_table_ids", JSONArray())
+                        put("affected_session_ids", JSONArray(listOf(sessionId)))
+                        put("performed_by", user.userId)
+                    })
                 })
                 JSONObject().apply {
                     put("sessionId", sessionId)
@@ -890,6 +897,39 @@ class AndroidTableAndKotEngine(
                     put("isFullCancel", true)
                     put("message", "Empty table session cancelled.")
                 }
+            }
+        }
+    }
+
+    suspend fun reopenSession(user: GatewayAuthUser, sessionId: String): JSONObject {
+        AndroidPosSupport.requireRole(user, setOf("WAITER", "CASHIER", "ADMIN", "STORE_MANAGER"))
+        return writeMutex.withLock {
+            driver.inImmediateTransaction {
+                val ctx = AndroidPosSupport.requireGatewayAuthority(driver, user.companyId)
+                val rows = driver.query(
+                    "SELECT table_id, status FROM table_sessions WHERE id = ? AND company_id = ?",
+                    arrayOf(sessionId, user.companyId)
+                )
+                if (rows.isEmpty()) throw GatewaySecurityException("SESSION_NOT_FOUND", 404, "Table session not found.")
+                val tableId = rows[0]["table_id"] as String
+                val nowIso = Instant.now().toString()
+                val histId = UUID.randomUUID().toString()
+                driver.exec(
+                    "UPDATE table_sessions SET status = 'OCCUPIED', closed_at = NULL, updated_at = ? WHERE id = ? AND company_id = ?",
+                    arrayOf(nowIso, sessionId, user.companyId)
+                )
+                AndroidPosSupport.recordAudit(driver, user.companyId, user.userId, "SESSION_REOPENED", "TABLE_SESSION", sessionId)
+                AndroidPosSupport.enqueueOutbox(driver, ctx, "TABLE_OP", histId, "TABLE_OP_SYNC", JSONObject().apply {
+                    put("history", JSONObject().apply {
+                        put("id", histId)
+                        put("operation_type", "REOPEN_SESSION")
+                        put("source_table_ids", JSONArray(listOf(tableId)))
+                        put("destination_table_ids", JSONArray(listOf(tableId)))
+                        put("affected_session_ids", JSONArray(listOf(sessionId)))
+                        put("performed_by", user.userId)
+                    })
+                })
+                JSONObject().apply { put("sessionId", sessionId); put("status", "OCCUPIED") }
             }
         }
     }

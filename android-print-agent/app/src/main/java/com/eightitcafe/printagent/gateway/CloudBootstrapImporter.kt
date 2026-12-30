@@ -330,14 +330,15 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
             val name = rt.optString("name", "Table $tNum")
             val bgCount = rt.optInt("billing_group_count", 1)
             val active = if (rt.optBoolean("is_active", true)) 1 else 0
+            val qrToken = if (!rt.isNull("qr_token")) rt.optString("qr_token", "").trim().ifBlank { null } else null
             driver.upsert(
                 table = "restaurant_tables",
                 whereClause = "id = ?",
                 whereArgs = arrayOf(id),
-                insertSql = "INSERT INTO restaurant_tables (id, company_id, table_number, name, billing_group_count, is_active) VALUES (?, ?, ?, ?, ?, ?)",
-                insertArgs = arrayOf(id, companyId, tNum, name, bgCount, active),
-                updateSql = "UPDATE restaurant_tables SET name = ?, billing_group_count = ?, is_active = ? WHERE id = ?",
-                updateArgs = arrayOf(name, bgCount, active, id)
+                insertSql = "INSERT INTO restaurant_tables (id, company_id, table_number, name, billing_group_count, qr_token, is_active) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                insertArgs = arrayOf(id, companyId, tNum, name, bgCount, qrToken, active),
+                updateSql = "UPDATE restaurant_tables SET name = ?, billing_group_count = ?, qr_token = COALESCE(?, qr_token), is_active = ? WHERE id = ?",
+                updateArgs = arrayOf(name, bgCount, qrToken, active, id)
             )
         }
 

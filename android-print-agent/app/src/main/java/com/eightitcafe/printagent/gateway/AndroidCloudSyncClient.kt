@@ -168,6 +168,26 @@ class AndroidCloudSyncClient(
         )
     }
 
+    fun fetchPendingAdminCommands(creds: GatewayCloudCredentials): JSONArray {
+        val resp = getGatewayJson("${creds.cloudBaseUrl.trimEnd('/')}/api/v1/sync/commands", creds)
+        return resp.optJSONObject("data")?.optJSONArray("commands") ?: JSONArray()
+    }
+
+    fun ackAdminCommand(
+        creds: GatewayCloudCredentials,
+        commandId: String,
+        status: String,
+        result: JSONObject? = null,
+        errorMessage: String? = null
+    ): JSONObject {
+        val body = JSONObject().apply {
+            put("status", status)
+            if (result != null) put("result", result)
+            if (!errorMessage.isNullOrBlank()) put("errorMessage", errorMessage)
+        }
+        return postGatewayJson("${creds.cloudBaseUrl.trimEnd('/')}/api/v1/sync/commands/$commandId/ack", body, creds)
+    }
+
     private fun getJson(url: String, bearer: String? = null): JSONObject {
         val req = Request.Builder().url(url).get().apply {
             if (!bearer.isNullOrBlank()) header("Authorization", "Bearer $bearer")

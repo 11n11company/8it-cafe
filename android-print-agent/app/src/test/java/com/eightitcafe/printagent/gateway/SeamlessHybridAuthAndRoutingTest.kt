@@ -1330,5 +1330,146 @@ class SeamlessHybridAuthAndRoutingTest {
             assertEquals(200, resp.code)
             assertTrue(JSONObject(resp.body!!.string()).getJSONObject("data").isNull("activeSession"))
         }
+
+        // Verify cancelSession outbox TABLE_OP_SYNC includes history
+        val outboxRows = driver.query("SELECT payload_json FROM sync_outbox WHERE operation_type = 'TABLE_OP_SYNC' ORDER BY rowid DESC LIMIT 1")
+        assertTrue(outboxRows.isNotEmpty())
+        val opPayload = JSONObject(outboxRows[0]["payload_json"].toString())
+        assertTrue(opPayload.has("history"))
+        assertEquals("CANCEL_EMPTY_SESSION", opPayload.getJSONObject("history").getString("operation_type"))
+    }
+
+    @Test
+    fun offlineDigitalQrMenuOrderApprovalServiceCallAndReopenSessionWork() {
+        driver.exec("UPDATE gateway_state SET authority_mode = 'HYBRID_ACTIVE' WHERE id = 1")
+        driver.exec(
+            """
+            INSERT OR REPLACE INTO restaurant_tables (id, company_id, table_number, name, billing_group_count, qr_token, is_active)
+            VALUES ('t-qr', ?, 9, 'Table 9', 1, 'qr-token-9', 1)
+            """.trimIndent(),
+            arrayOf(companyId)
+        )
+        driver.exec(
+            """
+            INSERT OR REPLACE INTO table_billing_groups (id, company_id, table_id, group_index, group_suffix, display_label, is_active)
+            VALUES ('bg-qr-a', ?, 't-qr', 1, 'A', 'Table 9A', 1)
+            """.trimIndent(),
+            arrayOf(companyId)
+        )
+
+        // 1. Public menu lookup works without auth
+        http.newCall(Request.Builder().url("http://127.0.0.1:$port/api/v1/public/menu/qr-token-9").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val data = JSONObject(resp.body!!.string()).getJSONObject("data")
+            assertEquals(9, data.getJSONObject("table").getInt("tableNumber"))
+            assertTrue(data.getJSONArray("products").length() >= 1)
+        }
+
+        // 2. Customer submits QR order offline
+        val (qrOrderCode, qrOrderBody) = postJson(
+            "/api/v1/public/menu/qr-token-9/orders",
+            """{"customerName":"Guest 9","items":[{"productId":"p1","quantity":2,"notes":"Hot"}]}"""
+        )
+        assertEquals(200, qrOrderCode)
+        val qrOrderId = JSONObject(qrOrderBody).getJSONObject("data").getString("id")
+
+        // 3. Customer raises service call offline
+        val (scCode, scBody) = postJson(
+            "/api/v1/public/menu/qr-token-9/service-call",
+            """{"callType":"CALL_WAITER","notes":"Water please"}"""
+        )
+        assertEquals(200, scCode)
+        val scId = JSONObject(scBody).getJSONObject("data").getString("id")
+
+        // 4. Waiter approves QR order -> creates table session + KOT
+        val (_, wExBody) = postJson("/api/v1/auth/session-exchange", """{"cloudToken":"valid-cloud-waiter-jwt"}""")
+        val waiterToken = JSONObject(wExBody).getJSONObject("data").getString("token")
+        val (appCode, appBody) = postJson(
+            "/api/v1/digital-menu/orders/$qrOrderId/approve",
+            """{"billingGroupId":"bg-qr-a"}""",
+            token = waiterToken
+        )
+        assertEquals(200, appCode)
+        val appData = JSONObject(appBody).getJSONObject("data")
+        val sessionId = appData.getString("sessionId")
+        assertTrue(appData.getString("kotNumber").startsWith("KOT-D-"))
+
+        // 5. Waiter resolves service call
+        val (resCode, _) = postJson(
+            "/api/v1/digital-menu/service-calls/$scId/resolve",
+            """{}""",
+            token = waiterToken
+        )
+        assertEquals(200, resCode)
+
+        // 6. Reopen session from BILLING_REQUESTED -> OCCUPIED
+        driver.exec("UPDATE table_sessions SET status = 'BILLING_REQUESTED' WHERE id = ?", arrayOf(sessionId))
+        val (reopenCode, reopenBody) = postJson(
+            "/api/v1/tables/sessions/$sessionId/reopen",
+            """{"reason":"Add dessert"}""",
+            token = waiterToken
+        )
+        assertEquals(200, reopenCode)
+        assertEquals("OCCUPIED", JSONObject(reopenBody).getJSONObject("data").getString("status"))
+    }
+
+    @Test
+    fun deleteEligibleInvoiceAllowsPendingAndRejectsPaid() {
+        driver.exec("UPDATE gateway_state SET authority_mode = 'HYBRID_ACTIVE' WHERE id = 1")
+        driver.exec(
+            """UPDATE staff_offline_auth SET role_code = 'ADMIN', permissions_json = '["billing:delete","billing:view"]' WHERE user_id = 'u-cashier'"""
+        )
+        val (exCode, exBody) = postJson("/api/v1/auth/session-exchange", """{"cloudToken":"valid-cloud-cashier-jwt"}""")
+        assertEquals(200, exCode)
+        val adminToken = JSONObject(exBody).getJSONObject("data").getString("token")
+
+        // Create a PENDING invoice via parcel KOT (with KOT attached -> 409, then without KOT -> 200)
+        val (pk1Code, pk1Body) = postJson(
+            "/api/v1/kot/parcel",
+            """{"items":[{"productId":"p1","quantity":1}]}""",
+            token = adminToken
+        )
+        assertEquals(200, pk1Code)
+        val pendingId = JSONObject(pk1Body).getJSONObject("data").getString("invoiceId")
+
+        val delWithKotReq = Request.Builder()
+            .url("http://127.0.0.1:$port/api/v1/billing/invoices/$pendingId")
+            .header("Authorization", "Bearer $adminToken")
+            .delete()
+            .build()
+        http.newCall(delWithKotReq).execute().use { resp ->
+            assertEquals(409, resp.code)
+        }
+
+        driver.exec("DELETE FROM kots WHERE invoice_id = ?", arrayOf(pendingId))
+        val delPendingReq = Request.Builder()
+            .url("http://127.0.0.1:$port/api/v1/billing/invoices/$pendingId")
+            .header("Authorization", "Bearer $adminToken")
+            .delete()
+            .build()
+        http.newCall(delPendingReq).execute().use { resp ->
+            assertEquals(200, resp.code)
+        }
+        assertEquals(0, driver.query("SELECT id FROM invoices WHERE id = ?", arrayOf(pendingId)).size)
+
+        // Create a second parcel invoice and mark PAID -> must be rejected with 409
+        val (pk2Code, pk2Body) = postJson(
+            "/api/v1/kot/parcel",
+            """{"items":[{"productId":"p1","quantity":1}]}""",
+            token = adminToken
+        )
+        assertEquals(200, pk2Code)
+        val paidId = JSONObject(pk2Body).getJSONObject("data").getString("invoiceId")
+        driver.exec("UPDATE invoices SET payment_status = 'PAID' WHERE id = ?", arrayOf(paidId))
+
+        val delPaidReq = Request.Builder()
+            .url("http://127.0.0.1:$port/api/v1/billing/invoices/$paidId")
+            .header("Authorization", "Bearer $adminToken")
+            .delete()
+            .build()
+        http.newCall(delPaidReq).execute().use { resp ->
+            assertEquals(409, resp.code)
+        }
+        assertEquals(1, driver.query("SELECT id FROM invoices WHERE id = ?", arrayOf(paidId)).size)
     }
 }

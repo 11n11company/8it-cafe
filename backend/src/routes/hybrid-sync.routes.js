@@ -271,6 +271,50 @@ function createSyncRouter(options = {}) {
     });
   });
 
+  router.get('/commands', requireGatewayAuth, async (req, res, next) => {
+    try {
+      const cmdRes = await dbPool.query(
+        `SELECT id, command_type, aggregate_type, aggregate_id, payload_json, requested_by, created_at
+         FROM hybrid_admin_commands
+         WHERE company_id = $1 AND outlet_id = $2 AND status = 'PENDING_GATEWAY'
+         ORDER BY created_at ASC
+         LIMIT 25`,
+        [req.gateway.companyId, req.gateway.outletId]
+      );
+      res.json({ success: true, data: { commands: cmdRes.rows } });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
+  router.post('/commands/:id/ack', requireGatewayAuth, async (req, res, next) => {
+    try {
+      const status = String(req.body?.status || 'EXECUTED').toUpperCase();
+      if (!['EXECUTED', 'REJECTED'].includes(status)) {
+        return res.status(400).json({ success: false, error: { code: 'INVALID_STATUS', message: 'Status must be EXECUTED or REJECTED.' } });
+      }
+      await dbPool.query(
+        `UPDATE hybrid_admin_commands
+         SET status = $1,
+             result_json = $2,
+             error_message = $3,
+             executed_at = clock_timestamp()
+         WHERE id = $4 AND company_id = $5 AND outlet_id = $6`,
+        [
+          status,
+          req.body?.result ? JSON.stringify(req.body.result) : null,
+          req.body?.errorMessage || null,
+          req.params.id,
+          req.gateway.companyId,
+          req.gateway.outletId
+        ]
+      );
+      res.json({ success: true, data: { id: req.params.id, status } });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
   // Idempotent private expense attachment registration & verified upload
   router.post('/attachments', requireGatewayAuth, async (req, res, next) => {
     try {
