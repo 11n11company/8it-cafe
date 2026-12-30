@@ -124,7 +124,11 @@ class PhaseESyncAndReconciliationTest {
                     call.respondText(JSONObject().apply { put("success", true); put("data", env) }.toString(), ContentType.Application.Json)
                 }
                 post("/api/v1/sync/heartbeat") {
-                    call.respondText("""{"success":true,"data":{"gatewayId":"$gatewayId","authorityGeneration":$activeAuthGen}}""", ContentType.Application.Json)
+                    if (!cloudOnline) {
+                        call.respondText("down", ContentType.Text.Plain, HttpStatusCode.ServiceUnavailable)
+                    } else {
+                        call.respondText("""{"success":true,"data":{"gatewayId":"$gatewayId","authorityGeneration":$activeAuthGen}}""", ContentType.Application.Json)
+                    }
                 }
                 post("/api/v1/sync/push") {
                     val body = JSONObject(call.receiveText())

@@ -12,6 +12,7 @@ data class SyncCycleResult(
     val acknowledgedCount: Int = 0,
     val attachmentsUploaded: Int = 0,
     val configVersion: Long = 0L,
+    val hadWork: Boolean = false,
     val conflictError: String? = null,
     val transientError: String? = null
 )
@@ -28,23 +29,20 @@ class AndroidSyncWorker(
     private val importer = CloudBootstrapImporter(driver)
 
     suspend fun syncOnce(creds: GatewayCloudCredentials): SyncCycleResult {
-        if (!cloudClient.checkHealth(creds.cloudBaseUrl)) {
-            return SyncCycleResult(cloudReachable = false)
-        }
-
-        val gwRow = driver.query("SELECT authority_generation, config_version FROM gateway_state WHERE id = 1").firstOrNull()
+        val gwRow = driver.query("SELECT authority_mode, authority_generation, config_version FROM gateway_state WHERE id = 1").firstOrNull()
             ?: return SyncCycleResult(cloudReachable = true, transientError = "GATEWAY_NOT_PROVISIONED")
 
+        val localAuthorityMode = (gwRow["authority_mode"] as? String) ?: "PROVISIONING"
         val authorityGeneration = (gwRow["authority_generation"] as Number).toLong()
         var configVersion = (gwRow["config_version"] as Number).toLong()
 
-        try {
+        val heartbeatData = try {
             cloudClient.heartbeat(creds)
         } catch (e: CloudSyncHttpException) {
             if (e.statusCode in setOf(401, 403, 409)) {
                 return SyncCycleResult(cloudReachable = true, conflictError = "${e.errorCode}: ${e.message}")
             }
-            return SyncCycleResult(cloudReachable = true, transientError = e.message)
+            return SyncCycleResult(cloudReachable = e.statusCode < 500, transientError = e.message)
         } catch (e: Exception) {
             return SyncCycleResult(cloudReachable = false, transientError = e.message)
         }
@@ -200,23 +198,38 @@ class AndroidSyncWorker(
             }
         }
 
-        // 3. Pull cloud configuration & authority updates safely
-        try {
-            val pullData = cloudClient.pullConfigUpdates(creds, configVersion)
-            importer.applyAuthoritySync(creds.gatewayId, creds.companyId, creds.outletId, pullData)
-            if (!pullData.optBoolean("upToDate", true)) {
-                val newVer = importer.applyConfigPull(creds.companyId, creds.outletId, pullData)
-                configVersion = newVer
-                onConfigUpdated?.invoke(newVer)
+        // 3. Pull cloud configuration & authority updates only when heartbeat indicates version/authority change
+        var configChanged = false
+        val remoteConfigVersion = if (heartbeatData.has("latestConfigVersion")) heartbeatData.optLong("latestConfigVersion", -1L) else -1L
+        val remoteAuthorityMode = heartbeatData.optString("authorityMode", "").ifBlank { null }
+        val remoteAuthorityGen = if (heartbeatData.has("authorityGeneration")) heartbeatData.optLong("authorityGeneration", authorityGeneration) else authorityGeneration
+        val shouldPullConfig = remoteConfigVersion < 0L ||
+            remoteConfigVersion > configVersion ||
+            (remoteAuthorityMode != null && remoteAuthorityMode != localAuthorityMode) ||
+            remoteAuthorityGen != authorityGeneration
+        if (shouldPullConfig) {
+            try {
+                val pullData = cloudClient.pullConfigUpdates(creds, configVersion)
+                importer.applyAuthoritySync(creds.gatewayId, creds.companyId, creds.outletId, pullData)
+                if (!pullData.optBoolean("upToDate", true)) {
+                    val newVer = importer.applyConfigPull(creds.companyId, creds.outletId, pullData)
+                    configVersion = newVer
+                    configChanged = true
+                    onConfigUpdated?.invoke(newVer)
+                }
+            } catch (_: Exception) {
+                // Config pull failure never invalidates synced transactions
             }
-        } catch (_: Exception) {
-            // Config pull failure never invalidates synced transactions
         }
 
-        // 4. Execute queued remote Cloud Admin commands atomically with local deduplication
-        try {
-            val cmds = cloudClient.fetchPendingAdminCommands(creds)
-            if (cmds.length() > 0) {
+        // 4. Execute queued remote Cloud Admin commands only when pendingAdminCommandCount > 0 (or legacy server omits field)
+        var executedCommandCount = 0
+        val pendingCmdHint = if (heartbeatData.has("pendingAdminCommandCount")) heartbeatData.optInt("pendingAdminCommandCount", -1) else -1
+        if (pendingCmdHint != 0) {
+            try {
+                val cmds = cloudClient.fetchPendingAdminCommands(creds)
+                if (cmds.length() > 0) {
+                    executedCommandCount = cmds.length()
                 val seqAlloc = GatewaySequenceAllocator(driver)
                 val billingEngine = AndroidBillingEngine(driver, seqAlloc)
                 val inventoryEngine = AndroidInventoryEngine(driver)
@@ -449,6 +462,7 @@ class AndroidSyncWorker(
         } catch (_: Exception) {
             // Admin command fetch errors are retried on next sync cycle
         }
+        }
 
         // 5. Safe outbox retention cleanup (purge ACKNOWLEDGED rows older than 30 days)
         try {
@@ -464,7 +478,8 @@ class AndroidSyncWorker(
             pushedCount = pushedCount,
             acknowledgedCount = ackedCount,
             attachmentsUploaded = attachmentsUploaded,
-            configVersion = configVersion
+            configVersion = configVersion,
+            hadWork = pushedCount > 0 || attachmentsUploaded > 0 || configChanged || executedCommandCount > 0
         )
     }
 }

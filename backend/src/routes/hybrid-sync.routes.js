@@ -18,7 +18,8 @@ const {
   enrollGateway,
   authenticateGateway,
   rotateGatewayCredential,
-  revokeGateway
+  revokeGateway,
+  recordGatewayLanUrl
 } = require('../services/hybrid-gateway.service');
 const { buildCloudProvisioningSnapshot } = require('../services/hybrid-provisioning.service');
 const {
@@ -258,18 +259,43 @@ function createSyncRouter(options = {}) {
     }
   });
 
-  router.post('/heartbeat', requireGatewayAuth, async (req, res) => {
-    if (req.body?.lanBaseUrl) {
-      hybridGatewayService.recordGatewayLanUrl(req.gateway.id, req.body.lanBaseUrl);
-    }
-    res.json({
-      success: true,
-      data: {
-        gatewayId: req.gateway.id,
-        authorityGeneration: req.gateway.authorityGeneration,
-        serverTime: new Date().toISOString()
+  router.post('/heartbeat', requireGatewayAuth, async (req, res, next) => {
+    try {
+      if (req.body?.lanBaseUrl) {
+        recordGatewayLanUrl(req.gateway.id, req.body.lanBaseUrl);
       }
-    });
+      const [cfgRes, cmdRes] = await Promise.all([
+        dbPool.query(
+          `SELECT authority_mode, config_version
+           FROM outlet_hybrid_configs
+           WHERE company_id = $1 AND outlet_id = $2
+           LIMIT 1`,
+          [req.gateway.companyId, req.gateway.outletId]
+        ),
+        dbPool.query(
+          `SELECT COUNT(*)::int AS pending_count
+           FROM hybrid_admin_commands
+           WHERE company_id = $1 AND outlet_id = $2
+             AND status = 'PENDING_GATEWAY'
+             AND expires_at > clock_timestamp()`,
+          [req.gateway.companyId, req.gateway.outletId]
+        )
+      ]);
+      const cfg = cfgRes.rows[0] || {};
+      res.json({
+        success: true,
+        data: {
+          gatewayId: req.gateway.id,
+          authorityGeneration: req.gateway.authorityGeneration,
+          authorityMode: cfg.authority_mode || null,
+          latestConfigVersion: Number(cfg.config_version || 0),
+          pendingAdminCommandCount: Number(cmdRes.rows[0]?.pending_count || 0),
+          serverTime: new Date().toISOString()
+        }
+      });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
   });
 
   router.get('/commands', requireGatewayAuth, async (req, res, next) => {

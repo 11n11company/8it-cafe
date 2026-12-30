@@ -251,6 +251,7 @@ class GatewayForegroundService : Service() {
         }
         syncJob = serviceScope.launch {
             var backoffMs = 5_000L
+            var consecutiveIdleCycles = 0
             while (isRunning) {
                 val creds = loadCloudCredentials(sqlDriver)
                 if (creds != null) {
@@ -264,8 +265,20 @@ class GatewayForegroundService : Service() {
                             res.transientError != null -> "Retry pending: ${res.transientError}"
                             else -> "Synced ${res.acknowledgedCount} ops, cfg v${res.configVersion}"
                         }
-                        backoffMs = if (res.cloudReachable && res.transientError == null) 60_000L else (backoffMs * 2).coerceAtMost(300_000L)
+                        if (res.cloudReachable && res.transientError == null) {
+                            if (res.hadWork || res.pushedCount > 0 || res.attachmentsUploaded > 0) {
+                                consecutiveIdleCycles = 0
+                                backoffMs = 60_000L
+                            } else {
+                                consecutiveIdleCycles++
+                                backoffMs = if (consecutiveIdleCycles >= 3) 120_000L else 60_000L
+                            }
+                        } else {
+                            consecutiveIdleCycles = 0
+                            backoffMs = (backoffMs * 2).coerceAtMost(300_000L)
+                        }
                     } catch (e: Exception) {
+                        consecutiveIdleCycles = 0
                         isCloudReachable = false
                         lastSyncSummary = "Sync error: ${e.message}"
                         backoffMs = (backoffMs * 2).coerceAtMost(300_000L)
@@ -273,6 +286,7 @@ class GatewayForegroundService : Service() {
                         isSyncingNow = false
                     }
                 } else {
+                    consecutiveIdleCycles = 0
                     isCloudReachable = false
                     lastSyncSummary = "Not enrolled"
                     backoffMs = 30_000L

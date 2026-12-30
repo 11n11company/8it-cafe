@@ -199,8 +199,8 @@ describe('Phase A Real-Time WebSocket & PG LISTEN/NOTIFY Integration Tests', () 
     assert.equal(tokRes.status, 200, JSON.stringify(tokRes.body));
     agentAToken = tokRes.body.data.token;
 
-    // Give PG LISTEN clients a brief moment to subscribe
-    await new Promise((r) => setTimeout(r, 200));
+    // Give PG LISTEN clients a brief moment to subscribe under CI load
+    await new Promise((r) => setTimeout(r, 400));
   });
 
   after(async () => {

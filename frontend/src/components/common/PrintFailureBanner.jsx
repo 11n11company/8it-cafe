@@ -29,7 +29,10 @@ export function PrintFailureBanner() {
   useEffect(() => {
     loadAlerts({ noRetry: true });
     const timer = !isRealtimeConnected
-      ? setInterval(() => loadAlerts({ noRetry: true }), 8000)
+      ? setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden) return;
+          loadAlerts({ noRetry: true });
+        }, 8000)
       : null;
     const unsubRealtime = subscribeRealtime(
       ['print_job.failed', 'print_job.completed', 'printer.status_changed', 'realtime.resync'],
