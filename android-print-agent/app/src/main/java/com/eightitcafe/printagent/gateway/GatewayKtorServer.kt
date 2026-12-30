@@ -58,7 +58,9 @@ class GatewayKtorServer(
     var caCertificatePemProvider: (() -> String?)? = null,
     var allowedCorsOrigins: Set<String> = emptySet(),
     var cloudSessionVerifier: ((cloudBaseUrl: String, token: String) -> JSONObject?)? = null,
-    var cloudLoginVerifier: ((cloudBaseUrl: String, username: String, password: String, companyId: String?) -> CloudLoginResult)? = null
+    var cloudLoginVerifier: ((cloudBaseUrl: String, username: String, password: String, companyId: String?) -> CloudLoginResult)? = null,
+    var backupDirProvider: (() -> java.io.File)? = null,
+    var backupKeyProvider: (() -> ByteArray)? = null
 ) {
     private var engine: ApplicationEngine? = null
     private val wsSessions = CopyOnWriteArrayList<DefaultWebSocketSession>()
@@ -391,8 +393,79 @@ class GatewayKtorServer(
                             put("wsClients", wsSessions.size)
                             put("pendingPrintJobs", pendingPrints)
                             put("failedOrUncertainPrintJobs", failedPrints)
+                            put("lastBackupStatus", GatewayForegroundService.lastBackupStatus)
+                            put("lastBackupAt", GatewayForegroundService.lastBackupAt ?: JSONObject.NULL)
+                            put("lastBackupError", GatewayForegroundService.lastBackupError ?: JSONObject.NULL)
                         }
                     }
+                }
+                get("/api/v1/gateway/backups") {
+                    withAuthed(call) { user ->
+                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER"))
+                        val backupDir = backupDirProvider?.invoke()
+                            ?: throw GatewaySecurityException("BACKUP_DIR_UNAVAILABLE", 503, "Backup directory not configured.")
+                        val key = backupKeyProvider?.invoke()
+                            ?: throw GatewaySecurityException("BACKUP_KEY_UNAVAILABLE", 503, "Backup key not configured.")
+                        val mgr = GatewayBackupManager(driver, key)
+                        val items = mgr.listBackups(backupDir)
+                        JSONObject().apply {
+                            put("lastBackupStatus", GatewayForegroundService.lastBackupStatus)
+                            put("lastBackupAt", GatewayForegroundService.lastBackupAt ?: JSONObject.NULL)
+                            put("lastBackupError", GatewayForegroundService.lastBackupError ?: JSONObject.NULL)
+                            put("backups", JSONArray(items))
+                        }
+                    }
+                }
+                post("/api/v1/gateway/backups/create") {
+                    withAuthed(call) { user ->
+                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER"))
+                        val backupDir = backupDirProvider?.invoke()
+                            ?: throw GatewaySecurityException("BACKUP_DIR_UNAVAILABLE", 503, "Backup directory not configured.")
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val passphrase = body.optString("passphrase", "").trim()
+                        val salt = java.security.SecureRandom().let { r -> ByteArray(16).also { r.nextBytes(it) } }
+                        val key = if (passphrase.isNotEmpty()) {
+                            GatewayBackupManager.deriveRecoveryKey(passphrase, salt)
+                        } else {
+                            backupKeyProvider?.invoke()
+                                ?: throw GatewaySecurityException("BACKUP_KEY_UNAVAILABLE", 503, "Backup key not configured.")
+                        }
+                        val mgr = GatewayBackupManager(driver, key)
+                        val res = mgr.createEncryptedBackup(backupDir)
+                        mgr.pruneBackups(backupDir, 14)
+                        JSONObject().apply {
+                            put("fileName", res.backupFile.name)
+                            put("manifestName", res.manifestFile.name)
+                            put("sha256", res.sha256)
+                            put("invoiceCount", res.invoiceCount)
+                            put("lastOutboxSeq", res.lastOutboxSeq)
+                            put("authorityGeneration", res.authorityGeneration)
+                            if (passphrase.isNotEmpty()) {
+                                put("pbkdf2SaltHex", salt.joinToString("") { "%02x".format(it) })
+                            }
+                        }
+                    }
+                }
+                get("/api/v1/gateway/backups/{fileName}/download") {
+                    val token = call.request.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ")?.trim() ?: ""
+                    if (token.isEmpty()) {
+                        call.respondText("""{"success":false,"error":{"code":"UNAUTHORIZED","message":"Authentication required."}}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
+                        return@get
+                    }
+                    val user = securityManager.verifyJwt(token)
+                    AndroidPosSupport.requireRole(user, setOf("ADMIN", "STORE_MANAGER"))
+                    val fileName = call.parameters["fileName"] ?: ""
+                    if (!fileName.matches(Regex("^gateway-backup-[A-Za-z0-9_-]+\\.(enc|manifest\\.json)$"))) {
+                        call.respondText("""{"success":false,"error":{"code":"INVALID_FILENAME","message":"Invalid backup file name."}}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                        return@get
+                    }
+                    val backupDir = backupDirProvider?.invoke()
+                    val target = backupDir?.let { java.io.File(it, fileName) }
+                    if (target == null || !target.exists()) {
+                        call.respondText("""{"success":false,"error":{"code":"NOT_FOUND","message":"Backup file not found."}}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        return@get
+                    }
+                    call.respondBytes(target.readBytes(), ContentType.Application.OctetStream)
                 }
 
                 // --- Catalog & Company Master Data ---

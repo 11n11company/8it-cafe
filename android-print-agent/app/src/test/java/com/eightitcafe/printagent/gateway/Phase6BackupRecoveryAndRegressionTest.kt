@@ -1,0 +1,185 @@
+package com.eightitcafe.printagent.gateway
+
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.call
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.ApplicationEngine
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.routing
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.net.ServerSocket
+import java.security.SecureRandom
+import java.sql.Connection
+import java.sql.DriverManager
+import java.util.concurrent.atomic.AtomicInteger
+
+class Phase6BackupRecoveryAndRegressionTest {
+
+    private class JdbcDriver(private val conn: Connection, private val path: String) : GatewaySqlDriver {
+        override fun exec(sql: String, args: Array<Any?>) {
+            conn.prepareStatement(sql).use { st ->
+                args.forEachIndexed { idx, v -> st.setObject(idx + 1, v) }
+                st.executeUpdate()
+            }
+        }
+
+        override fun query(sql: String, args: Array<Any?>): List<Map<String, Any?>> {
+            conn.prepareStatement(sql).use { st ->
+                args.forEachIndexed { idx, v -> st.setObject(idx + 1, v) }
+                st.executeQuery().use { rs ->
+                    val meta = rs.metaData
+                    val out = mutableListOf<Map<String, Any?>>()
+                    while (rs.next()) {
+                        val row = linkedMapOf<String, Any?>()
+                        for (i in 1..meta.columnCount) row[meta.getColumnName(i)] = rs.getObject(i)
+                        out.add(row)
+                    }
+                    return out
+                }
+            }
+        }
+
+        private var txDepth = 0
+        override fun <T> inImmediateTransaction(block: () -> T): T {
+            val isOuter = txDepth == 0
+            val prev = conn.autoCommit
+            if (isOuter) conn.autoCommit = false
+            txDepth++
+            return try {
+                val res = block()
+                if (isOuter) conn.commit()
+                res
+            } catch (t: Throwable) {
+                if (isOuter) conn.rollback()
+                throw t
+            } finally {
+                txDepth--
+                if (isOuter) conn.autoCommit = prev
+            }
+        }
+
+        override fun checkpointWal() {}
+        override fun databasePath(): String = path
+        override fun close() { conn.close() }
+    }
+
+    private fun openDriver(file: File): JdbcDriver {
+        val conn = DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}")
+        return JdbcDriver(conn, file.absolutePath).also { GatewayMigrations.migrateUp(it) }
+    }
+
+    private fun freePort(): Int = ServerSocket(0).use { it.localPort }
+
+    @Test
+    fun encryptedBackupVerifyPruneLowStorageAndReplacementTabletRestore() {
+        val db1 = File.createTempFile("p6_src_", ".db").apply { deleteOnExit() }
+        val db2 = File.createTempFile("p6_dst_", ".db").apply { deleteOnExit() }
+        val backupDir = File.createTempFile("p6_bdir_", "").apply { delete(); mkdirs(); deleteOnExit() }
+        val aesKey = ByteArray(32).also { SecureRandom().nextBytes(it) }
+
+        val src = openDriver(db1)
+        src.exec("INSERT INTO gateway_state (id, gateway_id, company_id, outlet_id, gateway_name, cloud_base_url, authority_mode, authority_generation, config_version, updated_at) VALUES (1, 'gw-1', 'c-1', 'o-1', 'Tab 1', 'https://cloud.local', 'HYBRID_ACTIVE', 2, 5, '2026-12-30T00:00:00Z')")
+        src.exec("INSERT INTO invoices (id, company_id, invoice_number, financial_year, cashier_id, subtotal_gross_paise, total_taxable_paise, grand_total_paise, payment_status, order_type, created_at) VALUES ('inv-1', 'c-1', 'INV-20261230-00001', '2026-27', 'u-1', 10000, 10000, 10500, 'PAID', 'PARCEL', '2026-12-30T01:00:00Z')")
+        src.exec("INSERT INTO gateway_daily_sequences (company_id, seq_type, date_key, last_seq) VALUES ('c-1', 'INVOICE', '20261230', 1)")
+        src.exec("INSERT INTO sync_outbox (operation_id, operation_seq, gateway_id, company_id, outlet_id, authority_generation, aggregate_type, aggregate_id, operation_type, payload_json, payload_sha256, status, created_at) VALUES ('op-1', 1, 'gw-1', 'c-1', 'o-1', 2, 'INVOICE', 'inv-1', 'INVOICE_BUNDLE_SYNC', '{}', 'abc', 'PENDING', '2026-12-30T01:00:00Z')")
+        src.exec("INSERT INTO executed_admin_commands (command_id, command_type, status, executed_at) VALUES ('cmd-1', 'CREATE_EXPENSE', 'EXECUTED', '2026-12-30T01:00:00Z')")
+
+        val mgr = GatewayBackupManager(src, aesKey)
+
+        // 1. Insufficient storage guard (507)
+        var storageBlocked = false
+        try {
+            mgr.createEncryptedBackup(backupDir, minFreeBytesBuffer = Long.MAX_VALUE / 4)
+        } catch (e: GatewaySecurityException) {
+            storageBlocked = e.code == "INSUFFICIENT_STORAGE" && e.httpStatus == 507
+        }
+        assertTrue(storageBlocked)
+
+        // 2. Create 3 backups, verify integrity, prune to max 2
+        val b1 = mgr.createEncryptedBackup(backupDir, "1001")
+        Thread.sleep(10)
+        val b2 = mgr.createEncryptedBackup(backupDir, "1002")
+        Thread.sleep(10)
+        val b3 = mgr.createEncryptedBackup(backupDir, "1003")
+        val verified = mgr.verifyBackup(b3.backupFile, b3.manifestFile)
+        assertTrue(verified.getBoolean("verified"))
+        assertEquals(1L, verified.getLong("invoiceCount"))
+        assertEquals(1L, verified.getLong("lastOutboxSeq"))
+
+        val pruned = mgr.pruneBackups(backupDir, maxRetained = 2)
+        assertEquals(1, pruned)
+        assertEquals(2, mgr.listBackups(backupDir).size)
+
+        // 3. Corrupted backup must fail checksum verification
+        val corruptFile = File(backupDir, "corrupt.enc").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+        var corruptRejected = false
+        try {
+            mgr.verifyBackup(corruptFile, b3.manifestFile)
+        } catch (e: GatewaySecurityException) {
+            corruptRejected = e.code == "CORRUPTED_BACKUP" || e.code == "BACKUP_CHECKSUM_MISMATCH"
+        }
+        assertTrue(corruptRejected)
+
+        // 4. Restore onto replacement tablet DB and verify all records preserved
+        val dst = openDriver(db2)
+        val dstMgr = GatewayBackupManager(dst, aesKey)
+        dstMgr.restoreEncryptedBackup(b3.backupFile, b3.manifestFile, db2, allowOverwriteNewerData = true)
+
+        val restored = openDriver(db2)
+        assertEquals(1, restored.query("SELECT * FROM invoices WHERE id = 'inv-1'").size)
+        assertEquals(1L, (restored.query("SELECT last_seq FROM gateway_daily_sequences WHERE seq_type = 'INVOICE' AND date_key = '20261230'")[0]["last_seq"] as Number).toLong())
+        assertEquals(1, restored.query("SELECT * FROM sync_outbox WHERE operation_id = 'op-1' AND status = 'PENDING'").size)
+        assertEquals(1, restored.query("SELECT * FROM executed_admin_commands WHERE command_id = 'cmd-1'").size)
+        restored.close()
+        b1.backupFile.delete()
+        b2.backupFile.delete()
+        b3.backupFile.delete()
+    }
+
+    @Test
+    fun olderCloudHeartbeatWithoutPhase5FieldsStillPullsConfigAndAdminCommands() = runBlocking {
+        val port = freePort()
+        val pullCalls = AtomicInteger(0)
+        val cmdCalls = AtomicInteger(0)
+        val srv: ApplicationEngine = embeddedServer(CIO, port = port, host = "127.0.0.1") {
+            routing {
+                post("/api/v1/sync/heartbeat") {
+                    // Legacy heartbeat response WITHOUT latestConfigVersion / pendingAdminCommandCount
+                    call.respondText("""{"success":true,"data":{"gatewayId":"gw-1","authorityGeneration":1}}""", ContentType.Application.Json)
+                }
+                get("/api/v1/sync/pull") {
+                    pullCalls.incrementAndGet()
+                    call.respondText("""{"success":true,"data":{"configVersion":1,"upToDate":true}}""", ContentType.Application.Json)
+                }
+                get("/api/v1/sync/commands") {
+                    cmdCalls.incrementAndGet()
+                    call.respondText("""{"success":true,"data":{"commands":[]}}""", ContentType.Application.Json)
+                }
+            }
+        }.start(wait = false)
+
+        val db = File.createTempFile("p6_legacy_hb_", ".db").apply { deleteOnExit() }
+        val driver = openDriver(db)
+        try {
+            driver.exec("INSERT INTO gateway_state (id, gateway_id, company_id, outlet_id, gateway_name, cloud_base_url, authority_mode, authority_generation, config_version, updated_at) VALUES (1, 'gw-1', 'c-1', 'o-1', 'Tab 1', 'http://127.0.0.1:$port', 'HYBRID_ACTIVE', 1, 1, '2026-12-30T00:00:00Z')")
+            val worker = AndroidSyncWorker(driver, AndroidCloudSyncClient())
+            val creds = GatewayCloudCredentials("http://127.0.0.1:$port", "gw-1", "cred", "c-1", "o-1")
+            val res = worker.syncOnce(creds)
+            assertTrue(res.cloudReachable)
+            assertEquals(1, pullCalls.get())
+            assertEquals(1, cmdCalls.get())
+        } finally {
+            driver.close()
+            srv.stop(100, 300)
+        }
+    }
+}

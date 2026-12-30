@@ -969,6 +969,15 @@ object GatewayMigrations {
                 )
                 """.trimIndent()
             )
+        ),
+        GatewayMigration(
+            version = 15,
+            name = "015_phase6_performance_indexes",
+            statements = listOf(
+                "CREATE INDEX IF NOT EXISTS idx_stock_ledger_company_item ON stock_movement_ledger (company_id, inventory_item_id, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_stock_balances_company_item ON stock_balances (company_id, inventory_item_id)",
+                "CREATE INDEX IF NOT EXISTS idx_digital_orders_guest ON digital_menu_orders (table_id, guest_token, created_at DESC)"
+            )
         )
     )
 

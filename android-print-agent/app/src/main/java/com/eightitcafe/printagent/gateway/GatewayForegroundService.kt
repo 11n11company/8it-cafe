@@ -31,6 +31,7 @@ class GatewayForegroundService : Service() {
     private var tlsTerminator: LocalLanTlsTerminator? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var syncJob: kotlinx.coroutines.Job? = null
+    private var backupJob: kotlinx.coroutines.Job? = null
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private val serviceScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
@@ -67,6 +68,18 @@ class GatewayForegroundService : Service() {
 
         @Volatile
         var isSyncingNow: Boolean = false
+            private set
+
+        @Volatile
+        var lastBackupStatus: String = "PENDING"
+            private set
+
+        @Volatile
+        var lastBackupAt: String? = null
+            private set
+
+        @Volatile
+        var lastBackupError: String? = null
             private set
 
         @Volatile
@@ -189,7 +202,9 @@ class GatewayForegroundService : Service() {
                 host = "127.0.0.1",
                 port = prefs.gatewayPort,
                 printBridge = bridge,
-                caCertificatePemProvider = { tls.certificatePem() }
+                caCertificatePemProvider = { tls.certificatePem() },
+                backupDirProvider = { java.io.File(filesDir, "gateway_backups") },
+                backupKeyProvider = { getOrCreateBackupAesKey() }
             )
             ktor.start(wait = false)
 
@@ -206,6 +221,7 @@ class GatewayForegroundService : Service() {
             AndroidPosSupport.onOutboxEnqueued = { triggerSyncNow() }
             registerNetworkMonitor(tlsPort)
             startBackgroundSyncLoop(sqlDriver, ktor)
+            startBackupLoop(sqlDriver)
         } catch (e: Throwable) {
             lastError = e.message ?: "Failed to start embedded gateway"
             isRunning = false
@@ -328,6 +344,8 @@ class GatewayForegroundService : Service() {
         networkCallback = null
         syncJob?.cancel()
         syncJob = null
+        backupJob?.cancel()
+        backupJob = null
         tlsTerminator?.stop()
         tlsTerminator = null
         activeTlsUrl = ""
@@ -356,6 +374,41 @@ class GatewayForegroundService : Service() {
         val hex = raw.joinToString("") { "%02x".format(it) }
         sp.edit().putString("jwt_hmac_secret_enc", CredentialVault.encrypt(hex)).apply()
         return hex.toByteArray(Charsets.UTF_8)
+    }
+
+    private fun getOrCreateBackupAesKey(): ByteArray {
+        val sp = getSharedPreferences("gateway_secrets", Context.MODE_PRIVATE)
+        val enc = sp.getString("backup_aes256_b64_enc", null)
+        val existing = CredentialVault.decrypt(enc)
+        if (!existing.isNullOrEmpty()) {
+            return java.util.Base64.getDecoder().decode(existing)
+        }
+        val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val b64 = java.util.Base64.getEncoder().encodeToString(raw)
+        sp.edit().putString("backup_aes256_b64_enc", CredentialVault.encrypt(b64)).apply()
+        return raw
+    }
+
+    private fun startBackupLoop(sqlDriver: AndroidGatewaySqlDriver) {
+        backupJob?.cancel()
+        backupJob = serviceScope.launch {
+            val backupDir = java.io.File(filesDir, "gateway_backups")
+            while (isRunning) {
+                try {
+                    val mgr = GatewayBackupManager(sqlDriver, getOrCreateBackupAesKey())
+                    val res = mgr.createEncryptedBackup(backupDir)
+                    mgr.verifyBackup(res.backupFile, res.manifestFile)
+                    mgr.pruneBackups(backupDir, 14)
+                    lastBackupStatus = "OK"
+                    lastBackupAt = java.time.Instant.now().toString()
+                    lastBackupError = null
+                } catch (e: Exception) {
+                    lastBackupStatus = "FAILED"
+                    lastBackupError = e.message ?: "Backup failed"
+                }
+                kotlinx.coroutines.delay(6L * 3600L * 1000L)
+            }
+        }
     }
 
     override fun onDestroy() {
