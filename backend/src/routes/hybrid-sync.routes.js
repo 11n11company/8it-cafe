@@ -271,7 +271,8 @@ function createSyncRouter(options = {}) {
       }
       const ticketData = await issueConnectionTicket(dbPool, {
         companyId: req.gateway.companyId,
-        userId: req.gateway.id,
+        userId: null,
+        agentId: req.gateway.id,
         principalType: 'GATEWAY',
         roleCode: 'ADMIN',
         tokenVersion: 1,
@@ -375,9 +376,12 @@ function createSyncRouter(options = {}) {
       );
       try {
         const realtimeEvents = require('../services/realtime-events.service');
-        realtimeEvents.publishEvent({
+        await realtimeEvents.publishEventTx(dbPool, {
           companyId: req.gateway.companyId,
           eventType: 'admin.command.updated',
+          aggregateType: 'ADMIN_COMMAND',
+          aggregateId: req.params.id,
+          minRole: 'STAFF',
           payload: {
             id: req.params.id,
             status,

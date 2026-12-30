@@ -38,6 +38,7 @@ const EVENT_CONTRACTS = Object.freeze({
   'print_job.failed': { version: EVENT_VERSION, aggregateType: 'PRINT_JOB', minRole: 'STAFF' },
   'printer.status_changed': { version: EVENT_VERSION, aggregateType: 'PRINTER', minRole: 'STAFF' },
   'hybrid.admin_command_queued': { version: EVENT_VERSION, aggregateType: 'ADMIN_COMMAND', minRole: 'GATEWAY' },
+  'admin.command.updated': { version: EVENT_VERSION, aggregateType: 'ADMIN_COMMAND', minRole: 'STAFF' },
   'hybrid.config_updated': { version: EVENT_VERSION, aggregateType: 'CONFIG', minRole: 'GATEWAY' }
 });
 
@@ -337,6 +338,16 @@ async function consumeConnectionTicket(dbPool, rawTicket, requestOrigin = null) 
       [row.agent_id, row.company_id]
     );
     if (aRes.rows.length === 0 || !aRes.rows[0].is_active) {
+      return null;
+    }
+  }
+
+  if (row.principal_type === 'GATEWAY' && row.agent_id) {
+    const gRes = await db.query(
+      `SELECT is_active FROM hybrid_gateways WHERE id = $1 AND company_id = $2`,
+      [row.agent_id, row.company_id]
+    );
+    if (gRes.rows.length === 0 || !gRes.rows[0].is_active) {
       return null;
     }
   }

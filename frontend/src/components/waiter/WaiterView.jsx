@@ -208,7 +208,8 @@ export function WaiterView() {
       const fresh = await api.tables.get(table.id, reqOpts);
       const freshTable = fresh?.data;
       if (!freshTable?.activeSession) {
-        throw openError || new Error('Unable to open a table session. Please try again.');
+        const msg = openError?.message || 'Unable to open a table session. Please try again.';
+        throw new Error(msg);
       }
       setGroupSelectorTable(null);
       setActiveTable({

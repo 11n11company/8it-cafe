@@ -455,6 +455,19 @@ async function waitForRelayedGatewayCommand(commandData, authHeaders) {
 
       if (Date.now() >= deadline) {
         if (!settled) {
+          // Final status check before declaring timeout
+          try {
+            const finalRes = await fetch(`${API_BASE}/hybrid/commands/${encodeURIComponent(commandId)}/status`, {
+              method: 'GET',
+              headers: { Authorization: authHeaders.Authorization || authHeaders.authorization || '' }
+            });
+            if (finalRes.ok) {
+              const finalJson = await finalRes.json();
+              const finalRow = finalJson?.data || {};
+              finishFromStatus(String(finalRow.status || '').toUpperCase(), finalRow.result_json, finalRow.error_message);
+              if (settled) return;
+            }
+          } catch { /* ignore */ }
           settled = true;
           cleanup();
           const err = new Error(
@@ -463,6 +476,7 @@ async function waitForRelayedGatewayCommand(commandData, authHeaders) {
               : 'Local tablet gateway is currently offline. Your request is queued and will execute when the tablet reconnects.'
           );
           err.code = gatewayOnline ? 'GATEWAY_COMMAND_TIMEOUT' : 'GATEWAY_OFFLINE';
+          err.commandId = commandId;
           reject(err);
         }
         return;

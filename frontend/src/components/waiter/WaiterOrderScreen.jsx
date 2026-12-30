@@ -410,6 +410,9 @@ export function WaiterOrderScreen({ table, onBack, onTableUpdated }) {
         setSuccessMsg(`Table ${currentTable.tableNumber} reopened & added ${product.name}.`);
       }
     } catch (err) {
+      if (err?.code === 'GATEWAY_COMMAND_TIMEOUT') {
+        await refreshTableDetails();
+      }
       setError(err.message || 'Failed to add product to order');
     } finally {
       setActionLoading(false);
