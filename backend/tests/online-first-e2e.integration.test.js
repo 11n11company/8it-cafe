@@ -202,22 +202,24 @@ describe('Online-First with Local Offline Backup — PostgreSQL Integration & Fa
     assert.equal(openRes.status, 201, JSON.stringify(openRes.json));
     const sessionId = openRes.json.data.sessionId;
 
-    const addRes = await apiJson('PUT', `/api/v1/tables/sessions/${sessionId}/items`, {
+    const addRes = await apiJson('POST', `/api/v1/tables/sessions/${sessionId}/items`, {
       token: waiterToken,
       body: { items: [{ productId, quantity: 2, notes: 'Less ice' }] }
     });
     assert.equal(addRes.status, 200, JSON.stringify(addRes.json));
 
-    const kotRes = await apiJson('POST', `/api/v1/tables/sessions/${sessionId}/kot`, {
+    const kotRes = await apiJson('POST', `/api/v1/tables/sessions/${sessionId}/send-kot`, {
       token: waiterToken,
+      headers: { 'x-idempotency-key': `kot-${sessionId}` },
       body: {}
     });
     assert.equal(kotRes.status, 201, JSON.stringify(kotRes.json));
 
-    const settleRes = await apiJson('POST', `/api/v1/tables/sessions/${sessionId}/settle`, {
+    const settleRes = await apiJson('POST', `/api/v1/tables/sessions/${sessionId}/checkout`, {
       token: cashierToken,
+      headers: { 'x-idempotency-key': `chk-${sessionId}` },
       body: {
-        payments: [{ method: 'CASH', amount: 240, tenderedAmount: 240 }],
+        tenders: [{ paymentMethod: 'CASH', amount: 240, tenderedAmount: 240 }],
         customerName: 'Walk-in Guest'
       }
     });
