@@ -14,6 +14,7 @@ const { publishEventTx } = require('./realtime-events.service');
 const { syncOrderLineReservationTx, releaseOrderLineReservationTx } = require('./stock-lifecycle.service');
 const { assertCloudWriteAllowedTx } = require('./hybrid-gateway.service');
 const { maybeEnqueueLocalOutboxTx } = require('./hybrid-sync.service');
+const { recordReplicaDeltaTx } = require('./replica-delta.service');
 
 class TableError extends Error {
   constructor(message, code = 'TABLE_ERROR', statusCode = 400) {
@@ -773,6 +774,12 @@ async function openTableSession(companyId, tableId, waiterId, options = {}, clie
       operationType: 'TABLE_SESSION_SYNC',
       payload: { session, billingGroup: targetGroup }
     });
+    await recordReplicaDeltaTx(dbClient, {
+      companyId,
+      entityType: 'TABLE_SESSION',
+      entityId: session.id,
+      payload: { session, billingGroup: targetGroup }
+    });
 
     if (shouldCommit) await dbClient.query('COMMIT');
 
@@ -1113,6 +1120,16 @@ async function addOrUpdateTableItems(companyId, sessionId, userId, items, client
       tableSessionId: sessionId,
       payload: { sessionId, status: newStatus }
     });
+    const sessItemsSnap = await dbClient.query(`SELECT * FROM table_sessions WHERE id = $1 AND company_id = $2`, [sessionId, companyId]);
+    const itemRowsSnap = await dbClient.query(`SELECT * FROM table_session_items WHERE session_id = $1`, [sessionId]);
+    if (sessItemsSnap.rows.length > 0) {
+      await recordReplicaDeltaTx(dbClient, {
+        companyId,
+        entityType: 'TABLE_SESSION',
+        entityId: sessionId,
+        payload: { session: sessItemsSnap.rows[0], items: itemRowsSnap.rows }
+      });
+    }
 
     if (shouldCommit) await dbClient.query('COMMIT');
 
@@ -1480,6 +1497,16 @@ async function sendKotForTableSession(companyId, sessionId, waiterId, idempotenc
         operationType: 'KOT_SYNC',
         payload: { kot: kotRowRes.rows[0], items: kotItemsRes.rows }
       });
+      await recordReplicaDeltaTx(dbClient, {
+        companyId,
+        entityType: 'KOT',
+        entityId: kotId,
+        payload: {
+          kot: kotRowRes.rows[0],
+          items: kotItemsRes.rows,
+          sequenceHwm: { kotNumber: kotRowRes.rows[0]?.kot_number || null }
+        }
+      });
     }
 
     if (shouldCommit) await dbClient.query('COMMIT');
@@ -1762,6 +1789,15 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
       tableSessionId: sessionId,
       payload: { sessionId, status: 'CLOSED' }
     });
+    const settledSessRes = await client.query(`SELECT * FROM table_sessions WHERE id = $1 AND company_id = $2`, [sessionId, companyId]);
+    if (settledSessRes.rows.length > 0) {
+      await recordReplicaDeltaTx(client, {
+        companyId,
+        entityType: 'TABLE_SESSION',
+        entityId: sessionId,
+        payload: { session: settledSessRes.rows[0] }
+      });
+    }
 
     await client.query('COMMIT');
 
@@ -2474,6 +2510,12 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
         aggregateType: 'TABLE_SESSION',
         aggregateId: sessionId,
         operationType: 'TABLE_SESSION_SYNC',
+        payload: { session: sessRowRes.rows[0], items: sessItemsRes.rows }
+      });
+      await recordReplicaDeltaTx(client, {
+        companyId,
+        entityType: 'TABLE_SESSION',
+        entityId: sessionId,
         payload: { session: sessRowRes.rows[0], items: sessItemsRes.rows }
       });
     }

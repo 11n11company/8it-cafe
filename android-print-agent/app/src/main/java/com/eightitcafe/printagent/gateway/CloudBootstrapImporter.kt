@@ -156,7 +156,10 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
     ): Boolean {
         val cloudMode = pullData.optString("authorityMode", "").trim()
         if (cloudMode.isBlank()) return false
-        val validModes = setOf("CLOUD_ONLY", "PROVISIONING", "HYBRID_ACTIVE", "RECOVERY_REQUIRED", "SUSPENDED")
+        val validModes = setOf(
+            "CLOUD_ONLY", "CLOUD_PRIMARY", "PROVISIONING",
+            "LOCAL_FAILOVER", "HYBRID_ACTIVE", "RECOVERY_REQUIRED", "SUSPENDED"
+        )
         if (cloudMode !in validModes) {
             return false
         }
@@ -191,9 +194,20 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
         }
 
         val nextGen = if (cloudGen > localGen) cloudGen else localGen
+        val hasLeaseFlag = pullData.has("failoverLeaseEnabled")
+        val leaseEnabledInt = if (pullData.optBoolean("failoverLeaseEnabled", false)) 1 else 0
+        val leaseUntil = optNullableString(pullData, "cloudWriterLeaseUntil")
         driver.exec(
-            "UPDATE gateway_state SET authority_mode = ?, authority_generation = ?, updated_at = ? WHERE id = 1",
-            arrayOf(cloudMode, nextGen, nowIso)
+            """
+            UPDATE gateway_state SET
+                authority_mode = ?,
+                authority_generation = ?,
+                failover_lease_enabled = CASE WHEN ? = 1 THEN ? ELSE failover_lease_enabled END,
+                cloud_writer_lease_until = COALESCE(?, cloud_writer_lease_until),
+                updated_at = ?
+            WHERE id = 1
+            """.trimIndent(),
+            arrayOf(cloudMode, nextGen, if (hasLeaseFlag) 1 else 0, leaseEnabledInt, leaseUntil, nowIso)
         )
         return true
     }
@@ -230,6 +244,272 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
             )
         }
         return newVersion
+    }
+
+    /**
+     * Applies ordered incremental operational deltas from cloud PostgreSQL
+     * into the local SQLite replica inside a single transaction, advancing
+     * `gateway_state.last_replica_seq` and sequence high-water marks without
+     * generating outbox events or local print jobs.
+     */
+    fun applyReplicaDeltas(companyId: String, outletId: String, deltas: JSONArray): Long {
+        if (deltas.length() == 0) {
+            val cur = driver.query("SELECT last_replica_seq FROM gateway_state WHERE id = 1").firstOrNull()
+            return (cur?.get("last_replica_seq") as? Number)?.toLong() ?: 0L
+        }
+        val nowIso = Instant.now().toString()
+        var maxSeq = 0L
+        driver.inImmediateTransaction {
+            val curRow = driver.query("SELECT last_replica_seq, gateway_series FROM gateway_state WHERE id = 1").firstOrNull()
+            maxSeq = (curRow?.get("last_replica_seq") as? Number)?.toLong() ?: 0L
+            val gatewaySeries = (curRow?.get("gateway_series") as? String)?.ifBlank { "G1" } ?: "G1"
+
+            for (i in 0 until deltas.length()) {
+                val delta = deltas.getJSONObject(i)
+                val seq = delta.optLong("replica_seq", 0L)
+                if (seq <= maxSeq) continue
+                val entityType = delta.optString("entity_type", "")
+                val payload = delta.optJSONObject("payload_json") ?: JSONObject()
+
+                when (entityType) {
+                    "TABLE_SESSION" -> {
+                        val s = payload.optJSONObject("session")
+                        if (s != null) {
+                            val id = s.getString("id")
+                            val tableId = s.getString("table_id")
+                            val billingGroupId = optNullableString(s, "billing_group_id")
+                            val diningGroupId = optNullableString(s, "dining_group_id")
+                            val waiterId = optNullableString(s, "waiter_id") ?: "cloud-waiter"
+                            val status = s.optString("status", "OCCUPIED")
+                            val customerName = optNullableString(s, "customer_name")
+                            val groupLabel = optNullableString(s, "group_label_snapshot")
+                            val startedAt = optNullableString(s, "started_at") ?: optNullableString(s, "created_at") ?: nowIso
+                            val closedAt = optNullableString(s, "closed_at")
+                            val updatedAt = optNullableString(s, "updated_at") ?: nowIso
+                            driver.upsert(
+                                table = "table_sessions",
+                                whereClause = "id = ?",
+                                whereArgs = arrayOf(id),
+                                insertSql = """
+                                    INSERT INTO table_sessions (
+                                        id, company_id, table_id, billing_group_id, dining_group_id, waiter_id,
+                                        status, customer_name, group_label_snapshot, started_at, closed_at, updated_at
+                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """.trimIndent(),
+                                insertArgs = arrayOf(id, companyId, tableId, billingGroupId, diningGroupId, waiterId, status, customerName, groupLabel, startedAt, closedAt, updatedAt),
+                                updateSql = "UPDATE table_sessions SET status = ?, customer_name = COALESCE(?, customer_name), closed_at = ?, updated_at = ? WHERE id = ?",
+                                updateArgs = arrayOf(status, customerName, closedAt, updatedAt, id)
+                            )
+                        }
+                        val items = payload.optJSONArray("items")
+                        if (items != null) {
+                            for (j in 0 until items.length()) {
+                                val it = items.getJSONObject(j)
+                                val id = it.getString("id")
+                                val sessionId = it.getString("session_id")
+                                val productId = it.getString("product_id")
+                                val productName = it.optString("product_name", it.optString("product_name_snapshot", "Item"))
+                                val qty = it.optInt("quantity", 1)
+                                val sentQty = it.optInt("sent_quantity", 0)
+                                val cancelledQty = it.optInt("cancelled_quantity", 0)
+                                val unitPaise = rupeesToPaise(it, "unit_price_paise", "unit_price")
+                                val notes = optNullableString(it, "notes")
+                                val updatedAt = optNullableString(it, "updated_at") ?: nowIso
+                                driver.upsert(
+                                    table = "table_session_items",
+                                    whereClause = "id = ?",
+                                    whereArgs = arrayOf(id),
+                                    insertSql = """
+                                        INSERT INTO table_session_items (
+                                            id, session_id, product_id, product_name, quantity, sent_quantity, cancelled_quantity, unit_price_paise, notes, updated_at
+                                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    """.trimIndent(),
+                                    insertArgs = arrayOf(id, sessionId, productId, productName, qty, sentQty, cancelledQty, unitPaise, notes, updatedAt),
+                                    updateSql = "UPDATE table_session_items SET quantity = ?, sent_quantity = ?, cancelled_quantity = ?, notes = ?, updated_at = ? WHERE id = ?",
+                                    updateArgs = arrayOf(qty, sentQty, cancelledQty, notes, updatedAt, id)
+                                )
+                            }
+                        }
+                    }
+                    "KOT" -> {
+                        val k = payload.optJSONObject("kot")
+                        if (k != null) {
+                            val id = k.getString("id")
+                            val sessionId = optNullableString(k, "table_session_id") ?: optNullableString(k, "session_id")
+                            val invoiceId = optNullableString(k, "invoice_id")
+                            val cashierId = optNullableString(k, "cashier_id") ?: "cloud-cashier"
+                            val kotNum = k.optString("kot_number", "KOT-$id")
+                            val parcelOrderNumber = optNullableString(k, "parcel_order_number")
+                            val isReprint = if (k.optBoolean("is_reprint", false)) 1 else 0
+                            val createdAt = optNullableString(k, "created_at") ?: nowIso
+                            driver.upsert(
+                                table = "kots",
+                                whereClause = "id = ?",
+                                whereArgs = arrayOf(id),
+                                insertSql = """
+                                    INSERT INTO kots (
+                                        id, company_id, kot_number, cashier_id, invoice_id, table_session_id, is_reprint, parcel_order_number, created_at
+                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """.trimIndent(),
+                                insertArgs = arrayOf(id, companyId, kotNum, cashierId, invoiceId, sessionId, isReprint, parcelOrderNumber, createdAt),
+                                updateSql = null
+                            )
+                            advanceSequenceHwmFromRef(companyId, gatewaySeries, kotNum = kotNum, parcelRef = parcelOrderNumber)
+                        }
+                        val kItems = payload.optJSONArray("items")
+                        if (kItems != null) {
+                            for (j in 0 until kItems.length()) {
+                                val ki = kItems.getJSONObject(j)
+                                val id = ki.getString("id")
+                                val kotId = ki.getString("kot_id")
+                                val invItemId = optNullableString(ki, "invoice_item_id")
+                                val brandId = ki.optString("brand_id", "unknown-brand")
+                                val brandName = ki.optString("brand_name_snapshot", "Default")
+                                val nameSnap = ki.optString("item_name_snapshot", ki.optString("product_name", "Item"))
+                                val qty = ki.optInt("quantity", 1)
+                                val notes = optNullableString(ki, "preparation_notes") ?: optNullableString(ki, "notes")
+                                driver.upsert(
+                                    table = "kot_items",
+                                    whereClause = "id = ?",
+                                    whereArgs = arrayOf(id),
+                                    insertSql = "INSERT INTO kot_items (id, kot_id, invoice_item_id, brand_id, brand_name_snapshot, item_name_snapshot, quantity, preparation_notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                    insertArgs = arrayOf(id, kotId, invItemId, brandId, brandName, nameSnap, qty, notes),
+                                    updateSql = null
+                                )
+                            }
+                        }
+                    }
+                    "INVOICE_BUNDLE" -> {
+                        val invArr = JSONArray()
+                        payload.optJSONObject("invoice")?.let { inv ->
+                            invArr.put(inv)
+                            val invNo = optNullableString(inv, "invoice_number")
+                            val parcelRef = optNullableString(inv, "parcel_reference") ?: optNullableString(inv, "parcel_order_number")
+                            advanceSequenceHwmFromRef(companyId, gatewaySeries, invoiceNumber = invNo, parcelRef = parcelRef)
+                            val invId = inv.getString("id")
+                            val payStatus = inv.optString("payment_status", "PAID")
+                            driver.exec(
+                                "UPDATE invoices SET payment_status = ? WHERE id = ?",
+                                arrayOf(payStatus, invId)
+                            )
+                        }
+                        val snap = JSONObject().apply {
+                            put("invoices", invArr)
+                            put("invoiceItems", payload.optJSONArray("items") ?: JSONArray())
+                            put("payments", payload.optJSONArray("payments") ?: JSONArray())
+                        }
+                        upsertCutoverTransactions(companyId, snap, nowIso)
+                        val closedIds = payload.optJSONArray("closedSessionIds")
+                        if (closedIds != null) {
+                            for (j in 0 until closedIds.length()) {
+                                val sid = closedIds.optString(j, "").trim()
+                                if (sid.isNotBlank()) {
+                                    driver.exec(
+                                        "UPDATE table_sessions SET status = 'CLOSED', closed_at = COALESCE(closed_at, ?), updated_at = ? WHERE id = ?",
+                                        arrayOf(nowIso, nowIso, sid)
+                                    )
+                                }
+                            }
+                        }
+                        val movs = payload.optJSONArray("stockMovements")
+                        if (movs != null) {
+                            for (j in 0 until movs.length()) {
+                                val m = movs.getJSONObject(j)
+                                val itemId = optNullableString(m, "inventory_item_id") ?: continue
+                                val locId = optNullableString(m, "location_id") ?: continue
+                                val qtyAfter = m.optString("balance_after", "")
+                                if (qtyAfter.isNotBlank()) {
+                                    driver.exec(
+                                        "UPDATE stock_balances SET quantity_on_hand = ?, updated_at = ? WHERE company_id = ? AND inventory_item_id = ? AND location_id = ?",
+                                        arrayOf(qtyAfter, nowIso, companyId, itemId, locId)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    "STOCK_MOVEMENT" -> {
+                        val m = payload.optJSONObject("movement")
+                        val balAfter = payload.optString("balanceAfter", "")
+                        if (m != null) {
+                            val itemId = optNullableString(m, "inventory_item_id")
+                            val locId = optNullableString(m, "location_id")
+                            val effectiveBal = balAfter.ifBlank { m.optString("balance_after", "") }
+                            if (!itemId.isNullOrBlank() && !locId.isNullOrBlank() && effectiveBal.isNotBlank()) {
+                                driver.exec(
+                                    "UPDATE stock_balances SET quantity_on_hand = ?, updated_at = ? WHERE company_id = ? AND inventory_item_id = ? AND location_id = ?",
+                                    arrayOf(effectiveBal, nowIso, companyId, itemId, locId)
+                                )
+                            }
+                        }
+                    }
+                }
+                maxSeq = seq
+            }
+
+            driver.exec(
+                "UPDATE gateway_state SET last_replica_seq = ?, last_replica_at = ?, updated_at = ? WHERE id = 1",
+                arrayOf(maxSeq, nowIso, nowIso)
+            )
+        }
+        return maxSeq
+    }
+
+    private fun advanceSequenceHwmFromRef(
+        companyId: String,
+        gatewaySeries: String,
+        invoiceNumber: String? = null,
+        parcelRef: String? = null,
+        kotNum: String? = null
+    ) {
+        if (!invoiceNumber.isNullOrBlank() && invoiceNumber.startsWith("INV-")) {
+            val parts = invoiceNumber.split("-")
+            val dateKey = parts.firstOrNull { it.length == 8 && it.all { c -> c.isDigit() } }
+            val seq = parts.lastOrNull()?.toLongOrNull()
+            if (dateKey != null && seq != null && seq > 0) {
+                driver.upsert(
+                    table = "gateway_invoice_sequences",
+                    whereClause = "company_id = ? AND gateway_series = ? AND date_key = ?",
+                    whereArgs = arrayOf(companyId, gatewaySeries, dateKey),
+                    insertSql = "INSERT INTO gateway_invoice_sequences (company_id, gateway_series, date_key, last_seq) VALUES (?, ?, ?, ?)",
+                    insertArgs = arrayOf(companyId, gatewaySeries, dateKey, seq),
+                    updateSql = "UPDATE gateway_invoice_sequences SET last_seq = MAX(last_seq, ?) WHERE company_id = ? AND gateway_series = ? AND date_key = ?",
+                    updateArgs = arrayOf(seq, companyId, gatewaySeries, dateKey)
+                )
+            }
+        }
+        if (!parcelRef.isNullOrBlank() && parcelRef.startsWith("PCL-")) {
+            val parts = parcelRef.split("-")
+            val dateKey = parts.getOrNull(1)?.takeIf { it.length == 8 && it.all { c -> c.isDigit() } }
+            val seq = parts.lastOrNull()?.toLongOrNull()
+            if (dateKey != null && seq != null && seq > 0) {
+                driver.upsert(
+                    table = "gateway_daily_sequences",
+                    whereClause = "company_id = ? AND seq_type = 'PARCEL' AND date_key = ?",
+                    whereArgs = arrayOf(companyId, dateKey),
+                    insertSql = "INSERT INTO gateway_daily_sequences (company_id, seq_type, date_key, last_seq) VALUES (?, 'PARCEL', ?, ?)",
+                    insertArgs = arrayOf(companyId, dateKey, seq),
+                    updateSql = "UPDATE gateway_daily_sequences SET last_seq = MAX(last_seq, ?) WHERE company_id = ? AND seq_type = 'PARCEL' AND date_key = ?",
+                    updateArgs = arrayOf(seq, companyId, dateKey)
+                )
+            }
+        }
+        if (!kotNum.isNullOrBlank() && (kotNum.startsWith("KOT-P-") || kotNum.startsWith("KOT-D-"))) {
+            val seqType = if (kotNum.startsWith("KOT-P-")) "KOT_PARCEL" else "KOT_DINE_IN"
+            val parts = kotNum.split("-")
+            val dateKey = parts.firstOrNull { it.length == 8 && it.all { c -> c.isDigit() } }
+            val seq = parts.lastOrNull()?.toLongOrNull()
+            if (dateKey != null && seq != null && seq > 0) {
+                driver.upsert(
+                    table = "gateway_daily_sequences",
+                    whereClause = "company_id = ? AND seq_type = ? AND date_key = ?",
+                    whereArgs = arrayOf(companyId, seqType, dateKey),
+                    insertSql = "INSERT INTO gateway_daily_sequences (company_id, seq_type, date_key, last_seq) VALUES (?, ?, ?, ?)",
+                    insertArgs = arrayOf(companyId, seqType, dateKey, seq),
+                    updateSql = "UPDATE gateway_daily_sequences SET last_seq = MAX(last_seq, ?) WHERE company_id = ? AND seq_type = ? AND date_key = ?",
+                    updateArgs = arrayOf(seq, companyId, seqType, dateKey)
+                )
+            }
+        }
     }
 
     private fun upsertMasterCatalog(companyId: String, snapshot: JSONObject, nowIso: String) {

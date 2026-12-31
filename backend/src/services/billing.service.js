@@ -15,6 +15,7 @@ const { consumeStockForInvoiceTx, recordStockMovementTx } = require('./inventory
 const kotService = require('./kot.service');
 const { assertCloudWriteAllowedTx } = require('./hybrid-gateway.service');
 const { maybeEnqueueLocalOutboxTx } = require('./hybrid-sync.service');
+const { recordReplicaDeltaTx } = require('./replica-delta.service');
 const {
   archiveGenuineInvoiceTx,
   resolveFinancialInvoiceParent,
@@ -1024,6 +1025,23 @@ async function checkoutInvoiceTx(client, { companyId, userId, invoiceId, idempot
       cogsSnapshots: cogsBundleRes.rows,
       stockMovements: stockMovBundleRes.rows,
       closedSessionIds: closedIds
+    }
+  });
+  await recordReplicaDeltaTx(client, {
+    companyId,
+    entityType: 'INVOICE_BUNDLE',
+    entityId: invoiceId,
+    payload: {
+      invoice: invBundleRes.rows[0],
+      items: itemsBundleRes.rows,
+      payments: paymentsBundleRes.rows,
+      cogsSnapshots: cogsBundleRes.rows,
+      stockMovements: stockMovBundleRes.rows,
+      closedSessionIds: closedIds,
+      sequenceHwm: {
+        invoiceNumber: invBundleRes.rows[0]?.invoice_number || null,
+        parcelReference: invBundleRes.rows[0]?.parcel_reference || null
+      }
     }
   });
 
@@ -2236,6 +2254,16 @@ async function refundInvoice(companyId, userId, invoiceId, payload, idempotencyK
         creditNote: typeof creditNote !== 'undefined' ? creditNote : null
       }
     });
+    await recordReplicaDeltaTx(client, {
+      companyId,
+      entityType: 'REFUND',
+      entityId: voucher.id,
+      payload: {
+        refundVoucher: voucher,
+        allocations,
+        creditNote: typeof creditNote !== 'undefined' ? creditNote : null
+      }
+    });
 
     await client.query('COMMIT');
     return responseData;
@@ -3006,6 +3034,12 @@ async function openCashierShift({ companyId, cashierId, openingFloat = '0.00', n
       operationType: 'CASHIER_SHIFT_SYNC',
       payload: { shift }
     });
+    await recordReplicaDeltaTx(client, {
+      companyId,
+      entityType: 'CASHIER_SHIFT',
+      entityId: shift.id,
+      payload: { shift }
+    });
 
     await client.query('COMMIT');
   } catch (err) {
@@ -3113,6 +3147,12 @@ async function closeCashierShift({ companyId, cashierId, shiftId = null, actualC
       aggregateType: 'CASHIER_SHIFT',
       aggregateId: closedShift.id,
       operationType: 'CASHIER_SHIFT_SYNC',
+      payload: { shift: closedShift, drawerMovements: dmRes.rows }
+    });
+    await recordReplicaDeltaTx(client, {
+      companyId,
+      entityType: 'CASHIER_SHIFT',
+      entityId: closedShift.id,
       payload: { shift: closedShift, drawerMovements: dmRes.rows }
     });
 

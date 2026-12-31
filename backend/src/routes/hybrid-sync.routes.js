@@ -289,12 +289,16 @@ function createSyncRouter(options = {}) {
       if (req.body?.lanBaseUrl) {
         recordGatewayLanUrl(req.gateway.id, req.body.lanBaseUrl);
       }
-      const [cfgRes, cmdRes] = await Promise.all([
+      const [cfgRes, cmdRes, replicaRes] = await Promise.all([
         dbPool.query(
-          `SELECT authority_mode, config_version
-           FROM outlet_hybrid_configs
+          `UPDATE outlet_hybrid_configs
+           SET cloud_writer_lease_until = CASE
+             WHEN authority_mode = 'CLOUD_PRIMARY' AND failover_lease_enabled = TRUE
+             THEN clock_timestamp() + (failover_lease_seconds || ' seconds')::interval
+             ELSE cloud_writer_lease_until
+           END
            WHERE company_id = $1 AND outlet_id = $2
-           LIMIT 1`,
+           RETURNING authority_mode, config_version, failover_lease_enabled, failover_lease_seconds, cloud_writer_lease_until`,
           [req.gateway.companyId, req.gateway.outletId]
         ),
         dbPool.query(
@@ -304,6 +308,12 @@ function createSyncRouter(options = {}) {
              AND status = 'PENDING_GATEWAY'
              AND expires_at > clock_timestamp()`,
           [req.gateway.companyId, req.gateway.outletId]
+        ),
+        dbPool.query(
+          `SELECT COALESCE(MAX(replica_seq), 0)::bigint AS latest_replica_seq
+           FROM hybrid_replica_changes
+           WHERE company_id = $1`,
+          [req.gateway.companyId]
         )
       ]);
       const cfg = cfgRes.rows[0] || {};
@@ -314,6 +324,10 @@ function createSyncRouter(options = {}) {
           authorityGeneration: req.gateway.authorityGeneration,
           authorityMode: cfg.authority_mode || null,
           latestConfigVersion: Number(cfg.config_version || 0),
+          failoverLeaseEnabled: Boolean(cfg.failover_lease_enabled),
+          failoverLeaseSeconds: Number(cfg.failover_lease_seconds || 180),
+          cloudWriterLeaseUntil: cfg.cloud_writer_lease_until || null,
+          latestReplicaSeq: Number(replicaRes.rows[0]?.latest_replica_seq || 0),
           pendingAdminCommandCount: Number(cmdRes.rows[0]?.pending_count || 0),
           serverTime: new Date().toISOString()
         }
@@ -506,6 +520,93 @@ function createSyncRouter(options = {}) {
           fileSizeBytes
         }
       });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
+  // Incremental Operational Replica Delta Feed (CLOUD_PRIMARY -> Local SQLite Backup)
+  router.get('/replica-delta', requireGatewayAuth, async (req, res, next) => {
+    try {
+      const { fetchReplicaDelta } = require('../services/replica-delta.service');
+      const data = await fetchReplicaDelta(
+        {
+          gateway: req.gateway,
+          sinceSeq: Number(req.query.sinceSeq || 0),
+          limit: Number(req.query.limit || 100)
+        },
+        dbPool
+      );
+      res.json({ success: true, data });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
+  router.post('/replica-ack', requireGatewayAuth, async (req, res, next) => {
+    try {
+      const { ackReplicaDelta } = require('../services/replica-delta.service');
+      const data = await ackReplicaDelta(
+        { gateway: req.gateway, lastReplicaSeq: Number(req.body?.lastReplicaSeq || 0) },
+        dbPool
+      );
+      res.json({ success: true, data });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
+  // Controlled Authority Handover Endpoints (Admin / Store Manager)
+  router.post('/outlets/:outletId/failover-local', authenticate, authorizeRoles('ADMIN', 'STORE_MANAGER'), async (req, res, next) => {
+    try {
+      const { transitionToLocalFailover } = require('../services/hybrid-gateway.service');
+      const data = await transitionToLocalFailover(
+        {
+          companyId: req.tenant.companyId,
+          outletId: req.params.outletId,
+          actorUserId: req.user.id,
+          reason: req.body?.reason || 'Controlled failover to local backup'
+        },
+        dbPool
+      );
+      res.json({ success: true, data });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
+  router.post('/outlets/:outletId/restore-cloud', authenticate, authorizeRoles('ADMIN', 'STORE_MANAGER'), async (req, res, next) => {
+    try {
+      const { transitionToCloudPrimary } = require('../services/hybrid-gateway.service');
+      const data = await transitionToCloudPrimary(
+        {
+          companyId: req.tenant.companyId,
+          outletId: req.params.outletId,
+          actorUserId: req.user.id,
+          gatewayReportedPendingOutbox: req.body?.pendingOutboxCount ?? null
+        },
+        dbPool
+      );
+      res.json({ success: true, data });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
+  router.patch('/outlets/:outletId/failover-lease', authenticate, authorizeRoles('ADMIN', 'STORE_MANAGER'), async (req, res, next) => {
+    try {
+      const { configureFailoverLease } = require('../services/hybrid-gateway.service');
+      const data = await configureFailoverLease(
+        {
+          companyId: req.tenant.companyId,
+          outletId: req.params.outletId,
+          enabled: Boolean(req.body?.enabled),
+          leaseSeconds: Number(req.body?.leaseSeconds || 180),
+          actorUserId: req.user.id
+        },
+        dbPool
+      );
+      res.json({ success: true, data });
     } catch (err) {
       handleHybridError(res, err, next);
     }

@@ -248,4 +248,22 @@ describe('Seamless Hybrid POS Security, Local-First Routing & Session Continuity
       'hybridAuthorityGuard must relay waiter table, KOT, QR order, and service call commands'
     );
   });
+
+  it('routes operational writes directly to Railway under CLOUD_PRIMARY when online', async () => {
+    router.setVerifiedGatewayConfig({
+      origin: 'http://192.168.1.55:8787',
+      gatewayId: 'gw-1',
+      companyId: 'comp-1',
+      outletId: 'out-1',
+      authorityMode: 'CLOUD_PRIMARY'
+    });
+    setToken(makeJwt(3600));
+
+    assert.equal(router.shouldRouteToLocalGateway('/tables'), false);
+    assert.equal(router.shouldRouteToLocalGateway('/invoices'), false);
+
+    router.emitGatewayStatus({ authorityMode: 'LOCAL_FAILOVER' });
+    assert.equal(router.shouldRouteToLocalGateway('/tables'), true);
+    assert.equal(router.shouldRouteToLocalGateway('/invoices'), true);
+  });
 });

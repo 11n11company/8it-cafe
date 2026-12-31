@@ -245,7 +245,14 @@ class GatewayKtorServer(
                 }
 
                 get("/api/v1/gateway/identity") {
-                    val gw = driver.query("SELECT gateway_id, company_id, outlet_id, gateway_name, authority_mode FROM gateway_state WHERE id = 1")
+                    val gw = driver.query(
+                        """
+                        SELECT gateway_id, company_id, outlet_id, gateway_name, authority_mode,
+                               authority_generation, last_replica_seq, last_replica_at,
+                               failover_lease_enabled, cloud_writer_lease_until
+                        FROM gateway_state WHERE id = 1
+                        """.trimIndent()
+                    )
                     if (gw.isEmpty()) {
                         call.respondText(
                             """{"success":false,"error":{"code":"GATEWAY_NOT_PROVISIONED","message":"Local gateway is not provisioned."}}""",
@@ -255,6 +262,9 @@ class GatewayKtorServer(
                         return@get
                     }
                     val row = gw[0]
+                    val pendingOutbox = (driver.query(
+                        "SELECT COUNT(*) AS cnt FROM sync_outbox WHERE status IN ('PENDING','RETRY_REQUIRED')"
+                    ).firstOrNull()?.get("cnt") as? Number)?.toInt() ?: 0
                     val payload = JSONObject().apply {
                         put("success", true)
                         put("data", JSONObject().apply {
@@ -263,9 +273,30 @@ class GatewayKtorServer(
                             put("outletId", row["outlet_id"])
                             put("gatewayName", row["gateway_name"])
                             put("authorityMode", row["authority_mode"])
+                            put("authorityGeneration", (row["authority_generation"] as? Number)?.toLong() ?: 1L)
+                            put("lastReplicaSeq", (row["last_replica_seq"] as? Number)?.toLong() ?: 0L)
+                            put("lastReplicaAt", row["last_replica_at"] ?: JSONObject.NULL)
+                            put("failoverLeaseEnabled", ((row["failover_lease_enabled"] as? Number)?.toInt() ?: 0) != 0)
+                            put("cloudWriterLeaseUntil", row["cloud_writer_lease_until"] ?: JSONObject.NULL)
+                            put("pendingOutboxCount", pendingOutbox)
                         })
                     }
                     call.respondText(payload.toString(), ContentType.Application.Json)
+                }
+
+                post("/api/v1/gateway/failover-local") {
+                    withAuthed(call) { user ->
+                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "CASHIER"))
+                        val (activated, reason) = AndroidPosSupport.activateLocalFailoverIfLeaseExpired(driver)
+                        if (!activated) {
+                            throw GatewaySecurityException("FAILOVER_DENIED", 409, "Local failover denied: $reason")
+                        }
+                        JSONObject().apply {
+                            put("activated", true)
+                            put("reason", reason)
+                            put("authorityMode", "LOCAL_FAILOVER")
+                        }
+                    }
                 }
 
                 get("/gateway-runtime.js") {

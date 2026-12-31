@@ -3,7 +3,7 @@ name: Hybrid Offline POS E2E (PostgreSQL + Android Gateway)
 on:
   workflow_dispatch:
   push:
-    branches: [feat/android-hybrid-offline-gateway, feat/seamless-hybrid-pos]
+    branches: [feat/android-hybrid-offline-gateway, feat/seamless-hybrid-pos, feat/online-first-backup]
 
 jobs:
   backend-and-kotlin-postgres-e2e:
@@ -76,6 +76,7 @@ jobs:
         run: |
           npm run backend:test:unit
           node --test backend/tests/hybrid-purchase-validation.unit.test.js
+          node --test backend/tests/online-first-lease.unit.test.js
       - name: Production frontend build
         run: npm run build
       - name: Frontend unit tests
@@ -88,6 +89,7 @@ jobs:
         run: |
           chmod +x android-print-agent/gradlew
           node backend/scripts/run-kotlin-postgres-e2e.js
+          node --test backend/tests/online-first-e2e.integration.test.js
       - name: Full Android unit, E2E, TLS & APK build
         run: |
           cd android-print-agent
@@ -175,3 +177,4 @@ jobs:
         run: |
           chmod +x android-print-agent/gradlew
           node backend/scripts/run-kotlin-postgres-e2e.js
+          node --test backend/tests/online-first-e2e.integration.test.js

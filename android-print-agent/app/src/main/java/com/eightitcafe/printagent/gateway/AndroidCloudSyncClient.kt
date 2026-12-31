@@ -134,6 +134,29 @@ class AndroidCloudSyncClient(
         )
     }
 
+    fun fetchReplicaDelta(creds: GatewayCloudCredentials, sinceSeq: Long, limit: Int = 100): JSONObject {
+        return getGatewayJson(
+            "${creds.cloudBaseUrl.trimEnd('/')}/api/v1/sync/replica-delta?since_seq=$sinceSeq&limit=$limit",
+            creds
+        )
+    }
+
+    fun ackReplicaDelta(creds: GatewayCloudCredentials, lastAppliedSeq: Long): JSONObject {
+        val body = JSONObject().apply {
+            put("lastAppliedSeq", lastAppliedSeq)
+        }
+        return postGatewayJson("${creds.cloudBaseUrl.trimEnd('/')}/api/v1/sync/replica-ack", body, creds)
+    }
+
+    fun requestLocalFailover(cloudBaseUrl: String, adminJwt: String, outletId: String, reason: String = "MANUAL_FAILOVER"): JSONObject {
+        val body = JSONObject().apply { put("reason", reason) }
+        return postJson("${cloudBaseUrl.trimEnd('/')}/api/v1/hybrid/outlets/$outletId/failover-local", body, bearer = adminJwt)
+    }
+
+    fun requestRestoreCloud(cloudBaseUrl: String, adminJwt: String, outletId: String): JSONObject {
+        return postJson("${cloudBaseUrl.trimEnd('/')}/api/v1/hybrid/outlets/$outletId/restore-cloud", JSONObject(), bearer = adminJwt)
+    }
+
     fun uploadAttachment(
         creds: GatewayCloudCredentials,
         expenseId: String,

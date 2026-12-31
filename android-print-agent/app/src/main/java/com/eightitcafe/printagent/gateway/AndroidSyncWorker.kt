@@ -11,7 +11,11 @@ data class SyncCycleResult(
     val pushedCount: Int = 0,
     val acknowledgedCount: Int = 0,
     val attachmentsUploaded: Int = 0,
+    val replicaAppliedCount: Int = 0,
+    val lastReplicaSeq: Long = 0L,
     val configVersion: Long = 0L,
+    val authorityMode: String = "",
+    val failoverLeaseActive: Boolean = false,
     val hadWork: Boolean = false,
     val conflictError: String? = null,
     val transientError: String? = null
@@ -29,12 +33,14 @@ class AndroidSyncWorker(
     private val importer = CloudBootstrapImporter(driver)
 
     suspend fun syncOnce(creds: GatewayCloudCredentials): SyncCycleResult {
-        val gwRow = driver.query("SELECT authority_mode, authority_generation, config_version FROM gateway_state WHERE id = 1").firstOrNull()
+        val gwRow = driver.query("SELECT authority_mode, authority_generation, config_version, last_replica_seq, failover_lease_enabled FROM gateway_state WHERE id = 1").firstOrNull()
             ?: return SyncCycleResult(cloudReachable = true, transientError = "GATEWAY_NOT_PROVISIONED")
 
-        val localAuthorityMode = (gwRow["authority_mode"] as? String) ?: "PROVISIONING"
+        var localAuthorityMode = (gwRow["authority_mode"] as? String) ?: "PROVISIONING"
         val authorityGeneration = (gwRow["authority_generation"] as Number).toLong()
         var configVersion = (gwRow["config_version"] as Number).toLong()
+        var lastReplicaSeq = (gwRow["last_replica_seq"] as? Number)?.toLong() ?: 0L
+        var failoverLeaseActive = ((gwRow["failover_lease_enabled"] as? Number)?.toInt() ?: 0) != 0
 
         val heartbeatData = try {
             cloudClient.heartbeat(creds)
@@ -46,6 +52,31 @@ class AndroidSyncWorker(
         } catch (e: Exception) {
             return SyncCycleResult(cloudReachable = false, transientError = e.message)
         }
+
+        // Persist clock offset & cloud writer lease metadata from heartbeat
+        try {
+            val serverTimeStr = heartbeatData.optString("serverTime", "").trim()
+            val clockOffsetMs = if (serverTimeStr.isNotBlank()) {
+                runCatching { Instant.parse(serverTimeStr).toEpochMilli() - System.currentTimeMillis() }.getOrDefault(0L)
+            } else 0L
+            val hasLeaseFlag = heartbeatData.has("failoverLeaseEnabled")
+            val leaseFlagInt = if (heartbeatData.optBoolean("failoverLeaseEnabled", failoverLeaseActive)) 1 else 0
+            if (hasLeaseFlag) failoverLeaseActive = leaseFlagInt == 1
+            val leaseUntil = if (heartbeatData.has("cloudWriterLeaseUntil") && !heartbeatData.isNull("cloudWriterLeaseUntil")) {
+                heartbeatData.optString("cloudWriterLeaseUntil", "").ifBlank { null }
+            } else null
+            driver.exec(
+                """
+                UPDATE gateway_state SET
+                    clock_offset_ms = ?,
+                    failover_lease_enabled = CASE WHEN ? = 1 THEN ? ELSE failover_lease_enabled END,
+                    cloud_writer_lease_until = COALESCE(?, cloud_writer_lease_until),
+                    updated_at = ?
+                WHERE id = 1
+                """.trimIndent(),
+                arrayOf(clockOffsetMs, if (hasLeaseFlag) 1 else 0, leaseFlagInt, leaseUntil, Instant.now().toString())
+            )
+        } catch (_: Exception) {}
 
         var pushedCount = 0
         var ackedCount = 0
@@ -631,6 +662,40 @@ class AndroidSyncWorker(
         }
         }
 
+        // 3b. Pull & apply incremental operational replica deltas when outbox is empty
+        var replicaAppliedCount = 0
+        val pendingOutboxRemaining = (driver.query(
+            "SELECT COUNT(*) AS cnt FROM sync_outbox WHERE company_id = ? AND status IN ('PENDING','RETRY_REQUIRED')",
+            arrayOf(creds.companyId)
+        ).firstOrNull()?.get("cnt") as? Number)?.toInt() ?: 0
+        val remoteReplicaSeq = if (heartbeatData.has("latestReplicaSeq")) heartbeatData.optLong("latestReplicaSeq", -1L) else -1L
+        val shouldPullReplica = pendingOutboxRemaining == 0 &&
+            (remoteReplicaSeq < 0L || remoteReplicaSeq > lastReplicaSeq)
+        if (shouldPullReplica) {
+            try {
+                while (true) {
+                    val deltaResp = cloudClient.fetchReplicaDelta(creds, lastReplicaSeq, 100)
+                    val changes = deltaResp.optJSONArray("changes") ?: JSONArray()
+                    if (changes.length() == 0) break
+                    val newSeq = importer.applyReplicaDeltas(creds.companyId, creds.outletId, changes)
+                    replicaAppliedCount += changes.length()
+                    if (newSeq > lastReplicaSeq) {
+                        lastReplicaSeq = newSeq
+                        runCatching { cloudClient.ackReplicaDelta(creds, lastReplicaSeq) }
+                    } else {
+                        break
+                    }
+                    if (!deltaResp.optBoolean("hasMore", false)) break
+                }
+            } catch (_: Exception) {
+                // Replica delta pull failures retry cleanly on next cycle from lastReplicaSeq
+            }
+        }
+
+        // Refresh latest authority_mode after sync
+        localAuthorityMode = (driver.query("SELECT authority_mode FROM gateway_state WHERE id = 1")
+            .firstOrNull()?.get("authority_mode") as? String) ?: localAuthorityMode
+
         // 5. Safe outbox retention cleanup (purge ACKNOWLEDGED rows older than 30 days)
         try {
             val cutoffIso = Instant.now().minusSeconds(30L * 24L * 3600L).toString()
@@ -645,8 +710,12 @@ class AndroidSyncWorker(
             pushedCount = pushedCount,
             acknowledgedCount = ackedCount,
             attachmentsUploaded = attachmentsUploaded,
+            replicaAppliedCount = replicaAppliedCount,
+            lastReplicaSeq = lastReplicaSeq,
             configVersion = configVersion,
-            hadWork = pushedCount > 0 || attachmentsUploaded > 0 || configChanged || executedCommandCount > 0
+            authorityMode = localAuthorityMode,
+            failoverLeaseActive = failoverLeaseActive,
+            hadWork = pushedCount > 0 || attachmentsUploaded > 0 || configChanged || executedCommandCount > 0 || replicaAppliedCount > 0
         )
     }
 

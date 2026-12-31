@@ -985,6 +985,17 @@ object GatewayMigrations {
             statements = listOf(
                 "ALTER TABLE products ADD COLUMN is_tax_inclusive INTEGER"
             )
+        ),
+        GatewayMigration(
+            version = 17,
+            name = "017_online_first_replica_and_leases",
+            statements = listOf(
+                "ALTER TABLE gateway_state ADD COLUMN last_replica_seq INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE gateway_state ADD COLUMN last_replica_at TEXT",
+                "ALTER TABLE gateway_state ADD COLUMN failover_lease_enabled INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE gateway_state ADD COLUMN cloud_writer_lease_until TEXT",
+                "ALTER TABLE gateway_state ADD COLUMN clock_offset_ms INTEGER NOT NULL DEFAULT 0"
+            )
         )
     )
 

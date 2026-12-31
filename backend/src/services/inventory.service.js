@@ -8,6 +8,7 @@ const { pool } = require('../config/database');
 const { recordAuditEventTx } = require('./audit.service');
 const { publishEventTx } = require('./realtime-events.service');
 const { maybeEnqueueLocalOutboxTx } = require('./hybrid-sync.service');
+const { recordReplicaDeltaTx } = require('./replica-delta.service');
 
 class InventoryError extends Error {
   constructor(message, code = 'INVENTORY_ERROR', statusCode = 400) {
@@ -1157,6 +1158,12 @@ async function recordStockMovementTx(client, {
       aggregateId: ledRes.rows[0].id,
       operationType: 'STOCK_MOVEMENT_SYNC',
       payload: { movement: ledRes.rows[0] }
+    });
+    await recordReplicaDeltaTx(client, {
+      companyId,
+      entityType: 'STOCK_MOVEMENT',
+      entityId: ledRes.rows[0].id,
+      payload: { movement: ledRes.rows[0], balanceAfter: toDecimalString(newQty, 4) }
     });
   }
 
