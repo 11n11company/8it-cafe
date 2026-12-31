@@ -105,8 +105,8 @@ jobs:
           PGDATABASE: eightit_e2e_test
         run: |
           npm install --no-save playwright
-          npx playwright install chromium
-          node backend/scripts/run-playwright-online-first-e2e.js
+          npx playwright install --with-deps chromium
+          node backend/scripts/run-playwright-online-first-e2e.js 2>&1 | tee reports/playwright-e2e.log
       - name: Full Android unit, E2E, TLS & APK build
         run: |
           cd android-print-agent
@@ -196,4 +196,11 @@ jobs:
           node backend/scripts/run-kotlin-postgres-e2e.js
       - name: Online-First PostgreSQL 18 integration & writer lease safety tests
         run: |
-          node --test backend/tests/online-first-e2e.integration.test.js
+          mkdir -p reports
+          node --test backend/tests/online-first-e2e.integration.test.js 2>&1 | tee reports/online-first-pg18.log
+      - name: Upload PG 18 logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pg18-online-first-logs
+          path: reports/

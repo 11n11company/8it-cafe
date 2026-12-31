@@ -151,8 +151,7 @@ async function main() {
       await loginUi(page, cashierUser, '/pos');
       await page.screenshot({ path: path.join(shotsDir, '01-cashier-pos.png') });
       await page.getByText('Cold Coffee').first().click();
-      const checkoutBtn = page.getByRole('button', { name: /checkout|pay|settle/i }).first();
-      await checkoutBtn.click();
+      await page.locator('.btn-checkout, button:has-text("Proceed to Payment")').first().click();
       await page.waitForTimeout(400);
       await page.screenshot({ path: path.join(shotsDir, '02-cashier-checkout.png') });
     });
