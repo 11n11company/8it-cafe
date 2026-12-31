@@ -449,6 +449,8 @@ class GatewayForegroundService : Service() {
                         onEvent = { eventType, _ ->
                             if (eventType == "hybrid.admin_command_queued" ||
                                 eventType == "hybrid.config_updated" ||
+                                eventType == "hybrid.replica_delta" ||
+                                eventType == "authority.changed" ||
                                 eventType == "realtime.resync"
                             ) {
                                 triggerSyncNow()

@@ -39,7 +39,9 @@ const EVENT_CONTRACTS = Object.freeze({
   'printer.status_changed': { version: EVENT_VERSION, aggregateType: 'PRINTER', minRole: 'STAFF' },
   'hybrid.admin_command_queued': { version: EVENT_VERSION, aggregateType: 'ADMIN_COMMAND', minRole: 'GATEWAY' },
   'admin.command.updated': { version: EVENT_VERSION, aggregateType: 'ADMIN_COMMAND', minRole: 'STAFF' },
-  'hybrid.config_updated': { version: EVENT_VERSION, aggregateType: 'CONFIG', minRole: 'GATEWAY' }
+  'hybrid.config_updated': { version: EVENT_VERSION, aggregateType: 'CONFIG', minRole: 'GATEWAY' },
+  'hybrid.replica_delta': { version: EVENT_VERSION, aggregateType: 'REPLICA', minRole: 'GATEWAY' },
+  'authority.changed': { version: EVENT_VERSION, aggregateType: 'AUTHORITY', minRole: 'STAFF' }
 });
 
 const MANAGER_ROLES = new Set(['ADMIN', 'STORE_MANAGER']);

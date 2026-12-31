@@ -1177,7 +1177,7 @@ async function processSyncPush(
     throw new HybridError('Stale or unauthorized gateway authority generation.', 'STALE_AUTHORITY_GENERATION', 409);
   }
 
-  if (!['HYBRID_ACTIVE', 'PROVISIONING', 'RECOVERY_REQUIRED'].includes(cfg.authority_mode)) {
+  if (!['HYBRID_ACTIVE', 'LOCAL_FAILOVER', 'CLOUD_PRIMARY', 'PROVISIONING', 'RECOVERY_REQUIRED'].includes(cfg.authority_mode)) {
     throw new HybridError(`Outlet authorityMode ${cfg.authority_mode} does not accept sync pushes.`, 'AUTHORITY_SUSPENDED', 409);
   }
 

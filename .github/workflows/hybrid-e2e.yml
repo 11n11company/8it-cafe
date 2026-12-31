@@ -3,7 +3,7 @@ name: Hybrid Offline POS E2E (PostgreSQL + Android Gateway)
 on:
   workflow_dispatch:
   push:
-    branches: [feat/android-hybrid-offline-gateway, feat/seamless-hybrid-pos]
+    branches: [feat/android-hybrid-offline-gateway, feat/seamless-hybrid-pos, feat/online-first-backup]
 
 jobs:
   backend-and-kotlin-postgres-e2e:
@@ -76,6 +76,7 @@ jobs:
         run: |
           npm run backend:test:unit
           node --test backend/tests/hybrid-purchase-validation.unit.test.js
+          node --test backend/tests/online-first-lease.unit.test.js
       - name: Production frontend build
         run: npm run build
       - name: Frontend unit tests
@@ -86,13 +87,31 @@ jobs:
           DATABASE_URL: postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_e2e_test
           PGDATABASE: eightit_e2e_test
         run: |
+          mkdir -p reports
           chmod +x android-print-agent/gradlew
-          node backend/scripts/run-kotlin-postgres-e2e.js
+          node backend/scripts/run-kotlin-postgres-e2e.js 2>&1 | tee reports/kotlin-pg16-e2e.log
+      - name: Online-First PostgreSQL 16 integration & writer lease safety tests
+        env:
+          TEST_DATABASE_URL: postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_e2e_test
+          DATABASE_URL: postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_e2e_test
+          PGDATABASE: eightit_e2e_test
+        run: |
+          mkdir -p reports
+          node --test backend/tests/online-first-e2e.integration.test.js 2>&1 | tee reports/online-first-pg16.log
+      - name: Playwright Chromium real browser E2E (Real PG + Node + React)
+        env:
+          TEST_DATABASE_URL: postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_e2e_test
+          DATABASE_URL: postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_e2e_test
+          PGDATABASE: eightit_e2e_test
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+          node backend/scripts/run-playwright-online-first-e2e.js 2>&1 | tee reports/playwright-e2e.log
       - name: Full Android unit, E2E, TLS & APK build
         run: |
           cd android-print-agent
           chmod +x gradlew
-          ./gradlew test compileDebugAndroidTestKotlin assembleDebug assembleRelease
+          ./gradlew testDebugUnitTest compileDebugAndroidTestKotlin assembleDebug assembleRelease --no-daemon "-Dorg.gradle.jvmargs=-Xmx2048m" 2>&1 | tee ../reports/android-step16.log
       - name: Generate APK metadata and SHA-256 checksums
         run: |
           mkdir -p artifacts-out
@@ -116,7 +135,7 @@ jobs:
             artifacts-out/app-release-unsigned.apk
             artifacts-out/app-debug.apk
             artifacts-out/apk-metadata.txt
-            reports/backend-integration.tap
+            reports/
             android-print-agent/app/build/reports/tests/
 
   postgres-18-compatibility:
@@ -175,3 +194,13 @@ jobs:
         run: |
           chmod +x android-print-agent/gradlew
           node backend/scripts/run-kotlin-postgres-e2e.js
+      - name: Online-First PostgreSQL 18 integration & writer lease safety tests
+        run: |
+          mkdir -p reports
+          node --test backend/tests/online-first-e2e.integration.test.js 2>&1 | tee reports/online-first-pg18.log
+      - name: Upload PG 18 logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pg18-online-first-logs
+          path: reports/

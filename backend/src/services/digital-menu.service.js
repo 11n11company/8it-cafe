@@ -12,6 +12,7 @@ const { recordAuditEvent } = require('./audit.service');
 const { publishEventTx } = require('./realtime-events.service');
 const { normalizeRole } = require('../middleware/authorize');
 const { assertCloudWriteAllowedTx } = require('./hybrid-gateway.service');
+const { recordReplicaDeltaTx } = require('./replica-delta.service');
 const {
   openTableSession,
   addOrUpdateTableItems,
@@ -1135,6 +1136,12 @@ async function submitCustomerOrderRequest(tableToken, guestToken, { requestedBil
       aggregateId: row.id,
       payload: { tableId: row.id, billingGroupId: effectiveGroupId, action: 'qr_reserved' }
     });
+    await recordReplicaDeltaTx(client, {
+      companyId: row.company_id,
+      entityType: 'DIGITAL_ORDER',
+      entityId: requestId,
+      payload: { requestId, tableId: row.id, billingGroupId: effectiveGroupId, status: 'PENDING_APPROVAL' }
+    });
 
     await client.query('COMMIT');
     return formatQrRequestById(requestId, row.company_id, dbPool);
@@ -1713,6 +1720,12 @@ async function approveQrOrderRequest(companyId, waiterId, waiterRole, requestId,
         kotNumber: kotResult.kotNumber || null
       }
     });
+    await recordReplicaDeltaTx(client, {
+      companyId,
+      entityType: 'DIGITAL_ORDER',
+      entityId: requestId,
+      payload: { requestId, status: 'APPROVED', tableSessionId: activeSessionId, kotNumber: kotResult.kotNumber || null }
+    });
 
     await client.query('COMMIT');
     return {
@@ -2177,6 +2190,12 @@ async function acknowledgeServiceCall(companyId, waiterId, waiterRole, callId, d
       tableSessionId: formatted.tableSessionId,
       payload: { ...formatted, guestSessionId: formatted.qrGuestSessionId }
     });
+    await recordReplicaDeltaTx(client, {
+      companyId,
+      entityType: 'SERVICE_CALL',
+      entityId: callId,
+      payload: formatted
+    });
     await client.query('COMMIT');
     return formatted;
   } catch (err) {
@@ -2225,6 +2244,12 @@ async function resolveServiceCall(companyId, waiterId, waiterRole, callId, dbPoo
       aggregateId: callId,
       tableSessionId: formatted.tableSessionId,
       payload: { ...formatted, guestSessionId: formatted.qrGuestSessionId }
+    });
+    await recordReplicaDeltaTx(client, {
+      companyId,
+      entityType: 'SERVICE_CALL',
+      entityId: callId,
+      payload: formatted
     });
     await client.query('COMMIT');
     return formatted;

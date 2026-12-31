@@ -48,21 +48,25 @@ function createHybridAuthorityGuard(options = {}) {
       let resDb;
       if (outletId) {
         resDb = await dbPool.query(
-          `SELECT outlet_id, authority_mode, active_gateway_id, active_authority_generation AS authority_generation
+          `SELECT outlet_id, authority_mode, active_gateway_id, active_authority_generation AS authority_generation,
+                  failover_lease_enabled, cloud_writer_lease_until
            FROM outlet_hybrid_configs
-           WHERE company_id = $1 AND outlet_id = $2 AND hybrid_mode_enabled = TRUE AND authority_mode = 'HYBRID_ACTIVE'
+           WHERE company_id = $1 AND outlet_id = $2
+             AND hybrid_mode_enabled = TRUE
+             AND authority_mode IN ('CLOUD_PRIMARY', 'LOCAL_FAILOVER', 'HYBRID_ACTIVE', 'RECOVERY_REQUIRED')
            LIMIT 1`,
           [companyId, outletId]
         );
       } else {
-        // If no outletId header is supplied, block if the company's default/active outlet is HYBRID_ACTIVE
+        // If no outletId header is supplied, check the company's default/active outlet
         resDb = await dbPool.query(
-          `SELECT ohc.outlet_id, ohc.authority_mode, ohc.active_gateway_id, ohc.active_authority_generation AS authority_generation
+          `SELECT ohc.outlet_id, ohc.authority_mode, ohc.active_gateway_id, ohc.active_authority_generation AS authority_generation,
+                  ohc.failover_lease_enabled, ohc.cloud_writer_lease_until
            FROM outlet_hybrid_configs ohc
            JOIN outlets o ON o.id = ohc.outlet_id
            WHERE ohc.company_id = $1
              AND ohc.hybrid_mode_enabled = TRUE
-             AND ohc.authority_mode = 'HYBRID_ACTIVE'
+             AND ohc.authority_mode IN ('CLOUD_PRIMARY', 'LOCAL_FAILOVER', 'HYBRID_ACTIVE', 'RECOVERY_REQUIRED')
              AND o.is_default = TRUE
            LIMIT 1`,
           [companyId]
@@ -71,6 +75,18 @@ function createHybridAuthorityGuard(options = {}) {
 
       if (resDb.rows.length > 0) {
         const cfg = resDb.rows[0];
+        if (cfg.authority_mode === 'CLOUD_PRIMARY') {
+          if (cfg.failover_lease_enabled && cfg.cloud_writer_lease_until && new Date(cfg.cloud_writer_lease_until) <= new Date()) {
+            return res.status(409).json({
+              success: false,
+              error: {
+                code: 'CLOUD_LEASE_EXPIRED_FAILOVER_ACTIVE',
+                message: 'Cloud writer lease expired while the local gateway was unreachable. Remote writes are fenced to prevent split-brain.'
+              }
+            });
+          }
+          return next();
+        }
         const normalizedRole = String(userRole || '').toUpperCase();
         const isAdminRole = ['ADMIN', 'STORE_MANAGER'].includes(normalizedRole);
         const isWaiterCapableRole = ['WAITER', 'CASHIER', 'ADMIN', 'STORE_MANAGER'].includes(normalizedRole);

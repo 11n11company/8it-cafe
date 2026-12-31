@@ -32,8 +32,22 @@ object AndroidPosSupport {
             throw GatewaySecurityException("TENANT_MISMATCH", 403, "Company mismatch for local gateway.")
         }
         val mode = row["authority_mode"] as String
-        if (mode != "HYBRID_ACTIVE") {
-            throw GatewaySecurityException("GATEWAY_NOT_ACTIVE", 409, "Gateway authority is $mode (expected HYBRID_ACTIVE).")
+        if (mode == "CLOUD_PRIMARY" || mode == "CLOUD_ONLY") {
+            throw GatewaySecurityException(
+                "CLOUD_AUTHORITY_ACTIVE",
+                409,
+                "Cloud server is the active primary writer ($mode). Perform operational writes on Railway or trigger controlled failover."
+            )
+        }
+        if (mode == "RECOVERY_REQUIRED") {
+            throw GatewaySecurityException(
+                "RECOVERY_REQUIRED",
+                409,
+                "Gateway is in RECOVERY_REQUIRED state. Reconcile before accepting operational writes."
+            )
+        }
+        if (mode != "HYBRID_ACTIVE" && mode != "LOCAL_FAILOVER") {
+            throw GatewaySecurityException("GATEWAY_NOT_ACTIVE", 409, "Gateway authority is $mode (expected LOCAL_FAILOVER or HYBRID_ACTIVE).")
         }
         return GatewayContextInfo(
             gatewayId = row["gateway_id"] as String,
@@ -42,6 +56,80 @@ object AndroidPosSupport {
             gatewaySeries = row["gateway_series"] as String,
             authorityGeneration = (row["authority_generation"] as Number).toLong()
         )
+    }
+
+    /**
+     * Checks whether the pre-authorized cloud writer lease has expired according to
+     * clock-offset-adjusted time plus a 5-second safety buffer.
+     */
+    fun canActivateLeaseFailover(
+        driver: GatewaySqlDriver,
+        nowMs: Long = System.currentTimeMillis(),
+        lastUncertainHeartbeatSentMs: Long = 0L,
+        failoverLeaseSeconds: Long = 180L
+    ): Pair<Boolean, String> {
+        val row = driver.query(
+            "SELECT authority_mode, failover_lease_enabled, cloud_writer_lease_until, clock_offset_ms FROM gateway_state WHERE id = 1"
+        ).firstOrNull() ?: return false to "GATEWAY_NOT_PROVISIONED"
+
+        val mode = (row["authority_mode"] as? String) ?: "CLOUD_ONLY"
+        if (mode == "LOCAL_FAILOVER" || mode == "HYBRID_ACTIVE") {
+            return true to "ALREADY_LOCAL_WRITER"
+        }
+        if (mode != "CLOUD_PRIMARY") {
+            return false to "INVALID_MODE_$mode"
+        }
+        val leaseEnabled = ((row["failover_lease_enabled"] as? Number)?.toInt() ?: 0) != 0
+        if (!leaseEnabled) {
+            return false to "FAILOVER_LEASE_DISABLED"
+        }
+        val leaseUntilStr = (row["cloud_writer_lease_until"] as? String)?.trim().orEmpty()
+        if (leaseUntilStr.isBlank()) {
+            return false to "NO_CLOUD_LEASE_RECORDED"
+        }
+        val leaseUntilMs = runCatching { Instant.parse(leaseUntilStr).toEpochMilli() }.getOrNull()
+            ?: return false to "INVALID_LEASE_TIMESTAMP"
+        val clockOffsetMs = (row["clock_offset_ms"] as? Number)?.toLong() ?: 0L
+        val adjustedNowMs = nowMs + clockOffsetMs
+        // If a heartbeat response was lost in flight, the cloud may have extended its lease
+        // up to (lastUncertainHeartbeatSentMs + clockOffsetMs + failoverLeaseSeconds * 1000).
+        val uncertainFloorMs = if (lastUncertainHeartbeatSentMs > 0L) {
+            lastUncertainHeartbeatSentMs + clockOffsetMs + (failoverLeaseSeconds * 1000L)
+        } else 0L
+        val effectiveLeaseExpiryMs = maxOf(leaseUntilMs, uncertainFloorMs)
+        // 5s safety margin to prevent split-brain near lease boundary
+        return if (adjustedNowMs > effectiveLeaseExpiryMs + 5_000L) {
+            true to "LEASE_EXPIRED"
+        } else if (uncertainFloorMs > leaseUntilMs && adjustedNowMs <= uncertainFloorMs + 5_000L) {
+            false to "UNCERTAIN_HEARTBEAT_LEASE_FLOOR_ACTIVE"
+        } else {
+            false to "CLOUD_LEASE_STILL_ACTIVE"
+        }
+    }
+
+    /**
+     * Atomically transitions local SQLite from CLOUD_PRIMARY to LOCAL_FAILOVER
+     * only when the cloud writer lease is provably expired.
+     */
+    fun activateLocalFailoverIfLeaseExpired(
+        driver: GatewaySqlDriver,
+        nowMs: Long = System.currentTimeMillis(),
+        lastUncertainHeartbeatSentMs: Long = 0L,
+        failoverLeaseSeconds: Long = 180L
+    ): Pair<Boolean, String> {
+        return driver.inImmediateTransaction {
+            val (allowed, reason) = canActivateLeaseFailover(driver, nowMs, lastUncertainHeartbeatSentMs, failoverLeaseSeconds)
+            if (!allowed) return@inImmediateTransaction false to reason
+            val row = driver.query("SELECT authority_mode FROM gateway_state WHERE id = 1").firstOrNull()
+            val mode = row?.get("authority_mode") as? String
+            if (mode == "CLOUD_PRIMARY") {
+                driver.exec(
+                    "UPDATE gateway_state SET authority_mode = 'LOCAL_FAILOVER', updated_at = ? WHERE id = 1",
+                    arrayOf(Instant.now().toString())
+                )
+            }
+            true to reason
+        }
     }
 
     fun requireRole(user: GatewayAuthUser, allowedRoles: Set<String>) {

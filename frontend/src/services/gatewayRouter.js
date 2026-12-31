@@ -47,6 +47,7 @@ let state = {
   localGatewayReachable: false,
   cloudReachable: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
   activeRoute: 'cloud', // 'local_gateway' | 'cloud'
+  authorityMode: null, // 'CLOUD_PRIMARY' | 'LOCAL_FAILOVER' | 'HYBRID_ACTIVE' | 'RECOVERY_REQUIRED' | 'CLOUD_ONLY'
   pendingSyncCount: 0,
   syncing: false,
   lastSyncAt: null
@@ -128,11 +129,15 @@ export function setVerifiedGatewayConfig(config) {
         companyId: config.companyId,
         outletId: config.outletId,
         gatewayName: config.gatewayName || 'Android POS Gateway',
+        authorityMode: config.authorityMode || state.authorityMode || 'HYBRID_ACTIVE',
         verifiedAt: config.verifiedAt || new Date().toISOString()
       };
       localStorage.setItem(LOCAL_GATEWAY_CONFIG_KEY, JSON.stringify(clean));
       localStorage.removeItem(PENDING_GATEWAY_KEY);
-      emitGatewayStatus({ activeRoute: 'local_gateway' });
+      emitGatewayStatus({
+        authorityMode: clean.authorityMode,
+        activeRoute: (clean.authorityMode === 'LOCAL_FAILOVER' || clean.authorityMode === 'HYBRID_ACTIVE') ? 'local_gateway' : 'cloud'
+      });
       return clean;
     }
     localStorage.removeItem(LOCAL_GATEWAY_CONFIG_KEY);
@@ -215,7 +220,8 @@ export async function verifyAndActivateGateway(candidateOrigin, userCompanyId, e
     gatewayId: id.gatewayId,
     companyId: id.companyId,
     outletId: id.outletId,
-    gatewayName: id.gatewayName
+    gatewayName: id.gatewayName,
+    authorityMode: id.authorityMode || 'HYBRID_ACTIVE'
   });
 }
 
@@ -304,8 +310,12 @@ export function shouldRouteToLocalGateway(endpoint) {
   if (isSameOriginGateway()) return true;
   const verified = getVerifiedGatewayConfig();
   if (!verified?.origin) return false;
-  // True local-first authority: for an activated hybrid outlet, ALL operational endpoints
-  // MUST route exclusively to the authoritative local Android gateway, even when internet is up.
+  const effectiveAuthority = state.authorityMode || verified.authorityMode || 'HYBRID_ACTIVE';
+  // Online-first: when CLOUD_PRIMARY and cloud is reachable, route operational writes
+  // directly to Railway PostgreSQL without relaying through the tablet.
+  if (effectiveAuthority === 'CLOUD_PRIMARY' && state.cloudReachable !== false) {
+    return false;
+  }
   if (isOperationalGatewayEndpoint(endpoint)) return true;
   if (endpoint === '/auth/me' && !state.cloudReachable && getLocalGatewayToken()) return true;
   return false;
@@ -363,6 +373,9 @@ export async function syncLocalGatewaySession(cloudToken, optionalLocalSecret, u
   }
   if (!verified?.origin) return null;
 
+  const nextAuthority = hybridGatewayHint?.authorityMode || verified?.authorityMode || state.authorityMode || 'CLOUD_PRIMARY';
+  emitGatewayStatus({ authorityMode: nextAuthority });
+
   try {
     const res = await fetch(`${verified.origin}/api/v1/auth/session-exchange`, {
       method: 'POST',
@@ -380,7 +393,10 @@ export async function syncLocalGatewaySession(cloudToken, optionalLocalSecret, u
     const token = json?.data?.token;
     if (token) {
       setLocalGatewayToken(token);
-      emitGatewayStatus({ localGatewayReachable: true, activeRoute: 'local_gateway' });
+      emitGatewayStatus({
+        localGatewayReachable: true,
+        activeRoute: (nextAuthority === 'LOCAL_FAILOVER' || nextAuthority === 'HYBRID_ACTIVE') ? 'local_gateway' : 'cloud'
+      });
       return json.data;
     }
     return null;
@@ -394,6 +410,7 @@ export function resetGatewayTestState() {
     localGatewayReachable: false,
     cloudReachable: true,
     activeRoute: 'cloud',
+    authorityMode: null,
     pendingSyncCount: 0,
     syncing: false,
     lastSyncAt: null

@@ -12,6 +12,7 @@ const { pool } = require('../config/database');
 const { recordAuditEventTx } = require('./inventory.service');
 const { publishEventTx } = require('./realtime-events.service');
 const { maybeEnqueueLocalOutboxTx } = require('./hybrid-sync.service');
+const { recordReplicaDeltaTx } = require('./replica-delta.service');
 
 async function enqueueExpenseBundleOutboxTx(client, companyId, expenseId) {
   const eRow = (await client.query(`SELECT * FROM expenses WHERE id = $1`, [expenseId])).rows[0];
@@ -27,6 +28,12 @@ async function enqueueExpenseBundleOutboxTx(client, companyId, expenseId) {
     aggregateType: 'EXPENSE',
     aggregateId: expenseId,
     operationType: 'EXPENSE_BUNDLE_SYNC',
+    payload: { expense: eRow, payments: payRows, drawerMovements: dmRows }
+  });
+  await recordReplicaDeltaTx(client, {
+    companyId,
+    entityType: 'EXPENSE_BUNDLE',
+    entityId: expenseId,
     payload: { expense: eRow, payments: payRows, drawerMovements: dmRows }
   });
 }

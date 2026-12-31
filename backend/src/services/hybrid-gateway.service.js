@@ -41,7 +41,9 @@ function assertHybridActivationEnabled() {
 }
 const VALID_AUTHORITY_MODES = new Set([
   'CLOUD_ONLY',
+  'CLOUD_PRIMARY',
   'PROVISIONING',
+  'LOCAL_FAILOVER',
   'HYBRID_ACTIVE',
   'SUSPENDED',
   'RECOVERY_REQUIRED'
@@ -825,27 +827,231 @@ async function assertCloudWriteAllowedTx(client, companyId, outletId = null) {
 
   const res = outletId
     ? await client.query(
-        `SELECT outlet_id FROM outlet_hybrid_configs
-         WHERE company_id = $1 AND outlet_id = $2 AND hybrid_mode_enabled = TRUE AND authority_mode = 'HYBRID_ACTIVE'
+        `SELECT outlet_id, authority_mode, failover_lease_enabled, cloud_writer_lease_until
+         FROM outlet_hybrid_configs
+         WHERE company_id = $1 AND outlet_id = $2 AND hybrid_mode_enabled = TRUE
+           AND authority_mode IN ('CLOUD_PRIMARY', 'LOCAL_FAILOVER', 'HYBRID_ACTIVE', 'RECOVERY_REQUIRED')
          LIMIT 1 FOR SHARE`,
         [companyId, outletId]
       )
     : await client.query(
-        `SELECT ohc.outlet_id
+        `SELECT ohc.outlet_id, ohc.authority_mode, ohc.failover_lease_enabled, ohc.cloud_writer_lease_until
          FROM outlet_hybrid_configs ohc
          JOIN outlets o ON o.id = ohc.outlet_id
-         WHERE ohc.company_id = $1 AND ohc.hybrid_mode_enabled = TRUE AND ohc.authority_mode = 'HYBRID_ACTIVE' AND o.is_default = TRUE
+         WHERE ohc.company_id = $1 AND ohc.hybrid_mode_enabled = TRUE
+           AND ohc.authority_mode IN ('CLOUD_PRIMARY', 'LOCAL_FAILOVER', 'HYBRID_ACTIVE', 'RECOVERY_REQUIRED')
+           AND o.is_default = TRUE
          LIMIT 1 FOR SHARE`,
         [companyId]
       );
 
   if (res.rows.length > 0) {
+    const row = res.rows[0];
+    if (row.authority_mode === 'CLOUD_PRIMARY') {
+      if (row.failover_lease_enabled && row.cloud_writer_lease_until && new Date(row.cloud_writer_lease_until) <= new Date()) {
+        throw new HybridError(
+          'Cloud writer lease expired while the local gateway was unreachable. Remote writes are fenced to prevent split-brain.',
+          'CLOUD_LEASE_EXPIRED_FAILOVER_ACTIVE',
+          409
+        );
+      }
+      return;
+    }
     throw new HybridError(
       'This outlet is operating under Local Gateway authority. Operational writes must be performed on the local POS gateway.',
       'HYBRID_LOCAL_AUTHORITY_ACTIVE',
       409
     );
   }
+}
+
+/**
+ * Transitions an outlet into LOCAL_FAILOVER (fencing cloud writes and incrementing authority_generation).
+ * Can also be invoked by an admin/manager to perform a controlled failover.
+ */
+async function transitionToLocalFailover({ companyId, outletId, actorUserId = null, reason = 'Controlled local failover' }, dbPool = pool) {
+  assertUuid(companyId, 'companyId');
+  assertUuid(outletId, 'outletId');
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
+    const cfgRes = await client.query(
+      `SELECT * FROM outlet_hybrid_configs WHERE company_id = $1 AND outlet_id = $2 FOR UPDATE`,
+      [companyId, outletId]
+    );
+    if (cfgRes.rowCount === 0) {
+      throw new HybridError('Outlet hybrid configuration not found.', 'NOT_FOUND', 404);
+    }
+    const cfg = cfgRes.rows[0];
+    if (!cfg.active_gateway_id) {
+      throw new HybridError('Cannot fail over to local without an enrolled active gateway.', 'GATEWAY_REQUIRED', 409);
+    }
+    const nextGen = Number(cfg.active_authority_generation || 1) + 1;
+
+    await client.query(
+      `UPDATE outlet_hybrid_configs
+       SET hybrid_mode_enabled = TRUE,
+           authority_mode = 'LOCAL_FAILOVER',
+           active_authority_generation = $3,
+           cloud_writer_lease_until = NULL,
+           config_version = config_version + 1,
+           updated_at = clock_timestamp()
+       WHERE company_id = $1 AND outlet_id = $2`,
+      [companyId, outletId, nextGen]
+    );
+    await client.query(
+      `UPDATE hybrid_gateways SET authority_generation = $2, updated_at = clock_timestamp() WHERE id = $1`,
+      [cfg.active_gateway_id, nextGen]
+    );
+    // Cancel stale queued cloud-to-gateway commands from prior generation
+    await client.query(
+      `UPDATE hybrid_admin_commands
+       SET status = 'EXPIRED', error_message = COALESCE(error_message, 'Expired on authority failover to local')
+       WHERE company_id = $1 AND outlet_id = $2 AND status = 'PENDING_GATEWAY'`,
+      [companyId, outletId]
+    );
+
+    await recordAuditEventTx(client, {
+      companyId,
+      userId: actorUserId,
+      action: 'AUTHORITY_TRANSITION_LOCAL_FAILOVER',
+      entityType: 'OUTLET_HYBRID_CONFIG',
+      entityId: cfg.id,
+      metadata: { outletId, gatewayId: cfg.active_gateway_id, previousGeneration: Number(cfg.active_authority_generation || 1), nextGeneration: nextGen, reason }
+    });
+    try {
+      const { publishEventTx } = require('./realtime-events.service');
+      await publishEventTx(client, {
+        companyId,
+        eventType: 'authority.changed',
+        aggregateType: 'AUTHORITY',
+        aggregateId: outletId,
+        minRole: 'STAFF',
+        payload: { outletId, authorityMode: 'LOCAL_FAILOVER', authorityGeneration: nextGen }
+      });
+    } catch {}
+    await client.query('COMMIT');
+    return getOutletHybridConfig(companyId, outletId, dbPool);
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Safely hands authority back from LOCAL_FAILOVER / HYBRID_ACTIVE to CLOUD_PRIMARY.
+ * Requires zero unresolved sync conflicts and zero unacknowledged outbox operations
+ * from the active gateway, and reconciles daily sequence high-water marks.
+ */
+async function transitionToCloudPrimary({ companyId, outletId, actorUserId = null, gatewayReportedPendingOutbox = null }, dbPool = pool) {
+  assertUuid(companyId, 'companyId');
+  assertUuid(outletId, 'outletId');
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
+    const cfgRes = await client.query(
+      `SELECT * FROM outlet_hybrid_configs WHERE company_id = $1 AND outlet_id = $2 FOR UPDATE`,
+      [companyId, outletId]
+    );
+    if (cfgRes.rowCount === 0) {
+      throw new HybridError('Outlet hybrid configuration not found.', 'NOT_FOUND', 404);
+    }
+    const cfg = cfgRes.rows[0];
+    if (gatewayReportedPendingOutbox !== null && Number(gatewayReportedPendingOutbox) > 0) {
+      throw new HybridError(
+        `Cannot restore CLOUD_PRIMARY while ${gatewayReportedPendingOutbox} local outbox operations remain unsynchronized.`,
+        'RECONCILIATION_INCOMPLETE',
+        409
+      );
+    }
+    const conflictRes = await client.query(
+      `SELECT COUNT(*)::int AS c FROM sync_conflicts WHERE company_id = $1 AND outlet_id = $2 AND status = 'OPEN'`,
+      [companyId, outletId]
+    );
+    if (conflictRes.rows[0].c > 0) {
+      throw new HybridError(
+        `Cannot restore CLOUD_PRIMARY while ${conflictRes.rows[0].c} unresolved sync conflicts exist.`,
+        'UNRESOLVED_SYNC_CONFLICTS',
+        409
+      );
+    }
+    const nextGen = Number(cfg.active_authority_generation || 1) + 1;
+    await client.query(
+      `UPDATE outlet_hybrid_configs
+       SET hybrid_mode_enabled = TRUE,
+           authority_mode = 'CLOUD_PRIMARY',
+           active_authority_generation = $3,
+           cloud_writer_lease_until = CASE
+             WHEN failover_lease_enabled THEN clock_timestamp() + (failover_lease_seconds || ' seconds')::interval
+             ELSE NULL
+           END,
+           config_version = config_version + 1,
+           updated_at = clock_timestamp()
+       WHERE company_id = $1 AND outlet_id = $2`,
+      [companyId, outletId, nextGen]
+    );
+    if (cfg.active_gateway_id) {
+      await client.query(
+        `UPDATE hybrid_gateways SET authority_generation = $2, updated_at = clock_timestamp() WHERE id = $1`,
+        [cfg.active_gateway_id, nextGen]
+      );
+    }
+    await client.query(
+      `UPDATE hybrid_admin_commands
+       SET status = 'EXPIRED', error_message = COALESCE(error_message, 'Expired on transition to CLOUD_PRIMARY')
+       WHERE company_id = $1 AND outlet_id = $2 AND status = 'PENDING_GATEWAY'`,
+      [companyId, outletId]
+    );
+
+    await recordAuditEventTx(client, {
+      companyId,
+      userId: actorUserId,
+      action: 'AUTHORITY_TRANSITION_CLOUD_PRIMARY',
+      entityType: 'OUTLET_HYBRID_CONFIG',
+      entityId: cfg.id,
+      metadata: { outletId, gatewayId: cfg.active_gateway_id, previousGeneration: Number(cfg.active_authority_generation || 1), nextGeneration: nextGen }
+    });
+    try {
+      const { publishEventTx } = require('./realtime-events.service');
+      await publishEventTx(client, {
+        companyId,
+        eventType: 'authority.changed',
+        aggregateType: 'AUTHORITY',
+        aggregateId: outletId,
+        minRole: 'STAFF',
+        payload: { outletId, authorityMode: 'CLOUD_PRIMARY', authorityGeneration: nextGen }
+      });
+    } catch {}
+    await client.query('COMMIT');
+    return getOutletHybridConfig(companyId, outletId, dbPool);
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function configureFailoverLease({ companyId, outletId, enabled, leaseSeconds = 180, actorUserId = null }, dbPool = pool) {
+  assertUuid(companyId, 'companyId');
+  assertUuid(outletId, 'outletId');
+  const safeSec = Math.min(Math.max(Number(leaseSeconds || 180), 60), 900);
+  await dbPool.query(
+    `UPDATE outlet_hybrid_configs
+     SET failover_lease_enabled = $3,
+         failover_lease_seconds = $4,
+         cloud_writer_lease_until = CASE
+           WHEN $3 = TRUE AND authority_mode = 'CLOUD_PRIMARY'
+           THEN clock_timestamp() + ($4 || ' seconds')::interval
+           ELSE NULL
+         END,
+         updated_at = clock_timestamp()
+     WHERE company_id = $1 AND outlet_id = $2`,
+    [companyId, outletId, Boolean(enabled), safeSec]
+  );
+  return getOutletHybridConfig(companyId, outletId, dbPool);
 }
 
 const gatewayLanUrlRegistry = new Map();
@@ -940,6 +1146,9 @@ module.exports = {
   getOutletHybridConfig,
   configureOutletHybridMode,
   activateOutletHybridMode,
+  transitionToLocalFailover,
+  transitionToCloudPrimary,
+  configureFailoverLease,
   assertCloudWriteAllowedTx,
   createEnrollmentToken,
   enrollGateway,
