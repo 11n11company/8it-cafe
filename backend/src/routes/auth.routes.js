@@ -108,7 +108,10 @@ function createAuthRouter(dependencies = {}) {
     let hybridGateway = null;
     try {
       const { getActiveHybridGatewayInfo } = require('../services/hybrid-gateway.service');
-      hybridGateway = await getActiveHybridGatewayInfo(dbPool, safeUser.companyId);
+      hybridGateway = await getActiveHybridGatewayInfo(
+        dbPool,
+        req.tenant?.companyId || safeUser?.company?.id || safeUser?.companyId
+      );
     } catch {}
 
     return res.status(200).json({
