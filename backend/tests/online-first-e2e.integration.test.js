@@ -19,7 +19,6 @@ const { Pool } = require('pg');
 const { config } = require('../src/config/env');
 const { createApp } = require('../src/app');
 const { signAccessToken } = require('../src/utils/jwt');
-const { hashAgentCredential } = require('../src/services/printer.service');
 
 describe('Online-First with Local Offline Backup — PostgreSQL Integration & Failover Safety', () => {
   let pool;
@@ -86,60 +85,60 @@ describe('Online-First with Local Offline Backup — PostgreSQL Integration & Fa
     adminUserId = crypto.randomUUID();
     waiterUserId = crypto.randomUUID();
     cashierUserId = crypto.randomUUID();
-    gatewayId = crypto.randomUUID();
-    gatewayCred = `gw-secret-${crypto.randomUUID()}`;
 
     await pool.query(
-      `INSERT INTO companies (id, name, code, gstin, address_line1, is_active)
-       VALUES ($1, 'OnlineFirst Test Cafe', $2, '32AAAAA0000A1Z5', 'Test Road', TRUE)`,
-      [companyId, `OF-${companyId.slice(0, 8)}`]
+      `INSERT INTO companies (id, legal_name, trade_name, gstin, state_code, state_name, phone, address_line1, city, pincode, is_active)
+       VALUES ($1, 'OnlineFirst Test Co', 'OnlineFirst Cafe', $2, '32', 'Kerala', '9999999911', 'Test Road', 'Kottakkal', '676503', TRUE)`,
+      [companyId, `32OF${companyId.slice(0, 7).toUpperCase()}1Z5`]
     );
     await pool.query(
-      `INSERT INTO outlets (id, company_id, name, code, is_active)
-       VALUES ($1, $2, 'Main Store', 'MAIN', TRUE)`,
+      `INSERT INTO outlets (id, company_id, code, name, is_default, is_active)
+       VALUES ($1, $2, 'MAIN', 'Main Store', TRUE, TRUE)`,
       [outletId, companyId]
     );
     await pool.query(
-      `INSERT INTO brands (id, company_id, name, code, is_active)
-       VALUES ($1, $2, '8it Cafe', '8IT', TRUE)`,
-      [brandId, companyId]
+      `INSERT INTO stock_locations (id, company_id, outlet_id, code, name, is_default, is_active)
+       VALUES ($1, $2, $3, 'MAIN', 'Main Store', TRUE, TRUE)`,
+      [crypto.randomUUID(), companyId, outletId]
     );
+
+    const adminRole = (await pool.query(`SELECT id FROM roles WHERE code = 'ADMIN' LIMIT 1`)).rows[0].id;
+    const waiterRole = (await pool.query(`SELECT id FROM roles WHERE code = 'WAITER' LIMIT 1`)).rows[0].id;
+    const cashierRole = (await pool.query(`SELECT id FROM roles WHERE code = 'CASHIER' LIMIT 1`)).rows[0].id;
+
+    const adminUname = `of_admin_${companyId.slice(0, 6)}`;
+    const waiterUname = `of_waiter_${companyId.slice(0, 6)}`;
+    const cashierUname = `of_cashier_${companyId.slice(0, 6)}`;
+
     await pool.query(
-      `INSERT INTO categories (id, company_id, brand_id, name, is_active)
-       VALUES ($1, $2, $3, 'Beverages', TRUE)`,
-      [categoryId, companyId, brandId]
+      `INSERT INTO users (id, company_id, role_id, username, password_hash, full_name, is_active, token_version)
+       VALUES
+         ($1, $4, $5, $8, '$2b$10$dummy', 'OF Admin', TRUE, 1),
+         ($2, $4, $6, $9, '$2b$10$dummy', 'OF Waiter', TRUE, 1),
+         ($3, $4, $7, $10, '$2b$10$dummy', 'OF Cashier', TRUE, 1)`,
+      [adminUserId, waiterUserId, cashierUserId, companyId, adminRole, waiterRole, cashierRole, adminUname, waiterUname, cashierUname]
     );
+
+    adminToken = signAccessToken({ sub: adminUserId, username: adminUname, role: 'ADMIN', companyId, tokenVersion: 1 });
+    waiterToken = signAccessToken({ sub: waiterUserId, username: waiterUname, role: 'WAITER', companyId, tokenVersion: 1 });
+    cashierToken = signAccessToken({ sub: cashierUserId, username: cashierUname, role: 'CASHIER', companyId, tokenVersion: 1 });
+
+    await pool.query(`INSERT INTO brands (id, company_id, name, code, is_active) VALUES ($1, $2, '8it Cafe', '8IT', TRUE)`, [brandId, companyId]);
+    await pool.query(`INSERT INTO categories (id, company_id, brand_id, name, is_active) VALUES ($1, $2, $3, 'Beverages', TRUE)`, [categoryId, companyId, brandId]);
     await pool.query(
-      `INSERT INTO tax_rates (id, company_id, name, cgst_rate, sgst_rate, igst_rate, total_rate, is_active)
-       VALUES ($1, $2, 'GST 5%', 2.50, 2.50, 0.00, 5.00, TRUE)`,
+      `INSERT INTO tax_rates (id, company_id, name, rate_percentage, cgst_rate, sgst_rate, igst_rate, is_active)
+       VALUES ($1, $2, 'GST 5%', 5.00, 2.50, 2.50, 5.00, TRUE)`,
       [taxRateId, companyId]
     );
     await pool.query(
-      `INSERT INTO products (id, company_id, brand_id, category_id, tax_rate_id, name, sku, base_price, is_tax_inclusive, is_active)
-       VALUES ($1, $2, $3, $4, $5, 'Cold Coffee', $6, 120.00, TRUE, TRUE)`,
-      [productId, companyId, brandId, categoryId, taxRateId, `SKU-${productId.slice(0, 8)}`]
+      `INSERT INTO products (id, company_id, brand_id, category_id, tax_rate_id, sku, name, base_price, is_tax_inclusive, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, 'Cold Coffee', 120.00, TRUE, TRUE)`,
+      [productId, companyId, brandId, categoryId, taxRateId, `SKU-${productId.slice(0, 6)}`]
     );
-
-    for (const [uid, uname, role] of [
-      [adminUserId, `admin_${companyId.slice(0, 6)}`, 'ADMIN'],
-      [waiterUserId, `waiter_${companyId.slice(0, 6)}`, 'WAITER'],
-      [cashierUserId, `cashier_${companyId.slice(0, 6)}`, 'CASHIER']
-    ]) {
-      await pool.query(
-        `INSERT INTO users (id, company_id, outlet_id, username, full_name, role_code, password_hash, is_active)
-         VALUES ($1, $2, $3, $4, $5, $6, 'unused-test-hash', TRUE)`,
-        [uid, companyId, outletId, uname, uname, role]
-      );
-    }
-
-    adminToken = signAccessToken({ userId: adminUserId, companyId, outletId, roleCode: 'ADMIN', tokenVersion: 1 });
-    waiterToken = signAccessToken({ userId: waiterUserId, companyId, outletId, roleCode: 'WAITER', tokenVersion: 1 });
-    cashierToken = signAccessToken({ userId: cashierUserId, companyId, outletId, roleCode: 'CASHIER', tokenVersion: 1 });
-
     await pool.query(
-      `INSERT INTO restaurant_tables (id, company_id, outlet_id, table_number, name, capacity, billing_group_count, is_active)
-       VALUES ($1, $2, $3, '10', 'Table 10', 4, 1, TRUE)`,
-      [tableId, companyId, outletId]
+      `INSERT INTO restaurant_tables (id, company_id, table_number, name, capacity, billing_group_count, is_active)
+       VALUES ($1, $2, 10, 'Table 10', 4, 1, TRUE)`,
+      [tableId, companyId]
     );
     const bgRes = await pool.query(
       `INSERT INTO table_billing_groups (company_id, table_id, group_code, display_label, sort_order, is_active)
@@ -149,34 +148,52 @@ describe('Online-First with Local Offline Backup — PostgreSQL Integration & Fa
     );
     billingGroupId = bgRes.rows[0].id;
 
-    // Enroll active gateway in CLOUD_PRIMARY mode with failover lease disabled initially
-    const credHash = hashAgentCredential(gatewayCred);
+    // Enroll gateway via real API and configure CLOUD_PRIMARY
+    const enr = await apiJson('POST', `/api/v1/hybrid/outlets/${outletId}/enrollments`, {
+      token: adminToken,
+      body: { gatewayName: '8ITCAFETAB', ttlMinutes: 30 }
+    });
+    assert.equal(enr.status, 201, JSON.stringify(enr.json));
+
+    const reg = await apiJson('POST', '/api/v1/sync/enroll', {
+      body: { enrollmentToken: enr.json.data.enrollmentToken, companyId, outletId, deviceIdentity: 'OF-GW' }
+    });
+    assert.equal(reg.status, 201, JSON.stringify(reg.json));
+    gatewayId = reg.json.data.gateway.id;
+    gatewayCred = reg.json.data.credential;
+
     await pool.query(
-      `INSERT INTO hybrid_gateways (
-         id, company_id, outlet_id, gateway_name, gateway_series, credential_hash,
-         status, authority_generation, last_heartbeat_at
-       ) VALUES ($1, $2, $3, '8ITCAFETAB', 'G1', $4, 'ACTIVE', 1, NOW())`,
-      [gatewayId, companyId, outletId, credHash]
-    );
-    await pool.query(
-      `INSERT INTO outlet_hybrid_configs (
-         company_id, outlet_id, hybrid_mode_enabled, authority_mode,
-         active_gateway_id, active_authority_generation, failover_lease_enabled, failover_lease_seconds
-       ) VALUES ($1, $2, TRUE, 'CLOUD_PRIMARY', $3, 1, FALSE, 120)`,
-      [companyId, outletId, gatewayId]
+      `UPDATE outlet_hybrid_configs
+       SET hybrid_mode_enabled = TRUE, authority_mode = 'CLOUD_PRIMARY',
+           failover_lease_enabled = FALSE, failover_lease_seconds = 120
+       WHERE company_id = $1 AND outlet_id = $2`,
+      [companyId, outletId]
     );
   });
 
   after(async () => {
     if (server) await new Promise((r) => server.close(r));
     if (pool) {
+      await pool.query('DELETE FROM hybrid_replica_changes WHERE company_id = $1', [companyId]).catch(() => {});
+      await pool.query('DELETE FROM payments WHERE company_id = $1', [companyId]).catch(() => {});
+      await pool.query('DELETE FROM invoice_items WHERE invoice_id IN (SELECT id FROM invoices WHERE company_id = $1)', [companyId]).catch(() => {});
+      await pool.query('DELETE FROM invoices WHERE company_id = $1', [companyId]).catch(() => {});
+      await pool.query('DELETE FROM kots WHERE company_id = $1', [companyId]).catch(() => {});
+      await pool.query('DELETE FROM table_sessions WHERE company_id = $1', [companyId]).catch(() => {});
+      await pool.query('DELETE FROM restaurant_tables WHERE company_id = $1', [companyId]).catch(() => {});
+      await pool.query('DELETE FROM products WHERE company_id = $1', [companyId]).catch(() => {});
+      await pool.query('DELETE FROM tax_rates WHERE company_id = $1', [companyId]).catch(() => {});
+      await pool.query('DELETE FROM categories WHERE company_id = $1', [companyId]).catch(() => {});
+      await pool.query('DELETE FROM brands WHERE company_id = $1', [companyId]).catch(() => {});
+      await pool.query('DELETE FROM audit_logs WHERE company_id = $1', [companyId]).catch(() => {});
+      await pool.query('DELETE FROM users WHERE company_id = $1', [companyId]).catch(() => {});
       await pool.query('DELETE FROM companies WHERE id = $1', [companyId]).catch(() => {});
       await pool.end();
     }
   });
 
   it('1. Allows direct cloud Waiter->KOT->Cashier billing under CLOUD_PRIMARY and emits ordered replica deltas', async () => {
-    const gwHeaders = { 'x-gateway-id': gatewayId, 'x-gateway-credential': gatewayCred };
+    const gwHeaders = { 'x-gateway-id': gatewayId, Authorization: `Bearer ${gatewayCred}` };
 
     const openRes = await apiJson('POST', `/api/v1/tables/${tableId}/open`, {
       token: waiterToken,
@@ -222,7 +239,6 @@ describe('Online-First with Local Offline Backup — PostgreSQL Integration & Fa
     assert.ok(types.includes('KOT'));
     assert.ok(types.includes('INVOICE_BUNDLE'));
 
-    // Strictly monotonic sequence check
     for (let i = 1; i < changes.length; i++) {
       assert.ok(Number(changes[i].replica_seq) > Number(changes[i - 1].replica_seq));
     }
@@ -237,7 +253,7 @@ describe('Online-First with Local Offline Backup — PostgreSQL Integration & Fa
   });
 
   it('2. Renews failover lease on heartbeat and fences cloud writes once lease expires', async () => {
-    const gwHeaders = { 'x-gateway-id': gatewayId, 'x-gateway-credential': gatewayCred };
+    const gwHeaders = { 'x-gateway-id': gatewayId, Authorization: `Bearer ${gatewayCred}` };
 
     const cfgRes = await apiJson('PATCH', `/api/v1/hybrid/outlets/${outletId}/failover-lease`, {
       token: adminToken,
@@ -254,7 +270,6 @@ describe('Online-First with Local Offline Backup — PostgreSQL Integration & Fa
     assert.ok(hbRes.json.data.cloudWriterLeaseUntil, 'Heartbeat must return cloudWriterLeaseUntil');
     assert.ok(Number(hbRes.json.data.latestReplicaSeq) >= lastReplicaSeq);
 
-    // Expire cloud_writer_lease_until in PostgreSQL to simulate tablet outage past lease boundary
     await pool.query(
       `UPDATE outlet_hybrid_configs
        SET cloud_writer_lease_until = NOW() - INTERVAL '15 seconds'
@@ -271,7 +286,7 @@ describe('Online-First with Local Offline Backup — PostgreSQL Integration & Fa
   });
 
   it('3. Executes safe CLOUD_PRIMARY <-> LOCAL_FAILOVER transitions and rejects stale authorityGeneration', async () => {
-    const gwHeaders = { 'x-gateway-id': gatewayId, 'x-gateway-credential': gatewayCred };
+    const gwHeaders = { 'x-gateway-id': gatewayId, Authorization: `Bearer ${gatewayCred}` };
 
     const failRes = await apiJson('POST', `/api/v1/hybrid/outlets/${outletId}/failover-local`, {
       token: adminToken,
@@ -282,7 +297,6 @@ describe('Online-First with Local Offline Backup — PostgreSQL Integration & Fa
     const genAfterFailover = Number(failRes.json.data.active_authority_generation);
     assert.ok(genAfterFailover >= 2);
 
-    // Cloud writes blocked while LOCAL_FAILOVER holds exclusive authority
     const blockedDuringFailover = await apiJson('POST', `/api/v1/tables/${tableId}/open`, {
       token: waiterToken,
       body: { billingGroupId }
@@ -290,7 +304,6 @@ describe('Online-First with Local Offline Backup — PostgreSQL Integration & Fa
     assert.equal(blockedDuringFailover.status, 409);
     assert.equal(blockedDuringFailover.json?.error?.code, 'HYBRID_LOCAL_AUTHORITY_ACTIVE');
 
-    // Stale authorityGeneration push rejected
     const stalePush = await apiJson('POST', '/api/v1/sync/push', {
       headers: gwHeaders,
       body: {
@@ -301,7 +314,6 @@ describe('Online-First with Local Offline Backup — PostgreSQL Integration & Fa
     });
     assert.equal(stalePush.status, 409, JSON.stringify(stalePush.json));
 
-    // Restore cloud primary authority
     const restoreRes = await apiJson('POST', `/api/v1/hybrid/outlets/${outletId}/restore-cloud`, {
       token: adminToken,
       body: {}
@@ -310,7 +322,6 @@ describe('Online-First with Local Offline Backup — PostgreSQL Integration & Fa
     assert.equal(restoreRes.json.data.authority_mode, 'CLOUD_PRIMARY');
     assert.ok(Number(restoreRes.json.data.active_authority_generation) > genAfterFailover);
 
-    // Direct cloud write succeeds again immediately
     const reopened = await apiJson('POST', `/api/v1/tables/${tableId}/open`, {
       token: waiterToken,
       body: { billingGroupId, customerName: 'Post-Restore Guest' }
