@@ -1,11 +1,14 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { api, getToken, setToken, clearToken } from '../services/api';
 import {
+  emitGatewayStatus,
   getCachedUserProfile,
   getLocalGatewayToken,
+  getVerifiedGatewayConfig,
   isJwtNotExpired,
   setCachedUserProfile,
   setLocalGatewayToken,
+  setVerifiedGatewayConfig,
   syncLocalGatewaySession
 } from '../services/gatewayRouter';
 
@@ -41,6 +44,16 @@ export function AuthProvider({ children }) {
       if (res && res.data && res.data.user) {
         setUser(res.data.user);
         setCachedUserProfile(res.data.user);
+        if (res.data.hybridGateway?.authorityMode) {
+          const verified = getVerifiedGatewayConfig();
+          if (verified && !verified.sameOrigin && verified.authorityMode !== res.data.hybridGateway.authorityMode) {
+            setVerifiedGatewayConfig({ ...verified, authorityMode: res.data.hybridGateway.authorityMode });
+          }
+          emitGatewayStatus({
+            authorityMode: res.data.hybridGateway.authorityMode,
+            activeRoute: ['LOCAL_FAILOVER', 'HYBRID_ACTIVE'].includes(res.data.hybridGateway.authorityMode) ? 'local_gateway' : 'cloud'
+          });
+        }
       }
     } catch (err) {
       // Only clear session if neither cloud nor local gateway session remains valid

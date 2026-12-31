@@ -374,7 +374,13 @@ export async function syncLocalGatewaySession(cloudToken, optionalLocalSecret, u
   if (!verified?.origin) return null;
 
   const nextAuthority = hybridGatewayHint?.authorityMode || verified?.authorityMode || state.authorityMode || 'CLOUD_PRIMARY';
-  emitGatewayStatus({ authorityMode: nextAuthority });
+  if (verified && hybridGatewayHint?.authorityMode && verified.authorityMode !== hybridGatewayHint.authorityMode) {
+    verified = setVerifiedGatewayConfig({ ...verified, authorityMode: hybridGatewayHint.authorityMode }) || verified;
+  }
+  emitGatewayStatus({
+    authorityMode: nextAuthority,
+    activeRoute: (nextAuthority === 'LOCAL_FAILOVER' || nextAuthority === 'HYBRID_ACTIVE') ? 'local_gateway' : 'cloud'
+  });
 
   try {
     const res = await fetch(`${verified.origin}/api/v1/auth/session-exchange`, {

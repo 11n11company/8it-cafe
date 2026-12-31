@@ -9,7 +9,7 @@
  * - Offline operations route seamlessly to the paired Local Android Gateway
  */
 
-const CACHE_NAME = '8it-cafe-v1.5.5-localfirst';
+const CACHE_NAME = '8it-cafe-v1.6.0-onlinefirst';
 
 // Essential application shell resources to pre-cache on install
 const PRECACHE_ASSETS = [

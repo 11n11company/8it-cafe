@@ -1074,7 +1074,7 @@ async function getActiveHybridGatewayInfo(dbPool, companyId) {
        JOIN outlets o ON o.id = ohc.outlet_id
        WHERE ohc.company_id = $1
          AND ohc.hybrid_mode_enabled = TRUE
-         AND ohc.authority_mode = 'HYBRID_ACTIVE'
+         AND ohc.authority_mode IN ('CLOUD_PRIMARY', 'LOCAL_FAILOVER', 'HYBRID_ACTIVE', 'RECOVERY_REQUIRED')
          AND o.is_default = TRUE
        LIMIT 1`,
       [companyId]
@@ -1083,7 +1083,7 @@ async function getActiveHybridGatewayInfo(dbPool, companyId) {
     const row = res.rows[0];
     const cached = row.active_gateway_id ? gatewayLanUrlRegistry.get(row.active_gateway_id) : null;
     return {
-      active: true,
+      active: row.authority_mode === 'HYBRID_ACTIVE' || row.authority_mode === 'LOCAL_FAILOVER',
       outletId: row.outlet_id,
       authorityMode: row.authority_mode,
       gatewayId: row.active_gateway_id,
