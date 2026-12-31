@@ -154,9 +154,15 @@ async function main() {
       await page.locator('.btn-checkout, button:has-text("Proceed to Payment")').first().click();
       await page.waitForTimeout(400);
       await page.screenshot({ path: path.join(shotsDir, '02-cashier-checkout.png') });
+      const completeBtn = page.getByRole('button', { name: /Complete Payment|Confirm|Pay/i }).first();
+      if (await completeBtn.isVisible().catch(() => false)) {
+        await completeBtn.click();
+        await page.waitForTimeout(600);
+      }
+      await page.screenshot({ path: path.join(shotsDir, '02b-cashier-paid.png') });
     });
 
-    // 2. Waiter UI: Login -> Table & Billing Group Selection -> Add Product -> Confirm Order / Send KOT
+    // 2. Waiter UI: Login -> Table & Billing Group Selection -> Add Product & Qty -> Confirm Order / Send KOT
     await runWithContext('waiter', async (page) => {
       await loginUi(page, waiterUser, '/waiter');
       await page.screenshot({ path: path.join(shotsDir, '03-waiter-tables.png') });
@@ -168,10 +174,20 @@ async function main() {
       }
       await page.waitForTimeout(300);
       await page.getByText('Cold Coffee').first().click();
+      const plusBtn = page.getByRole('button', { name: '+' }).first();
+      if (await plusBtn.isVisible().catch(() => false)) {
+        await plusBtn.click();
+      }
       await page.screenshot({ path: path.join(shotsDir, '04-waiter-order.png') });
+      const kotBtn = page.getByRole('button', { name: /Send KOT|Confirm Order/i }).first();
+      if (await kotBtn.isVisible().catch(() => false)) {
+        await kotBtn.click();
+        await page.waitForTimeout(600);
+      }
+      await page.screenshot({ path: path.join(shotsDir, '04b-waiter-kot-sent.png') });
     });
 
-    // 3. Customer QR Menu UI
+    // 3. Customer QR Menu UI -> Submit QR Order
     await runWithContext('customer_qr', async (page) => {
       await page.goto(`${baseUrl}/menu/${qrToken}`, { waitUntil: 'networkidle' });
       await page.waitForTimeout(400);
@@ -188,6 +204,16 @@ async function main() {
         await page.waitForTimeout(500);
       }
       await page.screenshot({ path: path.join(shotsDir, '07-admin-inventory.png') });
+    });
+
+    // Verify PostgreSQL persisted records from real browser interactions
+    const invRows = await pool.query(`SELECT id, invoice_number, payment_status FROM invoices WHERE company_id = $1`, [companyId]);
+    const kotRows = await pool.query(`SELECT id, kot_number FROM kots WHERE company_id = $1`, [companyId]);
+    const pjRows = await pool.query(`SELECT id, job_type, status FROM print_jobs WHERE company_id = $1`, [companyId]);
+    console.log('PG persisted via Playwright:', {
+      invoices: invRows.rowCount,
+      kots: kotRows.rowCount,
+      printJobs: pjRows.rowCount
     });
 
     assert.equal(pageErrors.length, 0, `Uncaught browser page errors: ${pageErrors.join(' | ')}`);

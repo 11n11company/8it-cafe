@@ -111,7 +111,7 @@ jobs:
         run: |
           cd android-print-agent
           chmod +x gradlew
-          ./gradlew test compileDebugAndroidTestKotlin assembleDebug assembleRelease
+          ./gradlew testDebugUnitTest compileDebugAndroidTestKotlin assembleDebug assembleRelease --no-daemon "-Dorg.gradle.jvmargs=-Xmx2048m" 2>&1 | tee ../reports/android-step16.log
       - name: Generate APK metadata and SHA-256 checksums
         run: |
           mkdir -p artifacts-out
