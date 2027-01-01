@@ -193,7 +193,9 @@ h1, h2, h3, h4 {
 }
 
 .app-main {
-  flex: 1;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
   display: flex;
   position: relative;
@@ -204,6 +206,7 @@ h1, h2, h3, h4 {
    ========================================================================== */
 .top-header {
   height: var(--header-height);
+  max-width: 100%;
   background: var(--color-primary);
   border-bottom: 1px solid var(--color-primary-hover);
   display: flex;
@@ -211,6 +214,7 @@ h1, h2, h3, h4 {
   justify-content: space-between;
   padding: 0 16px;
   flex-shrink: 0;
+  overflow: hidden;
   z-index: 40;
 }
 
@@ -218,6 +222,10 @@ h1, h2, h3, h4 {
   display: flex;
   align-items: center;
   gap: 16px;
+  min-width: 0;
+  flex: 1 1 0%;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .brand-logo-badge {

@@ -4,13 +4,21 @@ import { Badge } from '../common/Badge';
 import { GatewayStatusBadge } from '../common/GatewayStatusBadge';
 import { LiveClock } from '../common/LiveClock';
 import { useFullscreen } from '../../hooks/useFullscreen';
-import { Banknote, BarChart3, ExternalLink, LogOut, Maximize, Minimize, Package, ReceiptText, Settings, ShoppingCart, Users, UtensilsCrossed } from 'lucide-react';
+import { onInstallPromptAvailable, promptPwaInstall } from '../../registerServiceWorker';
+import { Banknote, BarChart3, Download, ExternalLink, LogOut, Maximize, Minimize, Package, ReceiptText, Settings, ShoppingCart, Users, UtensilsCrossed } from 'lucide-react';
 
 export function Header({ currentView, setView, onOpenSwitchCashier, onOpenInvoices, onOpenParcelOrders }) {
   const { user, company, role, hasPermission, hasRole, logout } = useAuth();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [canInstallPwa, setCanInstallPwa] = useState(false);
   const { isFullscreen, toggleFullscreen } = useFullscreen();
   const menuRef = useRef(null);
+
+  useEffect(() => {
+    return onInstallPromptAvailable((available) => {
+      setCanInstallPwa(available);
+    });
+  }, []);
 
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -210,6 +218,26 @@ export function Header({ currentView, setView, onOpenSwitchCashier, onOpenInvoic
               </div>
 
               <div className="cashier-menu-actions">
+                {canInstallPwa && (
+                  <button
+                    type="button"
+                    className="cashier-menu-item"
+                    onClick={() => {
+                      setIsMenuOpen(false);
+                      promptPwaInstall().then((accepted) => {
+                        if (accepted) setCanInstallPwa(false);
+                      });
+                    }}
+                    role="menuitem"
+                  >
+                    <div className="cashier-menu-item-icon"><Download className="ui-icon" aria-hidden="true" /></div>
+                    <div className="cashier-menu-item-text">
+                      <span className="cashier-menu-item-title">Install 8it Cafe App</span>
+                      <span className="cashier-menu-item-desc">Add to home screen</span>
+                    </div>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   className="cashier-menu-item"

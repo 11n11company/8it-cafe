@@ -476,7 +476,7 @@ export function CashierStockManagement() {
   }, [ctx.items, searchQuery]);
 
   return (
-    <div style={{ width: '100%', padding: '20px 24px 120px', boxSizing: 'border-box', background: '#FBF8F3', minHeight: '100%' }}>
+    <div className="cashier-scroll-viewport" style={{ padding: '16px 20px 32px', background: '#FBF8F3' }}>
       {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
         <div>
@@ -710,12 +710,18 @@ export function CashierStockManagement() {
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '12px', alignItems: 'end', flexWrap: 'wrap' }}>
-            <div style={{ flex: 1, minWidth: '240px' }}>
-              <label className="ui-label">Notes</label>
-              <input className="ui-input" placeholder="Optional delivery or quality notes" value={rcvForm.notes} onChange={(e) => setRcvForm({ ...rcvForm, notes: e.target.value })} />
+          <div style={{ marginBottom: '12px' }}>
+            <label className="ui-label">Notes</label>
+            <input className="ui-input" placeholder="Optional delivery or quality notes" value={rcvForm.notes} onChange={(e) => setRcvForm({ ...rcvForm, notes: e.target.value })} />
+          </div>
+
+          <div className="cashier-sticky-bar">
+            <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center', fontSize: '0.88rem' }}>
+              <span>Total: <strong style={{ color: '#174D38' }}>{fmtCurrency(purchaseTotal)}</strong></span>
+              <span>Paid: <strong style={{ color: '#174D38' }}>{fmtCurrency(effectivePaidAmount)}</strong></span>
+              <span>Credit: <strong style={{ color: outstandingCredit > 0 ? '#B91C1C' : '#174D38' }}>{fmtCurrency(outstandingCredit)}</strong></span>
             </div>
-            <Button type="submit" variant="primary" disabled={submitting}>
+            <Button type="submit" variant="primary" disabled={submitting} style={{ minHeight: '44px' }}>
               {submitting ? 'Recording Purchase...' : 'Save Stock Purchase'}
             </Button>
           </div>
