@@ -214,7 +214,7 @@ describe('Phase 14: Integrated Inventory, Expenses, Supplier Credit & P&L Accept
     const payRes = await request(app)
       .post(`/api/v1/billing/invoices/${invoiceId}/payments`)
       .set('Authorization', `Bearer ${cashierToken}`)
-      .send({ paymentMethod: 'CASH', amount: 500 });
+      .send({ paymentMethod: 'CASH', amount: 500, tenderedAmount: 500 });
     assert.ok([200, 201].includes(payRes.status), `Payment failed: ${JSON.stringify(payRes.body)}`);
 
     // 9. Record operating expense of Rs.100 on credit
