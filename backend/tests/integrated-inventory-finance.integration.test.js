@@ -127,11 +127,17 @@ describe('Phase 14: Integrated Inventory, Expenses, Supplier Credit & P&L Accept
     assert.equal(uomRes.status, 201);
     uomLitreId = uomRes.body.data.id;
 
-    // 1. Create Milk ingredient
+    // Create Ingredient Category (Dairy) & Milk ingredient
+    const invCatRes = await request(app)
+      .post('/api/v1/inventory/categories')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Dairy' });
+    assert.equal(invCatRes.status, 201);
+
     const milkRes = await request(app)
       .post('/api/v1/inventory/items')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ sku: 'ING-MILK-P14', name: 'Milk', itemType: 'RAW_MATERIAL', uomId: uomLitreId, minimumStock: 2, currentCost: 60 });
+      .send({ sku: 'ING-MILK-P14', name: 'Milk', itemType: 'RAW_MATERIAL', categoryId: invCatRes.body.data.id, uomId: uomLitreId, minimumStock: 2, currentCost: 60 });
     assert.equal(milkRes.status, 201);
     milkId = milkRes.body.data.id;
 
