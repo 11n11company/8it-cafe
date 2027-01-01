@@ -55,6 +55,54 @@ class GatewaySettingsActivity : AppCompatActivity() {
             startActivity(Intent(this, PosWebViewActivity::class.java))
         }
 
+        findViewById<Button>(R.id.btnSwitchLocalMode).setOnClickListener {
+            val driver = AndroidGatewaySqlDriver(this)
+            try {
+                GatewayMigrations.migrateUp(driver)
+                val check = com.eightitcafe.printagent.gateway.AndroidPosSupport.evaluateLeaseFailover(
+                    driver,
+                    lastUncertainHeartbeatSentMs = com.eightitcafe.printagent.gateway.AndroidSyncWorker.lastUncertainHeartbeatSentMs,
+                    failoverLeaseSeconds = com.eightitcafe.printagent.gateway.AndroidSyncWorker.lastKnownFailoverLeaseSeconds
+                )
+                if (!check.allowed) {
+                    val waitMsg = if (check.remainingWaitSeconds > 0L) {
+                        "Preparing Local Mode: wait ${check.remainingWaitSeconds}s for cloud safety lease (${check.reason})."
+                    } else {
+                        "Local Mode unavailable: ${check.reason}."
+                    }
+                    Toast.makeText(this, waitMsg, Toast.LENGTH_LONG).show()
+                    refreshStatus()
+                    return@setOnClickListener
+                }
+                val (activated, reason) = com.eightitcafe.printagent.gateway.AndroidPosSupport.activateLocalFailoverIfLeaseExpired(
+                    driver,
+                    lastUncertainHeartbeatSentMs = com.eightitcafe.printagent.gateway.AndroidSyncWorker.lastUncertainHeartbeatSentMs,
+                    failoverLeaseSeconds = com.eightitcafe.printagent.gateway.AndroidSyncWorker.lastKnownFailoverLeaseSeconds
+                )
+                if (activated) {
+                    if (!GatewayForegroundService.isRunning) {
+                        val intent = Intent(this, GatewayForegroundService::class.java).apply {
+                            action = GatewayForegroundService.ACTION_START
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+                    }
+                    Toast.makeText(this, "Offline · Local Mode active ($reason)", Toast.LENGTH_SHORT).show()
+                    refreshStatus()
+                    startActivity(Intent(this, PosWebViewActivity::class.java))
+                } else {
+                    Toast.makeText(this, "Local Mode denied: $reason", Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                driver.close()
+            }
+        }
+
+        findViewById<Button>(R.id.btnSwitchOnlineMode).setOnClickListener {
+            GatewayForegroundService.triggerSyncNow()
+            Toast.makeText(this, "Synchronizing & restoring Online Mode...", Toast.LENGTH_SHORT).show()
+            tvDiagnostics.postDelayed({ refreshStatus() }, 1800)
+        }
+
         findViewById<Button>(R.id.btnStartGateway).setOnClickListener {
             val intent = Intent(this, GatewayForegroundService::class.java).apply {
                 action = GatewayForegroundService.ACTION_START

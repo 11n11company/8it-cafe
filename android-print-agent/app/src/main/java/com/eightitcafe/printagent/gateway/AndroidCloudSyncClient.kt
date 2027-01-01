@@ -157,6 +157,13 @@ class AndroidCloudSyncClient(
         return postJson("${cloudBaseUrl.trimEnd('/')}/api/v1/hybrid/outlets/$outletId/restore-cloud", JSONObject(), bearer = adminJwt)
     }
 
+    fun restoreCloudPrimaryViaGateway(creds: GatewayCloudCredentials, pendingOutboxCount: Int = 0): JSONObject {
+        val body = JSONObject().apply {
+            put("pendingOutboxCount", pendingOutboxCount)
+        }
+        return postGatewayJson("${creds.cloudBaseUrl.trimEnd('/')}/api/v1/sync/restore-cloud", body, creds)
+    }
+
     fun uploadAttachment(
         creds: GatewayCloudCredentials,
         expenseId: String,

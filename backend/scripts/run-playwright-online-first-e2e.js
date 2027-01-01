@@ -51,6 +51,8 @@ async function main() {
   const catId = crypto.randomUUID();
   const taxId = crypto.randomUUID();
   const coffeeId = crypto.randomUUID();
+  const latteId = crypto.randomUUID();
+  const brownieId = crypto.randomUUID();
   const tableId = crypto.randomUUID();
   const qrToken = `qr-${suffix}`;
   const password = 'TestPass123!';
@@ -102,17 +104,30 @@ async function main() {
     );
     await pool.query(
       `INSERT INTO products (id, company_id, brand_id, category_id, tax_rate_id, sku, name, base_price, is_tax_inclusive, is_active)
-       VALUES ($1, $2, $3, $4, $5, $6, 'Cold Coffee', 120.00, TRUE, TRUE)`,
-      [coffeeId, companyId, brandId, catId, taxId, `PW-COF-${suffix}`]
+       VALUES
+         ($1, $4, $5, $6, $7, $8, 'Cold Coffee', 120.00, TRUE, TRUE),
+         ($2, $4, $5, $6, $7, $9, 'Caffe Latte', 160.00, TRUE, TRUE),
+         ($3, $4, $5, $6, $7, $10, 'Classic Belgian Fudge Brownie', 150.00, TRUE, TRUE)`,
+      [coffeeId, latteId, brownieId, companyId, brandId, catId, taxId, `PW-COF-${suffix}`, `PW-LAT-${suffix}`, `PW-BRW-${suffix}`]
     );
+    await pool.query(
+      `INSERT INTO digital_menu_items (company_id, product_id, is_visible, is_in_stock, display_order)
+       VALUES ($1, $2, TRUE, TRUE, 1), ($1, $3, TRUE, TRUE, 2), ($1, $4, TRUE, TRUE, 3)
+       ON CONFLICT DO NOTHING`,
+      [companyId, coffeeId, latteId, brownieId]
+    ).catch(() => {});
     await pool.query(
       `INSERT INTO restaurant_tables (id, company_id, table_number, name, capacity, billing_group_count, qr_token, is_active)
        VALUES ($1, $2, 1, 'Table 1', 4, 2, $3, TRUE)`,
       [tableId, companyId, qrToken]
     );
     await pool.query(
-      `INSERT INTO table_billing_groups (company_id, table_id, group_code, display_label, sort_order, is_active)
-       VALUES ($1, $2, 'A', 'Table 1A', 1, TRUE), ($1, $2, 'B', 'Table 1B', 2, TRUE)`,
+      `INSERT INTO table_billing_groups (company_id, table_id, group_index, group_suffix, display_label, is_active)
+       VALUES ($1, $2, 1, 'A', 'Table 1A', TRUE), ($1, $2, 2, 'B', 'Table 1B', TRUE)
+       ON CONFLICT (table_id, group_index) DO UPDATE
+       SET group_suffix = EXCLUDED.group_suffix,
+           display_label = EXCLUDED.display_label,
+           is_active = TRUE`,
       [companyId, tableId]
     );
 
@@ -154,7 +169,7 @@ async function main() {
       await page.locator('.btn-checkout, button:has-text("Proceed to Payment")').first().click();
       await page.waitForTimeout(400);
       await page.screenshot({ path: path.join(shotsDir, '02-cashier-checkout.png') });
-      const completeBtn = page.getByRole('button', { name: /Complete Payment|Confirm|Pay/i }).first();
+      const completeBtn = page.locator('.ui-modal-overlay').getByRole('button', { name: /Complete Payment|Confirm|Pay/i }).first();
       if (await completeBtn.isVisible().catch(() => false)) {
         await completeBtn.click();
         await page.waitForTimeout(600);
@@ -166,7 +181,7 @@ async function main() {
     await runWithContext('waiter', async (page) => {
       await loginUi(page, waiterUser, '/waiter');
       await page.screenshot({ path: path.join(shotsDir, '03-waiter-tables.png') });
-      await page.getByText(/Table 1/i).first().click();
+      await page.locator('.table-card').first().click();
       await page.waitForTimeout(300);
       const groupBtn = page.getByText(/Table 1A/i).first();
       if (await groupBtn.isVisible().catch(() => false)) {
@@ -187,11 +202,48 @@ async function main() {
       await page.screenshot({ path: path.join(shotsDir, '04b-waiter-kot-sent.png') });
     });
 
-    // 3. Customer QR Menu UI -> Submit QR Order
+    // 3. Customer QR Menu UI -> Call Waiter -> Select Table 1B -> Place Rs.470 Order (2x Latte + 1x Brownie)
     await runWithContext('customer_qr', async (page) => {
+      const tQrStart = performance.now();
       await page.goto(`${baseUrl}/menu/${qrToken}`, { waitUntil: 'networkidle' });
-      await page.waitForTimeout(400);
-      await page.screenshot({ path: path.join(shotsDir, '05-customer-qr-menu.png') });
+      await page.locator('[data-testid="qr-view-menu-btn"]').waitFor({ state: 'visible', timeout: 10000 });
+      timings.qr_welcome_ms = Math.round(performance.now() - tQrStart);
+      await page.screenshot({ path: path.join(shotsDir, '05a-customer-qr-welcome.png') });
+
+      // Call Waiter from Welcome screen
+      await page.locator('[data-testid="qr-call-waiter-btn"]').click();
+      await page.locator('[data-testid="service-call-status"]').waitFor({ state: 'visible', timeout: 8000 });
+      await page.screenshot({ path: path.join(shotsDir, '05b-customer-qr-waiter-called.png') });
+
+      // Open Menu -> Select Table 1B -> Add 2x Caffe Latte (160) + 1x Classic Belgian Fudge Brownie (150) = Rs.470
+      await page.locator('[data-testid="qr-view-menu-btn"]').click();
+      const grpB = page.locator('[data-testid="select-group-B"]');
+      await grpB.waitFor({ state: 'visible', timeout: 8000 });
+      await grpB.click();
+      await page.getByText('Caffe Latte').first().waitFor({ state: 'visible', timeout: 8000 });
+      await page.screenshot({ path: path.join(shotsDir, '05c-customer-qr-menu.png') });
+
+      const latteCard = page.locator('div', { hasText: 'Caffe Latte' }).filter({ hasText: 'Rs.160' }).last();
+      await latteCard.getByRole('button', { name: 'Add' }).click();
+      await latteCard.getByRole('button', { name: 'Increase quantity' }).click();
+
+      const brownieCard = page.locator('div', { hasText: 'Classic Belgian Fudge Brownie' }).filter({ hasText: 'Rs.150' }).last();
+      await brownieCard.getByRole('button', { name: 'Add' }).click();
+
+      const stickyBtn = page.locator('[data-testid="sticky-view-order-btn"]');
+      await stickyBtn.waitFor({ state: 'visible' });
+      const stickyText = await stickyBtn.innerText();
+      assert.ok(stickyText.includes('470'), `Expected Rs.470 in sticky cart bar, got: ${stickyText}`);
+      await stickyBtn.click();
+      await page.screenshot({ path: path.join(shotsDir, '05d-customer-qr-cart.png') });
+
+      const nameInput = page.locator('input[placeholder="Enter your name"]');
+      if (await nameInput.isVisible().catch(() => false)) {
+        await nameInput.fill('QR Guest');
+      }
+      await page.locator('[data-testid="place-order-btn"]').click();
+      await page.getByText('Order Successfully Sent').waitFor({ state: 'visible', timeout: 10000 });
+      await page.screenshot({ path: path.join(shotsDir, '05e-customer-qr-confirmed.png') });
     });
 
     // 4. Admin UI: Simplified Inventory Management

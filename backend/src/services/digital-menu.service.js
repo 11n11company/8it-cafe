@@ -994,7 +994,7 @@ async function submitCustomerOrderRequest(tableToken, guestToken, { requestedBil
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
-    await assertCloudWriteAllowedTx(client, companyId);
+    await assertCloudWriteAllowedTx(client, row.company_id);
 
     // Re-lock guest session & check atomic billing-group reservation/occupancy
     const gsLockRes = await client.query(
@@ -1204,7 +1204,7 @@ async function requestJoinOccupiedGroup(tableToken, guestToken, { billingGroupId
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
-    await assertCloudWriteAllowedTx(client, companyId);
+    await assertCloudWriteAllowedTx(client, row.company_id);
     const requestId = crypto.randomUUID();
     const expiryMinutes = Number(row.pending_request_expiry_minutes || 30);
     await client.query(
@@ -1337,7 +1337,7 @@ async function confirmRevisedCustomerOrder(tableToken, guestToken, requestId, db
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
-    await assertCloudWriteAllowedTx(client, companyId);
+    await assertCloudWriteAllowedTx(client, row.company_id);
     const reqRes = await client.query(
       `SELECT id, status FROM qr_order_requests
        WHERE id = $1 AND company_id = $2 AND qr_guest_session_id = $3
@@ -1382,7 +1382,7 @@ async function cancelCustomerOrderRequest(tableToken, guestToken, requestId, dbP
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
-    await assertCloudWriteAllowedTx(client, companyId);
+    await assertCloudWriteAllowedTx(client, row.company_id);
     const reqRes = await client.query(
       `SELECT id, status FROM qr_order_requests
        WHERE id = $1 AND company_id = $2 AND qr_guest_session_id = $3
@@ -1995,7 +1995,7 @@ async function requestWaiterServiceCall(tableToken, guestToken = null, { idempot
   const client = await dbPool.connect();
   try {
     await client.query('BEGIN');
-    await assertCloudWriteAllowedTx(client, companyId);
+    await assertCloudWriteAllowedTx(client, row.company_id);
 
     // Cooldown check: also prevent rapid-fire resolved->new spam within cooldown window
     const existingRes = await findExistingActive(client);

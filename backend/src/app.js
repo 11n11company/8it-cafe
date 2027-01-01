@@ -327,7 +327,7 @@ function createApp(options = {}) {
   app.use(express.static(publicDir));
 
   // SPA fallback for frontend client routes (non-API)
-  app.get(['/', '/pos', '/admin', '/admin/dashboard', '/invoices', '/reports', '/login', '/checkout', '/waiter/tables', '/cashier/tables', '/tables'], (req, res, next) => {
+  app.get(['/', '/pos', '/admin', '/admin/dashboard', '/invoices', '/reports', '/login', '/checkout', '/waiter', '/waiter/tables', '/cashier/tables', '/tables', '/menu/:tableToken'], (req, res, next) => {
     const indexPath = path.join(distDir, 'index.html');
     if (fs.existsSync(indexPath)) {
       return res.sendFile(indexPath);

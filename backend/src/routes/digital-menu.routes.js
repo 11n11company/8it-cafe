@@ -319,6 +319,7 @@ function createPublicDigitalMenuRouter(dependencies = {}) {
   router.get('/:tableToken/catalog', publicReadLimiter, async (req, res, next) => {
     try {
       const data = await getPublicMenuCatalog(req.params.tableToken, dbPool);
+      res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
       return res.status(200).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
     } catch (err) { return handleDigitalMenuError(err, req, res, next); }
   });

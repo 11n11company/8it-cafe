@@ -58,6 +58,61 @@ object AndroidPosSupport {
         )
     }
 
+    data class LeaseFailoverCheck(
+        val allowed: Boolean,
+        val reason: String,
+        val remainingWaitSeconds: Long = 0L
+    )
+
+    fun evaluateLeaseFailover(
+        driver: GatewaySqlDriver,
+        nowMs: Long = System.currentTimeMillis(),
+        lastUncertainHeartbeatSentMs: Long = 0L,
+        failoverLeaseSeconds: Long = 180L
+    ): LeaseFailoverCheck {
+        val row = driver.query(
+            "SELECT authority_mode, failover_lease_enabled, cloud_writer_lease_until, clock_offset_ms FROM gateway_state WHERE id = 1"
+        ).firstOrNull() ?: return LeaseFailoverCheck(false, "GATEWAY_NOT_PROVISIONED")
+
+        val mode = (row["authority_mode"] as? String) ?: "CLOUD_ONLY"
+        if (mode == "LOCAL_FAILOVER" || mode == "HYBRID_ACTIVE") {
+            return LeaseFailoverCheck(true, "ALREADY_LOCAL_WRITER", 0L)
+        }
+        if (mode != "CLOUD_PRIMARY") {
+            return LeaseFailoverCheck(false, "INVALID_MODE_$mode")
+        }
+        val leaseEnabled = ((row["failover_lease_enabled"] as? Number)?.toInt() ?: 0) != 0
+        if (!leaseEnabled) {
+            return LeaseFailoverCheck(false, "FAILOVER_LEASE_DISABLED")
+        }
+        val leaseUntilStr = (row["cloud_writer_lease_until"] as? String)?.trim().orEmpty()
+        if (leaseUntilStr.isBlank()) {
+            return LeaseFailoverCheck(false, "NO_CLOUD_LEASE_RECORDED")
+        }
+        val leaseUntilMs = runCatching { Instant.parse(leaseUntilStr).toEpochMilli() }.getOrNull()
+            ?: return LeaseFailoverCheck(false, "INVALID_LEASE_TIMESTAMP")
+        val clockOffsetMs = (row["clock_offset_ms"] as? Number)?.toLong() ?: 0L
+        val adjustedNowMs = nowMs + clockOffsetMs
+        // If a heartbeat response was lost in flight, the cloud may have extended its lease
+        // up to (lastUncertainHeartbeatSentMs + clockOffsetMs + failoverLeaseSeconds * 1000).
+        val uncertainFloorMs = if (lastUncertainHeartbeatSentMs > 0L) {
+            lastUncertainHeartbeatSentMs + clockOffsetMs + (failoverLeaseSeconds * 1000L)
+        } else 0L
+        val effectiveLeaseExpiryMs = maxOf(leaseUntilMs, uncertainFloorMs)
+        val safeTargetMs = effectiveLeaseExpiryMs + 5_000L
+        return if (adjustedNowMs > safeTargetMs) {
+            LeaseFailoverCheck(true, "LEASE_EXPIRED", 0L)
+        } else {
+            val remSec = ((safeTargetMs - adjustedNowMs + 999L) / 1000L).coerceAtLeast(1L)
+            val reason = if (uncertainFloorMs > leaseUntilMs) {
+                "UNCERTAIN_HEARTBEAT_LEASE_FLOOR_ACTIVE"
+            } else {
+                "CLOUD_LEASE_STILL_ACTIVE"
+            }
+            LeaseFailoverCheck(false, reason, remSec)
+        }
+    }
+
     /**
      * Checks whether the pre-authorized cloud writer lease has expired according to
      * clock-offset-adjusted time plus a 5-second safety buffer.
@@ -68,43 +123,8 @@ object AndroidPosSupport {
         lastUncertainHeartbeatSentMs: Long = 0L,
         failoverLeaseSeconds: Long = 180L
     ): Pair<Boolean, String> {
-        val row = driver.query(
-            "SELECT authority_mode, failover_lease_enabled, cloud_writer_lease_until, clock_offset_ms FROM gateway_state WHERE id = 1"
-        ).firstOrNull() ?: return false to "GATEWAY_NOT_PROVISIONED"
-
-        val mode = (row["authority_mode"] as? String) ?: "CLOUD_ONLY"
-        if (mode == "LOCAL_FAILOVER" || mode == "HYBRID_ACTIVE") {
-            return true to "ALREADY_LOCAL_WRITER"
-        }
-        if (mode != "CLOUD_PRIMARY") {
-            return false to "INVALID_MODE_$mode"
-        }
-        val leaseEnabled = ((row["failover_lease_enabled"] as? Number)?.toInt() ?: 0) != 0
-        if (!leaseEnabled) {
-            return false to "FAILOVER_LEASE_DISABLED"
-        }
-        val leaseUntilStr = (row["cloud_writer_lease_until"] as? String)?.trim().orEmpty()
-        if (leaseUntilStr.isBlank()) {
-            return false to "NO_CLOUD_LEASE_RECORDED"
-        }
-        val leaseUntilMs = runCatching { Instant.parse(leaseUntilStr).toEpochMilli() }.getOrNull()
-            ?: return false to "INVALID_LEASE_TIMESTAMP"
-        val clockOffsetMs = (row["clock_offset_ms"] as? Number)?.toLong() ?: 0L
-        val adjustedNowMs = nowMs + clockOffsetMs
-        // If a heartbeat response was lost in flight, the cloud may have extended its lease
-        // up to (lastUncertainHeartbeatSentMs + clockOffsetMs + failoverLeaseSeconds * 1000).
-        val uncertainFloorMs = if (lastUncertainHeartbeatSentMs > 0L) {
-            lastUncertainHeartbeatSentMs + clockOffsetMs + (failoverLeaseSeconds * 1000L)
-        } else 0L
-        val effectiveLeaseExpiryMs = maxOf(leaseUntilMs, uncertainFloorMs)
-        // 5s safety margin to prevent split-brain near lease boundary
-        return if (adjustedNowMs > effectiveLeaseExpiryMs + 5_000L) {
-            true to "LEASE_EXPIRED"
-        } else if (uncertainFloorMs > leaseUntilMs && adjustedNowMs <= uncertainFloorMs + 5_000L) {
-            false to "UNCERTAIN_HEARTBEAT_LEASE_FLOOR_ACTIVE"
-        } else {
-            false to "CLOUD_LEASE_STILL_ACTIVE"
-        }
+        val check = evaluateLeaseFailover(driver, nowMs, lastUncertainHeartbeatSentMs, failoverLeaseSeconds)
+        return check.allowed to check.reason
     }
 
     /**

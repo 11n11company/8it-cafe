@@ -2069,17 +2069,16 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(!cashierCode.includes('WaiterIncomingOrdersModal'), 'Cashier view does not manage QR order approvals');
     });
 
-    it('37.4 PublicDigitalMenu handles QR welcome screen, name entry, personalized greeting, Call Waiter, persistent sessions, and Your Orders', () => {
+    it('37.4 PublicDigitalMenu handles QR welcome screen, table group confirmation, Call Waiter, persistent sessions, and Your Orders', () => {
       const pubCode = fs.readFileSync(path.join(__dirname, '../src/components/menu/PublicDigitalMenu.jsx'), 'utf8');
       assert.ok(pubCode.includes('View Menu'), 'Welcome screen has View Menu');
       assert.ok(pubCode.includes('Call Waiter'), 'Welcome screen has Call Waiter');
-      assert.ok(pubCode.includes("What&apos;s your name?"), 'Name entry screen has heading');
-      assert.ok(pubCode.includes('Continue to Menu'), 'Name entry screen has Continue to Menu button');
-      assert.ok(pubCode.includes('What would you like to have today?'), 'Menu has personalized subheading');
+      assert.ok(pubCode.includes('Select Your Seat / Group'), 'Group confirmation screen renders cleanly');
+      assert.ok(pubCode.includes('Your Name'), 'Cart prompts for customer name when required');
       assert.ok(pubCode.includes('localStorage.getItem(storageKey)'), 'Persists guest token in localStorage');
-      assert.ok(pubCode.includes('api.publicMenu.getSession'), 'Fetches authoritative session & bill');
-      assert.ok(pubCode.includes('Order More Items'), 'Provides Order More Items button');
-      assert.ok(pubCode.includes('Welcome back'), 'Displays Welcome back banner for restored sessions');
+      assert.ok(pubCode.includes('api.publicMenu.getOrders'), 'Fetches customer orders');
+      assert.ok(pubCode.includes('Order Successfully Sent'), 'Order confirmation screen present');
+      assert.ok(pubCode.includes('Your Orders'), 'Live order tracking sheet present');
     });
 
     it('37.5 Waiter, Cashier, TableGrid, BillingGroupModal, and CheckoutModal display and sync customerName', () => {

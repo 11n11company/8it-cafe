@@ -310,6 +310,10 @@ export function shouldRouteToLocalGateway(endpoint) {
   if (isSameOriginGateway()) return true;
   const verified = getVerifiedGatewayConfig();
   if (!verified?.origin) return false;
+  // Gateway control & diagnostics endpoints always target the paired local Android gateway
+  if (endpoint && typeof endpoint === 'string' && endpoint.startsWith('/gateway/')) {
+    return true;
+  }
   const effectiveAuthority = state.authorityMode || verified.authorityMode || 'HYBRID_ACTIVE';
   // Online-first: when CLOUD_PRIMARY and cloud is reachable, route operational writes
   // directly to Railway PostgreSQL without relaying through the tablet.

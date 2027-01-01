@@ -286,6 +286,21 @@ function MainApp() {
 }
 
 export function App() {
+  if (typeof window !== 'undefined' && window.location.pathname.startsWith('/menu/')) {
+    const token = window.location.pathname.replace(/^\/menu\//, '').split('/')[0];
+    return (
+      <Suspense fallback={
+        <div style={{ minHeight: '100vh', background: '#FBF8F3', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#174D38', fontFamily: 'system-ui, sans-serif' }}>
+          <div style={{ textAlign: 'center' }}>
+            <div style={{ width: 28, height: 28, border: '3px solid #E5DFD3', borderTopColor: '#174D38', borderRadius: '50%', margin: '0 auto 12px' }} />
+            <div style={{ fontSize: '0.95rem', fontWeight: 600 }}>Loading menu...</div>
+          </div>
+        </div>
+      }>
+        <PublicDigitalMenu tableToken={token} />
+      </Suspense>
+    );
+  }
   return (
     <AuthProvider>
       <RealtimeProvider>
