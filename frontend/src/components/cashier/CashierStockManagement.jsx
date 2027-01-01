@@ -404,8 +404,11 @@ export function CashierStockManagement() {
     e.preventDefault();
     if (!newItemForm.name.trim() || !newItemForm.uomId) return;
     try {
+      const autoSku = `ING-${newItemForm.name.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '').slice(0, 8)}-${Date.now().toString(36).toUpperCase().slice(-4)}`;
       const res = await api.inventory.createItem({
+        sku: autoSku,
         name: newItemForm.name.trim(),
+        itemType: 'RAW_MATERIAL',
         categoryId: newItemForm.categoryId || undefined,
         uomId: newItemForm.uomId,
         minimumStock: Number(newItemForm.minimumStock || 0),

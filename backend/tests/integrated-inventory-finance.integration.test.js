@@ -137,7 +137,7 @@ describe('Phase 14: Integrated Inventory, Expenses, Supplier Credit & P&L Accept
     const milkRes = await request(app)
       .post('/api/v1/inventory/items')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ name: 'Milk', uomId: uomLitreId, minimumStock: 2, currentCost: 60 });
+      .send({ sku: 'ING-MILK-P14', name: 'Milk', itemType: 'RAW_MATERIAL', uomId: uomLitreId, minimumStock: 2, currentCost: 60 });
     assert.equal(milkRes.status, 201);
     milkId = milkRes.body.data.id;
 
