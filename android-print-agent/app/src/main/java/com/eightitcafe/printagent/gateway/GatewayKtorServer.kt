@@ -1335,8 +1335,10 @@ class GatewayKtorServer(
                                    '' AS uom_code,
                                    '' AS uom_name,
                                    ROUND(COALESCE(SUM(sb.quantity_on_hand_millis), 0) / 1000.0, 3) AS total_on_hand,
+                                   ROUND(COALESCE(SUM(sb.quantity_on_hand_millis), 0) / 1000.0, 3) AS current_stock,
                                    ROUND(COALESCE(SUM(sb.reserved_quantity_millis), 0) / 1000.0, 3) AS total_reserved,
-                                   ROUND(COALESCE(ii.minimum_stock_millis, 0) / 1000.0, 3) AS minimum_stock
+                                   ROUND(COALESCE(ii.minimum_stock_millis, 0) / 1000.0, 3) AS minimum_stock,
+                                   ROUND(COALESCE(ii.current_cost_micros, 0) / 1000000.0, 4) AS current_cost
                             FROM inventory_items ii
                             LEFT JOIN stock_balances sb ON sb.inventory_item_id = ii.id AND sb.company_id = ii.company_id
                             WHERE ii.company_id = ? AND ii.is_active = 1
@@ -1347,15 +1349,74 @@ class GatewayKtorServer(
                         val locs = driver.query("SELECT * FROM stock_locations WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
                         val suppliers = driver.query("SELECT * FROM suppliers WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
                         val uoms = driver.query("SELECT * FROM units_of_measurement WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
+                        val purchases = driver.query(
+                            """
+                            SELECT sp.id, sp.supplier_id, sp.purchase_number, sp.payment_status, sp.status, sp.created_at,
+                                   sp.created_at AS purchase_date,
+                                   s.name AS supplier_name,
+                                   ROUND(COALESCE(sp.total_amount_paise, 0) / 100.0, 2) AS total_amount,
+                                   ROUND(COALESCE(sp.paid_amount_paise, 0) / 100.0, 2) AS paid_amount
+                            FROM stock_purchases sp
+                            LEFT JOIN suppliers s ON s.id = sp.supplier_id
+                            WHERE sp.company_id = ?
+                            ORDER BY sp.created_at DESC LIMIT 50
+                            """.trimIndent(),
+                            arrayOf(user.companyId)
+                        )
                         val alerts = inventoryEngine.getLowStockAlerts(user.companyId)
                         JSONObject().apply {
                             put("items", JSONArray(items))
                             put("locations", JSONArray(locs))
                             put("suppliers", JSONArray(suppliers))
                             put("uoms", JSONArray(uoms))
+                            put("uomConversions", JSONArray())
                             put("lowStockAlerts", alerts)
                             put("categories", JSONArray())
+                            put("purchases", JSONArray(purchases))
+                            put("stockCounts", JSONArray())
                         }
+                    }
+                }
+                post("/api/v1/inventory/suppliers") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        val name = body.getString("name").trim()
+                        val code = body.optString("code", "").ifBlank {
+                            name.uppercase().replace(Regex("[^A-Z0-9]+"), "_").take(24).ifBlank { "SUP" }
+                        }
+                        val id = java.util.UUID.randomUUID().toString()
+                        driver.inImmediateTransaction {
+                            driver.exec(
+                                "INSERT INTO suppliers (id, company_id, code, name, is_active) VALUES (?, ?, ?, ?, 1)",
+                                arrayOf(id, user.companyId, code, name)
+                            )
+                        }
+                        val out = JSONObject().apply {
+                            put("id", id)
+                            put("company_id", user.companyId)
+                            put("code", code)
+                            put("name", name)
+                            put("is_active", 1)
+                        }
+                        publishCommittedEvent(user.companyId, "inventory.updated", out)
+                        out
+                    }
+                }
+                post("/api/v1/inventory/suppliers/{id}/payments") {
+                    withAuthed(call) { user ->
+                        val supplierId = call.parameters["id"]!!
+                        val body = JSONObject(call.receiveText())
+                        val amountPaise = if (body.has("amountPaise")) body.getLong("amountPaise") else Math.round(body.getDouble("amount") * 100.0)
+                        val data = supplierAndExpenseEngine.recordSupplierPayment(
+                            user = user,
+                            supplierId = supplierId,
+                            purchaseId = body.optString("purchaseId", "").ifBlank { null },
+                            amountPaise = amountPaise,
+                            paymentMethod = body.optString("paymentMethod", "CASH"),
+                            paymentSource = body.optString("paymentSource", "OWNER_CASH")
+                        )
+                        publishCommittedEvent(user.companyId, "inventory.updated", data)
+                        data
                     }
                 }
                 post("/api/v1/inventory/wastage-adjustments") {
@@ -1465,6 +1526,33 @@ class GatewayKtorServer(
                         JSONArray(rows)
                     }
                 }
+                post("/api/v1/expenses/categories") {
+                    withAuthed(call) { user ->
+                        val body = JSONObject(call.receiveText())
+                        val name = body.getString("name").trim()
+                        val code = body.optString("code", "").ifBlank {
+                            name.uppercase().replace(Regex("[^A-Z0-9]+"), "_").take(32).ifBlank { "CAT" }
+                        }
+                        val expenseClass = body.optString("expenseClass", "OPERATING").uppercase()
+                        val id = java.util.UUID.randomUUID().toString()
+                        driver.inImmediateTransaction {
+                            driver.exec(
+                                "INSERT INTO expense_categories (id, company_id, code, name, expense_class, is_active) VALUES (?, ?, ?, ?, ?, 1)",
+                                arrayOf(id, user.companyId, code, name, expenseClass)
+                            )
+                        }
+                        val out = JSONObject().apply {
+                            put("id", id)
+                            put("company_id", user.companyId)
+                            put("code", code)
+                            put("name", name)
+                            put("expense_class", expenseClass)
+                            put("is_active", 1)
+                        }
+                        publishCommittedEvent(user.companyId, "expense.updated", out)
+                        out
+                    }
+                }
                 get("/api/v1/expenses") {
                     withAuthed(call) { user ->
                         val rows = driver.query("SELECT * FROM expenses WHERE company_id = ? ORDER BY created_at DESC LIMIT 100", arrayOf(user.companyId))
@@ -1484,13 +1572,16 @@ class GatewayKtorServer(
                 post("/api/v1/expenses") {
                     withAuthed(call) { user ->
                         val body = JSONObject(call.receiveText())
+                        val amountPaise = if (body.has("amountPaise")) body.getLong("amountPaise") else Math.round(body.getDouble("amount") * 100.0)
+                        val paidAmountPaise = if (body.has("paidAmountPaise")) body.getLong("paidAmountPaise") else Math.round(body.optDouble("paymentAmount", 0.0) * 100.0)
                         val data = supplierAndExpenseEngine.createExpense(
                             user, body.getString("categoryId"), body.getString("description"),
-                            body.getLong("amountPaise"), body.optLong("paidAmountPaise", 0L),
+                            amountPaise, paidAmountPaise,
                             body.optString("paymentMethod", "CASH"), body.optString("paymentSource", "POS_CASH_DRAWER"),
                             body.optBoolean("requiresApproval", false)
                         )
                         publishCommittedEvent(user.companyId, "expense.created", data)
+                        publishCommittedEvent(user.companyId, "expense.updated", data)
                         data
                     }
                 }

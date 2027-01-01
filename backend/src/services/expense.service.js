@@ -380,7 +380,8 @@ async function createExpense(companyId, userId, roleCode, payload, idempotencyKe
     paymentDate = null,
     paymentMethod = 'CASH',
     paymentSource = 'POS_CASH_DRAWER',
-    shiftId = null
+    shiftId = null,
+    dueDate = null
   } = payload || {};
 
   if (!categoryId || !description || !String(description).trim() || !amount || Number(amount) <= 0) {
@@ -417,9 +418,6 @@ async function createExpense(companyId, userId, roleCode, payload, idempotencyKe
     if (!cat.is_active) {
       throw new ExpenseError('Selected expense category is inactive.', 'CATEGORY_INACTIVE', 400);
     }
-    if (normRole === 'CASHIER' && !cat.cashier_allowed) {
-      throw new ExpenseError('Cashiers are not authorized to record expenses in this category.', 'FORBIDDEN_CATEGORY', 403);
-    }
 
     let subCat = null;
     if (subcategoryId) {
@@ -449,19 +447,19 @@ async function createExpense(companyId, userId, roleCode, payload, idempotencyKe
       `INSERT INTO expenses (
          company_id, location_id, expense_number,
          category_id, category_name_snapshot, subcategory_id, subcategory_name_snapshot, expense_class_snapshot,
-         description, amount, paid_amount, incurred_date, vendor_payee, reference_number, notes,
+         description, amount, paid_amount, incurred_date, due_date, vendor_payee, reference_number, notes,
          approval_status, payment_status, recorded_by, approved_by, approved_at
        ) VALUES (
          $1, $2, $3,
          $4, $5, $6, $7, $8,
-         $9, $10, 0.00, COALESCE($11::date, CURRENT_DATE), $12, $13, $14,
-         $15, 'UNPAID', $16,
-         $17, $18
+         $9, $10, 0.00, COALESCE($11::date, CURRENT_DATE), $12::date, $13, $14, $15,
+         $16, 'UNPAID', $17,
+         $18, $19
        ) RETURNING *`,
       [
         companyId, locationId || null, expenseNumber,
         cat.id, cat.name, subCat ? subCat.id : null, subCat ? subCat.name : null, cat.expense_class,
-        String(description).trim(), toMoney(amount), incurredDate || null,
+        String(description).trim(), toMoney(amount), incurredDate || null, dueDate || null,
         vendorPayee || null, referenceNumber || null, notes || null,
         approvalStatus, userId,
         approvalStatus === 'APPROVED' ? userId : null,

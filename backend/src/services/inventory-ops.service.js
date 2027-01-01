@@ -502,6 +502,9 @@ async function createStockPurchase(companyId, userId, roleCode, payload) {
     status = 'RECEIVED',
     paymentStatus = 'UNPAID',
     paymentMethod,
+    paymentSource = null,
+    shiftId = null,
+    dueDate = null,
     discountAmount = 0,
     taxAmount = 0,
     paidAmount = 0,
@@ -578,7 +581,31 @@ async function createStockPurchase(companyId, userId, roleCode, payload) {
     }
 
     const totalAmount = Math.max(subtotal - Number(discountAmount || 0) + Number(taxAmount || 0), 0);
-    const effectivePaid = paymentStatus === 'PAID' ? totalAmount : Number(paidAmount || 0);
+    const normPayStatus = String(paymentStatus || 'UNPAID').toUpperCase();
+    let effectivePaid = 0;
+    if (normPayStatus === 'PAID') {
+      effectivePaid = totalAmount;
+    } else if (normPayStatus === 'PARTIAL') {
+      effectivePaid = Math.min(Math.max(Number(paidAmount || 0), 0), totalAmount);
+    }
+    const finalPaymentStatus =
+      effectivePaid >= totalAmount && totalAmount > 0
+        ? 'PAID'
+        : effectivePaid > 0
+          ? 'PARTIAL'
+          : 'UNPAID';
+
+    const normPaySource = effectivePaid > 0 && paymentSource ? String(paymentSource).toUpperCase() : null;
+    let resolvedShiftId = shiftId || null;
+    if (effectivePaid > 0 && normPaySource === 'POS_CASH_DRAWER') {
+      const shRes = resolvedShiftId
+        ? await client.query(`SELECT id, status FROM cashier_shifts WHERE id = $1 AND company_id = $2 FOR UPDATE`, [resolvedShiftId, companyId])
+        : await client.query(`SELECT id, status FROM cashier_shifts WHERE company_id = $1 AND cashier_id = $2 AND status = 'OPEN' ORDER BY opened_at DESC LIMIT 1 FOR UPDATE`, [companyId, userId]);
+      if (shRes.rows.length === 0 || shRes.rows[0].status !== 'OPEN') {
+        throw new InventoryError('An open cashier shift is required when paying for a purchase from the POS cash drawer.', 'SHIFT_REQUIRED', 409);
+      }
+      resolvedShiftId = shRes.rows[0].id;
+    }
 
     const receivedAt = status === 'RECEIVED' ? new Date() : null;
     const receivedBy = status === 'RECEIVED' ? userId : null;
@@ -586,20 +613,22 @@ async function createStockPurchase(companyId, userId, roleCode, payload) {
     const pRes = await client.query(
       `INSERT INTO stock_purchases (
          company_id, location_id, supplier_id, purchase_number, invoice_reference,
-         purchase_date, received_date, status, payment_status, payment_method,
+         purchase_date, due_date, received_date, status, payment_status, payment_method, payment_source,
          subtotal, discount_amount, tax_amount, total_amount, paid_amount,
          costing_incomplete, notes, created_by, received_by
        ) VALUES (
          $1, $2, $3, $4, $5,
-         COALESCE($6::date, CURRENT_DATE),
-         $7, $8, $9, $10,
-         $11, $12, $13, $14, $15,
-         $16, $17, $18, $19
+         COALESCE($6::date, CURRENT_DATE), $7::date,
+         $8, $9, $10, $11, $12,
+         $13, $14, $15, $16, $17,
+         $18, $19, $20, $21
        ) RETURNING *`,
       [
         companyId, loc.id, supplierId || null, purchaseNumber,
         invoiceReference ? String(invoiceReference).trim() : null,
-        purchaseDate || null, receivedAt, status, paymentStatus, paymentMethod || null,
+        purchaseDate || null, dueDate || null, receivedAt, status, finalPaymentStatus,
+        effectivePaid > 0 ? (paymentMethod || 'CASH') : null,
+        normPaySource,
         toDecimalString(subtotal, 4),
         toDecimalString(discountAmount || 0, 4),
         toDecimalString(taxAmount || 0, 4),
@@ -642,16 +671,56 @@ async function createStockPurchase(companyId, userId, roleCode, payload) {
       await applyPurchaseReceiptMovementsTx(client, { companyId, userId, purchase, lineRows: insertedLines });
     }
 
+    let initialPaymentId = null;
+    if (effectivePaid > 0 && supplierId) {
+      const initPayRes = await client.query(
+        `INSERT INTO supplier_payments (
+           company_id, supplier_id, purchase_id, payment_date, amount, payment_method, payment_source, reference_number, notes, created_by
+         ) VALUES ($1, $2, $3, COALESCE($4::date, CURRENT_DATE), $5, $6, $7, $8, $9, $10)
+         RETURNING id`,
+        [
+          companyId,
+          supplierId,
+          purchase.id,
+          purchaseDate || null,
+          toDecimalString(effectivePaid, 4),
+          paymentMethod || 'CASH',
+          normPaySource,
+          invoiceReference ? String(invoiceReference).trim() : purchaseNumber,
+          notes || `Initial payment for ${purchaseNumber}`,
+          userId
+        ]
+      );
+      initialPaymentId = initPayRes.rows[0].id;
+    }
+
+    if (effectivePaid > 0 && normPaySource === 'POS_CASH_DRAWER' && resolvedShiftId) {
+      await client.query(
+        `INSERT INTO cash_drawer_movements (
+           company_id, shift_id, movement_type, amount, source_type, source_id, reference_number, notes, recorded_by
+         ) VALUES ($1, $2, 'SUPPLIER_OUTFLOW', $3, 'SUPPLIER_PAYMENT', $4, $5, $6, $7)`,
+        [
+          companyId,
+          resolvedShiftId,
+          Number(effectivePaid).toFixed(2),
+          initialPaymentId || purchase.id,
+          invoiceReference ? String(invoiceReference).trim() : purchaseNumber,
+          notes || `Stock purchase ${purchaseNumber} from drawer`,
+          userId
+        ]
+      );
+    }
+
     await recordAuditEventTx(client, {
       companyId,
       userId,
       action: status === 'RECEIVED' ? 'STOCK_PURCHASE_RECEIVED' : 'STOCK_PURCHASE_ORDERED',
       entityType: 'STOCK_PURCHASE',
       entityId: purchase.id,
-      newValues: { purchaseNumber, status, costingIncomplete: anyCostMissing, totalAmount: purchase.total_amount }
+      newValues: { purchaseNumber, status, costingIncomplete: anyCostMissing, totalAmount: purchase.total_amount, paidAmount: purchase.paid_amount }
     });
 
-    await enqueueSupplierPurchaseOutboxTx(client, companyId, { purchaseId: purchase.id });
+    await enqueueSupplierPurchaseOutboxTx(client, companyId, { purchaseId: purchase.id, paymentId: initialPaymentId });
 
     await client.query('COMMIT');
     return { ...purchase, items: insertedLines };
@@ -836,12 +905,13 @@ async function recordSupplierPayment(companyId, userId, supplierId, payload) {
       resolvedShiftId = shRes.rows[0].id;
     }
 
+    const normPaySource = paymentSource ? String(paymentSource).toUpperCase() : null;
     const payRes = await client.query(
       `INSERT INTO supplier_payments (
-         company_id, supplier_id, purchase_id, payment_date, amount, payment_method, reference_number, notes, created_by
-       ) VALUES ($1, $2, $3, COALESCE($4::date, CURRENT_DATE), $5, $6, $7, $8, $9)
+         company_id, supplier_id, purchase_id, payment_date, amount, payment_method, payment_source, reference_number, notes, created_by
+       ) VALUES ($1, $2, $3, COALESCE($4::date, CURRENT_DATE), $5, $6, $7, $8, $9, $10)
        RETURNING *`,
-      [companyId, supplierId, purchaseId || null, paymentDate || null, toDecimalString(amount, 4), paymentMethod, referenceNumber || null, notes || null, userId]
+      [companyId, supplierId, purchaseId || null, paymentDate || null, toDecimalString(amount, 4), paymentMethod, normPaySource, referenceNumber || null, notes || null, userId]
     );
 
     if (String(paymentSource || '').toUpperCase() === 'POS_CASH_DRAWER' && resolvedShiftId) {

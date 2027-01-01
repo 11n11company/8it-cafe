@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { api, generateUUID } from '../../services/api';
 import { useRealtime } from '../../context/RealtimeContext';
 import { Button } from '../common/Button';
 import { Modal } from '../common/Modal';
 import { Alert } from '../common/Alert';
+import { TableScrollContainer } from '../common/PagePrimitives';
 
 const fmtCurrency = (v) =>
   `₹${Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -21,9 +22,15 @@ const PAYMENT_BADGE = {
   UNPAID: 'ui-badge ui-badge--neutral'
 };
 
+const PAYMENT_STATUS_OPTIONS = [
+  { value: 'PAID', label: 'Fully Paid' },
+  { value: 'PARTIAL', label: 'Partially Paid' },
+  { value: 'UNPAID', label: 'Unpaid / Credit' }
+];
+
 const PAYMENT_MODE_MAP = {
   POS_CASH_DRAWER: { paymentMethod: 'CASH', paymentSource: 'POS_CASH_DRAWER' },
-  PETTY_CASH: { paymentMethod: 'CASH', paymentSource: 'PETTY_CASH' },
+  CASH_OUTSIDE: { paymentMethod: 'CASH', paymentSource: 'OWNER_CASH' },
   UPI: { paymentMethod: 'UPI', paymentSource: 'BUSINESS_BANK' },
   BANK_TRANSFER: { paymentMethod: 'BANK_TRANSFER', paymentSource: 'BUSINESS_BANK' },
   CARD: { paymentMethod: 'CARD', paymentSource: 'BUSINESS_BANK' }
@@ -31,7 +38,7 @@ const PAYMENT_MODE_MAP = {
 
 const PAYMENT_MODES = [
   { value: 'POS_CASH_DRAWER', label: 'POS Cash Drawer' },
-  { value: 'PETTY_CASH', label: 'Petty Cash' },
+  { value: 'CASH_OUTSIDE', label: 'Cash Outside Drawer' },
   { value: 'UPI', label: 'UPI' },
   { value: 'BANK_TRANSFER', label: 'Bank Transfer' },
   { value: 'CARD', label: 'Card' }
@@ -55,18 +62,24 @@ export function CashierExpenses() {
     expenseDate: new Date().toISOString().slice(0, 10),
     vendorName: '',
     invoiceReference: '',
+    paymentStatus: 'PAID',
     paymentMode: 'POS_CASH_DRAWER',
-    payNow: true,
     paidAmount: '',
+    dueDate: '',
     notes: '',
     attachmentFile: null
   });
   const [submitting, setSubmitting] = useState(false);
 
+  // Inline category creation modal
+  const [newCatOpen, setNewCatOpen] = useState(false);
+  const [newCatName, setNewCatName] = useState('');
+
+  // Settlement modal
   const [paymentExpense, setPaymentExpense] = useState(null);
   const [paymentForm, setPaymentForm] = useState({
     amount: '',
-    paymentMethod: 'POS_CASH_DRAWER',
+    paymentMode: 'POS_CASH_DRAWER',
     referenceNumber: '',
     notes: ''
   });
@@ -101,47 +114,74 @@ export function CashierExpenses() {
   }, [loadData]);
 
   useEffect(() => {
-    return subscribeRealtime(['expense.updated'], () => {
-      loadData();
-    });
+    if (!subscribeRealtime) return undefined;
+    return subscribeRealtime(['expense.updated', 'expenses.updated'], () => loadData());
   }, [subscribeRealtime, loadData]);
 
-  const expenses = dashboard?.expenses || [];
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const todaysExpenses = expenses.filter((e) => String(e.incurred_date || e.expense_date || '').slice(0, 10) === todayStr);
-  const pendingApproval = expenses.filter((e) => e.approval_status === 'PENDING_APPROVAL');
+  const totalAmount = Number(form.amount || 0);
+  const effectivePaidAmount = useMemo(() => {
+    if (form.paymentStatus === 'PAID') return totalAmount;
+    if (form.paymentStatus === 'UNPAID') return 0;
+    return Math.min(Math.max(Number(form.paidAmount || 0), 0), totalAmount);
+  }, [form.paymentStatus, form.paidAmount, totalAmount]);
 
-  const handleSubmitExpense = async (e) => {
+  const outstandingCredit = Math.max(0, totalAmount - effectivePaidAmount);
+
+  const expensesList = useMemo(() => dashboard?.expenses || [], [dashboard]);
+  const unpaidExpenses = useMemo(
+    () => expensesList.filter((ex) => Number(ex.amount || 0) - Number(ex.paid_amount || 0) > 0.009),
+    [expensesList]
+  );
+
+  const handleCreateCategory = async (e) => {
     e.preventDefault();
+    if (!newCatName.trim()) return;
+    try {
+      const res = await api.expenses.createCategory({ name: newCatName.trim() });
+      const created = res?.data;
+      setNewCatOpen(false);
+      setNewCatName('');
+      await loadData();
+      if (created?.id) setForm((prev) => ({ ...prev, categoryId: created.id }));
+      setNotice(`Category "${created?.name}" created and synced with Admin.`);
+    } catch (err) {
+      setError(err?.message || 'Failed to create expense category.');
+    }
+  };
+
+  const handleRecordExpense = async (e) => {
+    e.preventDefault();
+    if (!form.categoryId || !form.title.trim() || !form.amount || Number(form.amount) <= 0) {
+      setError('Category, expense title, and positive amount are required.');
+      return;
+    }
     setSubmitting(true);
     setError(null);
     setNotice(null);
     try {
-      const amt = Number(form.amount);
-      const initialPaid = form.payNow
-        ? (form.paidAmount !== '' ? Number(form.paidAmount) : amt)
-        : 0;
-      const payMap = PAYMENT_MODE_MAP[form.paymentMode] || PAYMENT_MODE_MAP.POS_CASH_DRAWER;
+      const modeCfg = PAYMENT_MODE_MAP[form.paymentMode] || PAYMENT_MODE_MAP.POS_CASH_DRAWER;
       const res = await api.expenses.create(
         {
           categoryId: form.categoryId,
-          description: form.title,
-          amount: amt,
+          description: form.title.trim(),
+          amount: Number(form.amount),
           incurredDate: form.expenseDate,
-          vendorPayee: form.vendorName || null,
-          referenceNumber: form.invoiceReference || null,
-          notes: form.notes || null,
-          paymentMethod: initialPaid > 0 ? payMap.paymentMethod : 'CASH',
-          paymentSource: initialPaid > 0 ? payMap.paymentSource : 'POS_CASH_DRAWER',
-          paymentAmount: initialPaid > 0 ? initialPaid : null
+          dueDate: form.paymentStatus !== 'PAID' && form.dueDate ? form.dueDate : undefined,
+          vendorPayee: form.vendorName.trim() || undefined,
+          referenceNumber: form.invoiceReference.trim() || undefined,
+          notes: form.notes.trim() || undefined,
+          paymentAmount: effectivePaidAmount > 0 ? effectivePaidAmount : 0,
+          paymentMethod: effectivePaidAmount > 0 ? modeCfg.paymentMethod : 'CASH',
+          paymentSource: effectivePaidAmount > 0 ? modeCfg.paymentSource : 'POS_CASH_DRAWER'
         },
         generateUUID()
       );
-      const savedId = res?.data?.id;
+      const created = res?.data || res;
+      const savedId = created?.id || created?.expense?.id;
       if (savedId && form.attachmentFile) {
         await api.expenses.uploadAttachment(savedId, form.attachmentFile);
       }
-      setNotice(`Expense ${res?.data?.expense_number || ''} recorded.`);
+      setNotice('Expense recorded and synchronized with Admin P&L & Cash Drawer.');
       setForm((prev) => ({
         ...prev,
         title: '',
@@ -149,6 +189,7 @@ export function CashierExpenses() {
         vendorName: '',
         invoiceReference: '',
         paidAmount: '',
+        dueDate: '',
         notes: '',
         attachmentFile: null
       }));
@@ -160,342 +201,382 @@ export function CashierExpenses() {
     }
   };
 
-  const handleRecordPayment = async (e) => {
+  const handleSettlePayment = async (e) => {
     e.preventDefault();
-    if (!paymentExpense) return;
+    if (!paymentExpense || !paymentForm.amount || Number(paymentForm.amount) <= 0) return;
     setPaying(true);
     setError(null);
-    setNotice(null);
     try {
-      const payMap = PAYMENT_MODE_MAP[paymentForm.paymentMethod] || PAYMENT_MODE_MAP.POS_CASH_DRAWER;
+      const modeCfg = PAYMENT_MODE_MAP[paymentForm.paymentMode] || PAYMENT_MODE_MAP.POS_CASH_DRAWER;
       await api.expenses.recordPayment(
         paymentExpense.id,
         {
           amount: Number(paymentForm.amount),
-          paymentMethod: payMap.paymentMethod,
-          paymentSource: payMap.paymentSource,
-          referenceNumber: paymentForm.referenceNumber || null,
-          notes: paymentForm.notes || null
+          paymentMethod: modeCfg.paymentMethod,
+          paymentSource: modeCfg.paymentSource,
+          referenceNumber: paymentForm.referenceNumber || undefined,
+          notes: paymentForm.notes || undefined
         },
         generateUUID()
       );
-      setNotice(`Payment recorded for ${paymentExpense.expense_number}.`);
+      setNotice(`Settled ${fmtCurrency(paymentForm.amount)} for "${paymentExpense.description}".`);
       setPaymentExpense(null);
+      setPaymentForm({ amount: '', paymentMode: 'POS_CASH_DRAWER', referenceNumber: '', notes: '' });
       await loadData();
     } catch (err) {
-      setError(err?.message || 'Failed to record payment.');
+      setError(err?.message || 'Failed to record settlement payment.');
     } finally {
       setPaying(false);
     }
   };
 
-  const activeRows =
-    subTab === 'today' ? todaysExpenses : subTab === 'pending' ? pendingApproval : expenses;
+  const summary = dashboard?.summary || {};
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayExpenses = expensesList.filter((ex) => String(ex.incurred_date || '').slice(0, 10) === todayStr);
+  const todayTotal = todayExpenses.reduce((s, ex) => s + Number(ex.amount || 0), 0);
+  const totalOutstanding = unpaidExpenses.reduce((s, ex) => s + Math.max(0, Number(ex.amount || 0) - Number(ex.paid_amount || 0)), 0);
 
   return (
-    <div style={{ padding: '20px', maxWidth: '1160px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+    <div style={{ width: '100%', padding: '20px 24px 120px', boxSizing: 'border-box', background: '#FBF8F3', minHeight: '100%' }}>
+      {/* Header */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
         <div>
-          <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 700 }}>Cashier Daily Expenses &amp; Cash Drawer</h2>
-          <p className="text-xs text-muted" style={{ margin: '2px 0 0' }}>
-            Record daily operational expenses, track approvals, and reconcile POS cash drawer outflows.
-          </p>
+          <h2 style={{ margin: 0, color: '#174D38', fontSize: '1.4rem', fontWeight: 700 }}>Cashier Daily Expenses &amp; Credit Management</h2>
+          <div style={{ fontSize: '0.85rem', color: '#5E6B64', marginTop: '2px' }}>
+            Record operating expenses, manage vendor credits, and reconcile POS cash drawer outflows
+          </div>
         </div>
-        <Button variant="outline" size="sm" onClick={loadData} disabled={loading}>Refresh</Button>
+        <div style={{ display: 'flex', gap: '8px' }}>
+          <Button variant="secondary" size="sm" onClick={() => setNewCatOpen(true)}>+ Category</Button>
+          <Button variant="secondary" size="sm" onClick={loadData} disabled={loading}>
+            {loading ? 'Refreshing...' : 'Refresh'}
+          </Button>
+        </div>
       </div>
 
-      {error && <Alert variant="danger" onClose={() => setError(null)}>{error}</Alert>}
-      {notice && <Alert variant="success" onClose={() => setNotice(null)}>{notice}</Alert>}
-
-      {/* Shift Cash Drawer Reconciliation Summary */}
-      {shiftSummary && (
-        <div className="saas-card" style={{ padding: '14px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px' }}>
-          <div>
-            <div className="text-xs text-muted">Shift Status</div>
-            <div style={{ fontWeight: 700 }}>{shiftSummary.shift ? 'OPEN' : 'NO OPEN SHIFT'}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">Opening Float</div>
-            <div style={{ fontWeight: 700 }}>{fmtCurrency(shiftSummary.opening_float)}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">Cash Sales</div>
-            <div style={{ fontWeight: 700 }}>{fmtCurrency(shiftSummary.cash?.total_collected)}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">Cash Refunds</div>
-            <div style={{ fontWeight: 700 }}>-{fmtCurrency(shiftSummary.refunds?.total_refunded)}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">Drawer Expense Outflow</div>
-            <div style={{ fontWeight: 700, color: 'var(--color-danger, #b91c1c)' }}>
-              -{fmtCurrency(shiftSummary.drawer_expenses?.total_outflow)}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">Expected Cash in Drawer</div>
-            <div style={{ fontWeight: 700, fontSize: '1.1rem', color: 'var(--color-primary, #0f766e)' }}>
-              {fmtCurrency(shiftSummary.expected_cash_in_drawer)}
-            </div>
+      {/* KPI Summary Strip */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginBottom: '16px' }}>
+        <div style={{ background: '#FFFFFF', border: '1px solid #E2E8E4', borderRadius: '12px', padding: '14px 16px' }}>
+          <div style={{ fontSize: '0.75rem', color: '#5E6B64', fontWeight: 600, textTransform: 'uppercase' }}>Today&apos;s Expenses</div>
+          <div style={{ fontSize: '1.35rem', fontWeight: 700, color: '#174D38', marginTop: '4px' }}>{fmtCurrency(todayTotal)}</div>
+        </div>
+        <div style={{ background: '#FFFFFF', border: '1px solid #E2E8E4', borderRadius: '12px', padding: '14px 16px' }}>
+          <div style={{ fontSize: '0.75rem', color: '#5E6B64', fontWeight: 600, textTransform: 'uppercase' }}>Period Approved Total</div>
+          <div style={{ fontSize: '1.35rem', fontWeight: 700, color: '#174D38', marginTop: '4px' }}>{fmtCurrency(summary.totalApprovedAmount)}</div>
+        </div>
+        <div style={{ background: '#FFFFFF', border: '1px solid #E2E8E4', borderRadius: '12px', padding: '14px 16px' }}>
+          <div style={{ fontSize: '0.75rem', color: '#5E6B64', fontWeight: 600, textTransform: 'uppercase' }}>Unpaid / Vendor Dues</div>
+          <div style={{ fontSize: '1.35rem', fontWeight: 700, color: totalOutstanding > 0 ? '#B91C1C' : '#174D38', marginTop: '4px' }}>{fmtCurrency(totalOutstanding)}</div>
+        </div>
+        <div style={{ background: '#FFFFFF', border: '1px solid #E2E8E4', borderRadius: '12px', padding: '14px 16px' }}>
+          <div style={{ fontSize: '0.75rem', color: '#5E6B64', fontWeight: 600, textTransform: 'uppercase' }}>POS Drawer Cash</div>
+          <div style={{ fontSize: '1.35rem', fontWeight: 700, color: '#174D38', marginTop: '4px' }}>
+            {shiftSummary ? fmtCurrency(shiftSummary.expectedCashBalance ?? shiftSummary.cashSales ?? 0) : 'No Open Shift'}
           </div>
         </div>
-      )}
+      </div>
 
-      {/* Navigation Tabs */}
-      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+      {error && <Alert variant="danger" style={{ marginBottom: '12px' }} onClose={() => setError(null)}>{error}</Alert>}
+      {notice && <Alert variant="success" style={{ marginBottom: '12px' }} onClose={() => setNotice(null)}>{notice}</Alert>}
+
+      {/* Sub-Tabs */}
+      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '16px', borderBottom: '1px solid #E2E8E4', paddingBottom: '10px' }}>
         {[
           { id: 'record', label: 'Record Expense' },
-          { id: 'today', label: `Today's Expenses (${todaysExpenses.length})` },
-          { id: 'pending', label: `Pending Approval (${pendingApproval.length})` },
-          { id: 'history', label: `My Expense History (${expenses.length})` }
-        ].map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            className={`ui-btn ${subTab === t.id ? 'ui-btn--primary' : 'ui-btn--outline'} ui-btn--sm`}
-            onClick={() => setSubTab(t.id)}
-          >
-            {t.label}
-          </button>
-        ))}
+          { id: 'history', label: `Today & History (${expensesList.length})` },
+          { id: 'credits', label: `Credit & Dues (${unpaidExpenses.length})` },
+          { id: 'drawer', label: 'Cash Drawer Summary' }
+        ].map((t) => {
+          const active = subTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setSubTab(t.id)}
+              style={{
+                padding: '9px 16px',
+                borderRadius: '10px',
+                border: active ? '1px solid #174D38' : '1px solid #D5DDD8',
+                background: active ? '#174D38' : '#FFFFFF',
+                color: active ? '#FFFFFF' : '#1F2937',
+                fontWeight: 600,
+                fontSize: '0.88rem',
+                cursor: 'pointer'
+              }}
+            >
+              {t.label}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Record Expense Form */}
+      {/* TAB 1: RECORD EXPENSE */}
       {subTab === 'record' && (
-        <div className="saas-card" style={{ padding: '18px' }}>
-          <h3 style={{ margin: '0 0 12px', fontSize: '1rem', fontWeight: 700 }}>Record Daily Expense</h3>
-          {categories.length === 0 ? (
-            <Alert variant="warning">
-              No cashier-allowed expense categories are active yet. Ask an Admin to configure expense categories.
-            </Alert>
-          ) : (
-            <form onSubmit={handleSubmitExpense} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
-              <div>
-                <label className="ui-label">Category *</label>
-                <select
-                  className="ui-input"
-                  required
-                  value={form.categoryId}
-                  onChange={(e) => setForm((f) => ({ ...f, categoryId: e.target.value }))}
-                >
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>{c.name}</option>
-                  ))}
-                </select>
+        <form onSubmit={handleRecordExpense} style={{ background: '#FFFFFF', border: '1px solid #E2E8E4', borderRadius: '14px', padding: '20px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginBottom: '16px' }}>
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                <label className="ui-label" style={{ margin: 0 }}>Expense Category *</label>
+                <button type="button" onClick={() => setNewCatOpen(true)} style={{ background: 'none', border: 'none', color: '#174D38', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer' }}>+ Add Category</button>
               </div>
+              <select className="ui-input" required value={form.categoryId} onChange={(e) => setForm({ ...form, categoryId: e.target.value })}>
+                <option value="">Select category...</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="ui-label">Expense Title *</label>
+              <input className="ui-input" required placeholder="e.g., Electricity bill, Ice cubes" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
+            </div>
+
+            <div>
+              <label className="ui-label">Total Amount (₹) *</label>
+              <input type="number" step="0.01" min="0.01" required className="ui-input" placeholder="0.00" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
+            </div>
+
+            <div>
+              <label className="ui-label">Expense Date *</label>
+              <input type="date" required className="ui-input" value={form.expenseDate} onChange={(e) => setForm({ ...form, expenseDate: e.target.value })} />
+            </div>
+
+            <div>
+              <label className="ui-label">Vendor / Payee</label>
+              <input className="ui-input" placeholder="Vendor or person paid" value={form.vendorName} onChange={(e) => setForm({ ...form, vendorName: e.target.value })} />
+            </div>
+
+            <div>
+              <label className="ui-label">Bill / Reference #</label>
+              <input className="ui-input" placeholder="Optional bill number" value={form.invoiceReference} onChange={(e) => setForm({ ...form, invoiceReference: e.target.value })} />
+            </div>
+          </div>
+
+          {/* Payment Status & Method */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px', marginBottom: '16px', padding: '14px', borderRadius: '12px', background: '#F4F7F5', border: '1px solid #DCE5DF' }}>
+            <div>
+              <label className="ui-label">Payment Status</label>
+              <select className="ui-input" value={form.paymentStatus} onChange={(e) => setForm({ ...form, paymentStatus: e.target.value })}>
+                {PAYMENT_STATUS_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+            </div>
+
+            {form.paymentStatus === 'PARTIAL' && (
               <div>
-                <label className="ui-label">Title / Item *</label>
-                <input
-                  type="text"
-                  className="ui-input"
-                  required
-                  placeholder="e.g. Ice cubes, Cleaning supplies"
-                  value={form.title}
-                  onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
-                />
+                <label className="ui-label">Actual Paid Amount (₹)</label>
+                <input type="number" step="0.01" min="0" max={totalAmount} className="ui-input" value={form.paidAmount} onChange={(e) => setForm({ ...form, paidAmount: e.target.value })} />
               </div>
+            )}
+
+            {form.paymentStatus !== 'UNPAID' && (
               <div>
-                <label className="ui-label">Amount (₹) *</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  className="ui-input"
-                  required
-                  value={form.amount}
-                  onChange={(e) => setForm((f) => ({ ...f, amount: e.target.value }))}
-                />
-              </div>
-              <div>
-                <label className="ui-label">Expense Date *</label>
-                <input
-                  type="date"
-                  className="ui-input"
-                  required
-                  value={form.expenseDate}
-                  onChange={(e) => setForm((f) => ({ ...f, expenseDate: e.target.value }))}
-                />
-              </div>
-              <div>
-                <label className="ui-label">Vendor / Payee</label>
-                <input
-                  type="text"
-                  className="ui-input"
-                  value={form.vendorName}
-                  onChange={(e) => setForm((f) => ({ ...f, vendorName: e.target.value }))}
-                />
-              </div>
-              <div>
-                <label className="ui-label">Payment Mode</label>
-                <select
-                  className="ui-input"
-                  value={form.paymentMode}
-                  onChange={(e) => setForm((f) => ({ ...f, paymentMode: e.target.value }))}
-                >
+                <label className="ui-label">Payment Method</label>
+                <select className="ui-input" value={form.paymentMode} onChange={(e) => setForm({ ...form, paymentMode: e.target.value })}>
                   {PAYMENT_MODES.map((m) => (
                     <option key={m.value} value={m.value}>{m.label}</option>
                   ))}
                 </select>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingTop: '20px' }}>
-                <input
-                  id="cashier-pay-now"
-                  type="checkbox"
-                  checked={form.payNow}
-                  onChange={(e) => setForm((f) => ({ ...f, payNow: e.target.checked }))}
-                />
-                <label htmlFor="cashier-pay-now" style={{ fontSize: '0.875rem', fontWeight: 600 }}>Pay Now</label>
+            )}
+
+            {form.paymentStatus !== 'PAID' && (
+              <div>
+                <label className="ui-label">Due Date (Optional)</label>
+                <input type="date" className="ui-input" value={form.dueDate} onChange={(e) => setForm({ ...form, dueDate: e.target.value })} />
               </div>
-              {form.payNow && (
-                <div>
-                  <label className="ui-label">Paid Amount (blank = full)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    className="ui-input"
-                    placeholder={form.amount || '0.00'}
-                    value={form.paidAmount}
-                    onChange={(e) => setForm((f) => ({ ...f, paidAmount: e.target.value }))}
-                  />
-                </div>
-              )}
-              <div style={{ gridColumn: '1 / -1' }}>
-                <label className="ui-label">Notes</label>
-                <input
-                  type="text"
-                  className="ui-input"
-                  value={form.notes}
-                  onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
-                />
+            )}
+
+            <div>
+              <label className="ui-label">Outstanding Credit</label>
+              <div style={{ fontSize: '1.15rem', fontWeight: 700, color: outstandingCredit > 0 ? '#B91C1C' : '#174D38', padding: '8px 0' }}>
+                {fmtCurrency(outstandingCredit)}
               </div>
-              <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                <input
-                  type="file"
-                  accept="image/*,.pdf"
-                  onChange={(e) => setForm((f) => ({ ...f, attachmentFile: e.target.files?.[0] || null }))}
-                />
-                <Button type="submit" variant="primary" loading={submitting}>Submit Expense</Button>
-              </div>
-            </form>
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '14px', marginBottom: '16px' }}>
+            <div>
+              <label className="ui-label">Notes</label>
+              <input className="ui-input" placeholder="Additional remarks" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
+            </div>
+            <div>
+              <label className="ui-label">Receipt Attachment</label>
+              <input type="file" accept="image/*,.pdf" className="ui-input" onChange={(e) => setForm({ ...form, attachmentFile: e.target.files?.[0] || null })} />
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <Button type="submit" variant="primary" disabled={submitting}>
+              {submitting ? 'Saving Expense...' : 'Save Expense'}
+            </Button>
+          </div>
+        </form>
+      )}
+
+      {/* TAB 2: TODAY & HISTORY */}
+      {subTab === 'history' && (
+        <div style={{ background: '#FFFFFF', border: '1px solid #E2E8E4', borderRadius: '14px', padding: '16px' }}>
+          <TableScrollContainer>
+            <table className="ui-table" style={{ width: '100%' }}>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Expense #</th>
+                  <th>Title</th>
+                  <th>Category</th>
+                  <th>Vendor</th>
+                  <th>Total</th>
+                  <th>Paid</th>
+                  <th>Approval</th>
+                  <th>Payment</th>
+                </tr>
+              </thead>
+              <tbody>
+                {expensesList.map((ex) => (
+                  <tr key={ex.id}>
+                    <td>{String(ex.incurred_date || '').slice(0, 10)}</td>
+                    <td><strong>{ex.expense_number}</strong></td>
+                    <td>{ex.description}</td>
+                    <td>{ex.category_name_snapshot}</td>
+                    <td>{ex.vendor_payee || '—'}</td>
+                    <td><strong>{fmtCurrency(ex.amount)}</strong></td>
+                    <td>{fmtCurrency(ex.paid_amount)}</td>
+                    <td><span className={APPROVAL_BADGE[ex.approval_status] || 'ui-badge'}>{ex.approval_status}</span></td>
+                    <td><span className={PAYMENT_BADGE[ex.payment_status] || 'ui-badge'}>{ex.payment_status}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableScrollContainer>
+        </div>
+      )}
+
+      {/* TAB 3: CREDIT & SETTLEMENTS */}
+      {subTab === 'credits' && (
+        <div style={{ background: '#FFFFFF', border: '1px solid #E2E8E4', borderRadius: '14px', padding: '16px' }}>
+          {unpaidExpenses.length === 0 ? (
+            <div style={{ padding: '24px', textAlign: 'center', color: '#5E6B64' }}>No unpaid or partially paid expense credits.</div>
+          ) : (
+            <TableScrollContainer>
+              <table className="ui-table" style={{ width: '100%' }}>
+                <thead>
+                  <tr>
+                    <th>Expense #</th>
+                    <th>Title</th>
+                    <th>Vendor / Payee</th>
+                    <th>Due Date</th>
+                    <th>Total</th>
+                    <th>Paid</th>
+                    <th>Outstanding</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {unpaidExpenses.map((ex) => {
+                    const out = Math.max(0, Number(ex.amount || 0) - Number(ex.paid_amount || 0));
+                    return (
+                      <tr key={ex.id}>
+                        <td><strong>{ex.expense_number}</strong></td>
+                        <td>{ex.description}</td>
+                        <td>{ex.vendor_payee || '—'}</td>
+                        <td>{ex.due_date ? String(ex.due_date).slice(0, 10) : '—'}</td>
+                        <td>{fmtCurrency(ex.amount)}</td>
+                        <td>{fmtCurrency(ex.paid_amount)}</td>
+                        <td><strong style={{ color: '#B91C1C' }}>{fmtCurrency(out)}</strong></td>
+                        <td>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() => {
+                              setPaymentExpense(ex);
+                              setPaymentForm({ amount: out.toFixed(2), paymentMode: 'POS_CASH_DRAWER', referenceNumber: '', notes: '' });
+                            }}
+                          >
+                            Settle Due
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </TableScrollContainer>
           )}
         </div>
       )}
 
-      {/* List Views */}
-      {subTab !== 'record' && (
-        <div className="saas-card" style={{ padding: '16px', overflowX: 'auto' }}>
-          <table className="saas-table">
-            <thead>
-              <tr>
-                <th>Expense #</th>
-                <th>Date</th>
-                <th>Title</th>
-                <th>Category</th>
-                <th>Amount</th>
-                <th>Paid</th>
-                <th>Approval</th>
-                <th>Payment</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {activeRows.length === 0 ? (
-                <tr><td colSpan="9" className="text-center text-muted">No expenses found.</td></tr>
-              ) : (
-                activeRows.map((exp) => {
-                  const remaining = Math.max(0, Number(exp.amount || 0) - Number(exp.paid_amount || 0));
-                  return (
-                    <tr key={exp.id}>
-                      <td><strong>{exp.expense_number}</strong></td>
-                      <td>{String(exp.incurred_date || exp.expense_date || '').slice(0, 10)}</td>
-                      <td>{exp.description || exp.title}</td>
-                      <td>{exp.category_name_snapshot || exp.category_name}</td>
-                      <td><strong>{fmtCurrency(exp.amount)}</strong></td>
-                      <td>{fmtCurrency(exp.paid_amount)}</td>
-                      <td><span className={APPROVAL_BADGE[exp.approval_status] || 'ui-badge'}>{exp.approval_status}</span></td>
-                      <td><span className={PAYMENT_BADGE[exp.payment_status] || 'ui-badge'}>{exp.payment_status}</span></td>
-                      <td>
-                        {remaining > 0 && exp.approval_status !== 'REJECTED' && (
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            onClick={() => {
-                              setPaymentExpense(exp);
-                              setPaymentForm({
-                                amount: remaining.toFixed(2),
-                                paymentMethod: 'POS_CASH_DRAWER',
-                                referenceNumber: '',
-                                notes: ''
-                              });
-                            }}
-                          >
-                            Pay
-                          </Button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+      {/* TAB 4: CASH DRAWER SUMMARY */}
+      {subTab === 'drawer' && (
+        <div style={{ background: '#FFFFFF', border: '1px solid #E2E8E4', borderRadius: '14px', padding: '20px', maxWidth: '640px' }}>
+          <h3 style={{ margin: '0 0 12px', color: '#174D38' }}>Active Cashier Shift Drawer</h3>
+          {!shiftSummary ? (
+            <div style={{ color: '#5E6B64' }}>No open cashier shift found. Open a shift from POS to track POS cash drawer movements.</div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <div>Opening Cash: <strong>{fmtCurrency(shiftSummary.openingFloat)}</strong></div>
+              <div>Cash Sales: <strong>{fmtCurrency(shiftSummary.cashSales)}</strong></div>
+              <div>Drawer Expense Outflow: <strong style={{ color: '#B91C1C' }}>{fmtCurrency(shiftSummary.drawerOutflows || 0)}</strong></div>
+              <div>Expected Cash in Drawer: <strong style={{ color: '#174D38' }}>{fmtCurrency(shiftSummary.expectedCashBalance)}</strong></div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Payment Modal */}
-      <Modal
-        isOpen={Boolean(paymentExpense)}
-        onClose={() => setPaymentExpense(null)}
-        title={paymentExpense ? `Pay Expense — ${paymentExpense.expense_number}` : 'Pay Expense'}
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setPaymentExpense(null)}>Cancel</Button>
-            <Button variant="primary" onClick={handleRecordPayment} loading={paying}>Record Payment</Button>
-          </>
-        }
-      >
-        {paymentExpense && (
-          <form onSubmit={handleRecordPayment} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div><strong>{paymentExpense.title}</strong></div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-              <div>
-                <label className="ui-label">Amount (₹) *</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  className="ui-input"
-                  required
-                  value={paymentForm.amount}
-                  onChange={(e) => setPaymentForm((f) => ({ ...f, amount: e.target.value }))}
-                />
-              </div>
-              <div>
-                <label className="ui-label">Payment Mode *</label>
-                <select
-                  className="ui-input"
-                  value={paymentForm.paymentMethod}
-                  onChange={(e) => setPaymentForm((f) => ({ ...f, paymentMethod: e.target.value }))}
-                >
-                  {PAYMENT_MODES.map((m) => (
-                    <option key={m.value} value={m.value}>{m.label}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
+      {/* Inline + Category Modal */}
+      {newCatOpen && (
+        <Modal isOpen onClose={() => setNewCatOpen(false)} title="Add Expense Category">
+          <form onSubmit={handleCreateCategory} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div>
-              <label className="ui-label">Reference / Notes</label>
-              <input
-                type="text"
-                className="ui-input"
-                value={paymentForm.notes}
-                onChange={(e) => setPaymentForm((f) => ({ ...f, notes: e.target.value }))}
-              />
+              <label className="ui-label">Category Name *</label>
+              <input className="ui-input" required placeholder="e.g., Cleaning Supplies" value={newCatName} onChange={(e) => setNewCatName(e.target.value)} />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <Button type="button" variant="secondary" onClick={() => setNewCatOpen(false)}>Cancel</Button>
+              <Button type="submit" variant="primary">Save Category</Button>
             </div>
           </form>
-        )}
-      </Modal>
+        </Modal>
+      )}
+
+      {/* Settle Expense Credit Modal */}
+      {paymentExpense && (
+        <Modal isOpen onClose={() => setPaymentExpense(null)} title={`Settle Expense — ${paymentExpense.expense_number}`}>
+          <form onSubmit={handleSettlePayment} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div>
+              <strong>{paymentExpense.description}</strong> · Remaining: {fmtCurrency(Number(paymentExpense.amount || 0) - Number(paymentExpense.paid_amount || 0))}
+            </div>
+            <div>
+              <label className="ui-label">Payment Amount (₹) *</label>
+              <input type="number" step="0.01" min="0.01" required className="ui-input" value={paymentForm.amount} onChange={(e) => setPaymentForm({ ...paymentForm, amount: e.target.value })} />
+            </div>
+            <div>
+              <label className="ui-label">Payment Method *</label>
+              <select className="ui-input" value={paymentForm.paymentMode} onChange={(e) => setPaymentForm({ ...paymentForm, paymentMode: e.target.value })}>
+                {PAYMENT_MODES.map((m) => (
+                  <option key={m.value} value={m.value}>{m.label}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="ui-label">Reference #</label>
+              <input className="ui-input" value={paymentForm.referenceNumber} onChange={(e) => setPaymentForm({ ...paymentForm, referenceNumber: e.target.value })} />
+            </div>
+            <div>
+              <label className="ui-label">Notes</label>
+              <input className="ui-input" value={paymentForm.notes} onChange={(e) => setPaymentForm({ ...paymentForm, notes: e.target.value })} />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <Button type="button" variant="secondary" onClick={() => setPaymentExpense(null)}>Cancel</Button>
+              <Button type="submit" variant="primary" disabled={paying}>{paying ? 'Settling...' : 'Confirm Payment'}</Button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </div>
   );
 }
+
+export default CashierExpenses;
