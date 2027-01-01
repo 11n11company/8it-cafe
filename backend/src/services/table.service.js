@@ -1761,6 +1761,23 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
       [settledInvoice.id, sessionId]
     );
 
+    const closedCombRes = await client.query(
+      `UPDATE combined_bill_requests
+       SET status = 'SETTLED', invoice_id = $1, settled_by = $2, settled_at = CURRENT_TIMESTAMP, updated_at = clock_timestamp()
+       WHERE company_id = $3 AND status = 'PENDING' AND $4::uuid = ANY(session_ids)
+       RETURNING id`,
+      [settledInvoice.id, cashierId, companyId, sessionId]
+    );
+    if (closedCombRes.rows.length > 0) {
+      await publishEventTx(client, {
+        companyId,
+        eventType: 'billing.combined_completed',
+        aggregateId: settledInvoice.id,
+        tableSessionId: sessionId,
+        payload: { invoiceId: settledInvoice.id, sessionIds: [sessionId] }
+      });
+    }
+
     await recordAuditEvent({
       companyId,
       userId: cashierId,

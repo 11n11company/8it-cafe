@@ -1299,11 +1299,18 @@ async function requestCombinedBill(companyId, { sessionIds = [], notes = null },
 }
 
 async function listCombinedBillRequests(companyId, { status = 'PENDING' } = {}) {
+  const activeFilter = status === 'PENDING'
+    ? `AND NOT EXISTS (
+         SELECT 1 FROM table_sessions ts
+         WHERE ts.id = ANY(r.session_ids)
+           AND (ts.closed_at IS NOT NULL OR ts.invoice_id IS NOT NULL OR ts.status IN ('COMPLETED', 'CLOSED', 'CANCELLED'))
+       )`
+    : '';
   const res = await pool.query(
     `SELECT r.*, u.full_name AS requested_by_name, u.username AS requested_by_username
      FROM combined_bill_requests r
      LEFT JOIN users u ON u.id = r.requested_by
-     WHERE r.company_id = $1 AND ($2::text IS NULL OR r.status = $2)
+     WHERE r.company_id = $1 AND ($2::text IS NULL OR r.status = $2) ${activeFilter}
      ORDER BY r.created_at DESC
      LIMIT 50`,
     [companyId, status || null]
@@ -1426,21 +1433,29 @@ async function checkoutCombinedSessions(companyId, {
        RETURNING id`,
       [preview.sessionIds, companyId]
     );
-    if (closedGsRes.rows.length > 0) {
+    const closedGsIds = closedGsRes.rows.map((r) => r.id);
+    if (closedGsIds.length > 0) {
       await client.query(
         `UPDATE qr_order_requests
          SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP
          WHERE qr_guest_session_id = ANY($1::uuid[]) AND company_id = $2
            AND status IN ('PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER')`,
-        [closedGsRes.rows.map((r) => r.id), companyId]
+        [closedGsIds, companyId]
       );
     }
-    await client.query(
+    const resolvedCallsRes = await client.query(
       `UPDATE waiter_service_calls
-       SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP
-       WHERE table_session_id = ANY($1::uuid[]) AND company_id = $2
-         AND status IN ('PENDING', 'ACKNOWLEDGED')`,
-      [preview.sessionIds, companyId]
+       SET status = 'RESOLVED',
+           resolved_at = COALESCE(resolved_at, CURRENT_TIMESTAMP),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE company_id = $2
+         AND status IN ('PENDING', 'ACKNOWLEDGED')
+         AND (
+           table_session_id = ANY($1::uuid[])
+           OR ($3::uuid[] IS NOT NULL AND cardinality($3::uuid[]) > 0 AND qr_guest_session_id = ANY($3::uuid[]))
+         )
+       RETURNING id, qr_guest_session_id, table_id, billing_group_id, table_session_id`,
+      [preview.sessionIds, companyId, closedGsIds.length > 0 ? closedGsIds : null]
     );
 
     // Link KOTs to consolidated invoice
@@ -1449,14 +1464,22 @@ async function checkoutCombinedSessions(companyId, {
       [settledInvoice.id, preview.sessionIds]
     );
 
-    if (combinedBillRequestId) {
-      await client.query(
-        `UPDATE combined_bill_requests
-         SET status = 'SETTLED', invoice_id = $1, settled_by = $2, settled_at = CURRENT_TIMESTAMP, updated_at = clock_timestamp()
-         WHERE id = $3 AND company_id = $4 AND status = 'PENDING'`,
-        [settledInvoice.id, cashierId, combinedBillRequestId, companyId]
-      );
-    }
+    // Mark the matching combined_bill_request AND any overlapping PENDING requests for these settled sessions as SETTLED
+    await client.query(
+      `UPDATE combined_bill_requests
+       SET status = 'SETTLED',
+           invoice_id = $1,
+           settled_by = $2,
+           settled_at = CURRENT_TIMESTAMP,
+           updated_at = clock_timestamp()
+       WHERE company_id = $3
+         AND status = 'PENDING'
+         AND (
+           ($4::uuid IS NOT NULL AND id = $4::uuid)
+           OR session_ids && $5::uuid[]
+         )`,
+      [settledInvoice.id, cashierId, companyId, combinedBillRequestId || null, preview.sessionIds]
+    );
 
     await recordTableOpHistoryTx(client, {
       companyId,
@@ -1500,6 +1523,30 @@ async function checkoutCombinedSessions(companyId, {
       aggregateId: primarySession.tableId,
       payload: { action: 'CONSOLIDATED_CHECKOUT', sessionIds: preview.sessionIds }
     });
+    for (const s of preview.sessions) {
+      await publishEventTx(client, {
+        companyId,
+        eventType: 'order.updated',
+        aggregateId: s.sessionId,
+        tableSessionId: s.sessionId,
+        payload: { sessionId: s.sessionId, status: 'CLOSED', guestSessionIds: closedGsIds }
+      });
+    }
+    for (const sc of resolvedCallsRes.rows) {
+      await publishEventTx(client, {
+        companyId,
+        eventType: 'service_call.updated',
+        aggregateId: sc.id,
+        tableSessionId: sc.table_session_id,
+        payload: {
+          id: sc.id,
+          status: 'RESOLVED',
+          tableId: sc.table_id,
+          billingGroupId: sc.billing_group_id,
+          guestSessionId: sc.qr_guest_session_id
+        }
+      });
+    }
 
     await client.query('COMMIT');
     return {

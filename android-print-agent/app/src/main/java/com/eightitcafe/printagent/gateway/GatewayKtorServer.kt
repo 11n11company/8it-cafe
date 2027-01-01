@@ -69,6 +69,7 @@ class GatewayKtorServer(
     private val qrGuestSessions = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
     private val qrOrderIdempotency = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
     private val guestWsTickets = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+    private val localCombinedRequests = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
     private val sequenceAllocator = GatewaySequenceAllocator(driver)
 
     val inventoryEngine = AndroidInventoryEngine(driver)
@@ -1015,9 +1016,40 @@ class GatewayKtorServer(
                         val body = JSONObject(call.receiveText())
                         val sArr = body.getJSONArray("sessionIds")
                         val sIds = (0 until sArr.length()).map { sArr.getString(it) }
+                        val reqId = body.optString("combinedBillRequestId", "").trim().ifBlank { null }
                         val tenders = parseTenders(body.getJSONArray("tenders"))
-                        val data = tableAndKotEngine.checkoutCombinedSessions(user, sIds, tenders, body.optString("consolidatedLabel", "Combined"), call.request.headers["X-Idempotency-Key"])
+                        val custName = if (body.has("customerName") && !body.isNull("customerName")) body.optString("customerName") else null
+                        val data = tableAndKotEngine.checkoutCombinedSessions(
+                            user,
+                            sIds,
+                            tenders,
+                            body.optString("consolidatedLabel", "Combined"),
+                            call.request.headers["X-Idempotency-Key"],
+                            custName
+                        )
+                        val nowIso = Instant.now().toString()
+                        for (sid in sIds) {
+                            driver.exec("UPDATE digital_menu_service_calls SET status = 'RESOLVED', resolved_at = COALESCE(resolved_at, ?) WHERE table_session_id = ? AND company_id = ? AND status IN ('PENDING','OPEN','ACKNOWLEDGED')", arrayOf(nowIso, sid, user.companyId))
+                            driver.exec("UPDATE digital_menu_orders SET status = 'EXPIRED', updated_at = ? WHERE table_session_id = ? AND company_id = ? AND status IN ('PENDING_APPROVAL','REVISION_PENDING_CUSTOMER')", arrayOf(nowIso, sid, user.companyId))
+                        }
+                        val sIdSet = sIds.toSet()
+                        for ((k, reqObj) in localCombinedRequests) {
+                            if (reqObj.optString("company_id") == user.companyId && reqObj.optString("status") == "PENDING") {
+                                val arr = reqObj.optJSONArray("session_ids")
+                                val overlaps = arr != null && (0 until arr.length()).any { sIdSet.contains(arr.optString(it)) }
+                                if ((reqId != null && k == reqId) || overlaps) {
+                                    reqObj.put("status", "SETTLED")
+                                    reqObj.put("settled_at", nowIso)
+                                }
+                            }
+                        }
                         drainPrints(user.companyId)
+                        publishCommittedEvent(user.companyId, "billing.combined_completed", JSONObject().apply {
+                            put("sessionIds", JSONArray(sIds))
+                            put("invoiceId", data.optString("id"))
+                        })
+                        publishCommittedEvent(user.companyId, "sale.completed", data)
+                        publishCommittedEvent(user.companyId, "table.updated", JSONObject().apply { put("action", "CONSOLIDATED_CHECKOUT") })
                         publishCommittedEvent(user.companyId, "invoice.created", data)
                         data
                     }
@@ -1087,16 +1119,56 @@ class GatewayKtorServer(
                     withAuthed(call) { user ->
                         val body = JSONObject(call.receiveText())
                         val sArr = body.optJSONArray("sessionIds") ?: JSONArray()
-                        for (i in 0 until sArr.length()) {
-                            tableAndKotEngine.requestBill(user, sArr.getString(i))
+                        val sIds = (0 until sArr.length()).map { sArr.getString(it) }
+                        val labels = mutableListOf<String>()
+                        for (sid in sIds) {
+                            tableAndKotEngine.requestBill(user, sid)
+                            val row = driver.query("SELECT group_label_snapshot FROM table_sessions WHERE id = ? AND company_id = ?", arrayOf(sid, user.companyId)).firstOrNull()
+                            (row?.get("group_label_snapshot") as? String)?.let { labels.add(it) }
                         }
-                        val data = JSONObject().apply { put("requested", true) }
-                        publishCommittedEvent(user.companyId, "bill.requested", data)
-                        data
+                        val reqId = UUID.randomUUID().toString()
+                        val reqObj = JSONObject().apply {
+                            put("id", reqId)
+                            put("company_id", user.companyId)
+                            put("session_ids", JSONArray(sIds))
+                            put("status", "PENDING")
+                            put("requested_by_name", user.fullName ?: user.username)
+                            put("summary_snapshot", JSONObject().apply {
+                                put("consolidatedLabel", labels.joinToString(" + ").ifBlank { "Combined Bill" })
+                            })
+                            put("created_at", Instant.now().toString())
+                        }
+                        localCombinedRequests[reqId] = reqObj
+                        publishCommittedEvent(user.companyId, "billing.combined_requested", reqObj)
+                        publishCommittedEvent(user.companyId, "table.updated", JSONObject().apply { put("action", "COMBINE_BILL_REQUEST") })
+                        reqObj
                     }
                 }
                 get("/api/v1/tables/ops/combined-bill/requests") {
-                    withAuthed(call) { JSONArray() }
+                    withAuthed(call) { user ->
+                        val filterStatus = call.request.queryParameters["status"] ?: "PENDING"
+                        JSONArray().apply {
+                            for (reqObj in localCombinedRequests.values.sortedByDescending { it.optString("created_at") }) {
+                                if (reqObj.optString("company_id") != user.companyId) continue
+                                if (filterStatus.isNotBlank() && reqObj.optString("status") != filterStatus) continue
+                                if (filterStatus == "PENDING") {
+                                    val arr = reqObj.optJSONArray("session_ids")
+                                    val allOpen = arr != null && arr.length() > 0 && (0 until arr.length()).all { idx ->
+                                        val sid = arr.optString(idx)
+                                        driver.query(
+                                            "SELECT id FROM table_sessions WHERE id = ? AND company_id = ? AND closed_at IS NULL AND status NOT IN ('CLOSED','COMPLETED','CANCELLED')",
+                                            arrayOf(sid, user.companyId)
+                                        ).isNotEmpty()
+                                    }
+                                    if (!allOpen) {
+                                        reqObj.put("status", "SETTLED")
+                                        continue
+                                    }
+                                }
+                                put(reqObj)
+                            }
+                        }
+                    }
                 }
                 get("/api/v1/tables/ops/history") {
                     withAuthed(call) { JSONArray() }

@@ -279,9 +279,22 @@ export function TableOpsModal({
     setError(null);
   };
 
+  useEffect(() => {
+    if (!isOpen) {
+      setSelectedCombineSessionIds([]);
+      setActiveRequestId(null);
+      setCombinePreview(null);
+      setError(null);
+    }
+  }, [isOpen]);
+
   const handleProceedConsolidatedCheckout = () => {
     if (!combinePreview || !onStartConsolidatedCheckout) return;
-    onStartConsolidatedCheckout(combinePreview, activeRequestId);
+    const reqId = activeRequestId;
+    setSelectedCombineSessionIds([]);
+    setActiveRequestId(null);
+    setCombinePreview(null);
+    onStartConsolidatedCheckout(combinePreview, reqId);
     onClose();
   };
 

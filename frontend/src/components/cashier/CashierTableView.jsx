@@ -777,13 +777,12 @@ export function CashierTableView({ company, onOpenPos = null }) {
           initialCustomerName={consolidatedCheckout.sessions.find((s) => s.customerName)?.customerName || ''}
           onCheckoutSuccess={(inv) => {
             setConsolidatedCheckout(null);
+            setTableOpsOpen(false);
             resetDrawerState();
             fetchTables();
             fetchCombinedRequests();
             setLastSettledInvoice(inv);
-            setSettledInvoice(inv);
-            setReceiptModalOpen(true);
-            setPrintNotification({ type: 'success', message: 'Consolidated bill settled & sent to printer' });
+            setPrintNotification({ type: 'success', message: 'Combined bill settled & receipt sent to printer' });
           }}
         />
       )}
