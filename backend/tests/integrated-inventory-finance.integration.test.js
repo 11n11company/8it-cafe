@@ -131,7 +131,7 @@ describe('Phase 14: Integrated Inventory, Expenses, Supplier Credit & P&L Accept
     const invCatRes = await request(app)
       .post('/api/v1/inventory/categories')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ name: 'Dairy' });
+      .send({ name: 'Dairy', code: 'DAIRY_P14' });
     assert.equal(invCatRes.status, 201);
 
     const milkRes = await request(app)

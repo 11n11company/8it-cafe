@@ -388,7 +388,8 @@ export function CashierStockManagement() {
     e.preventDefault();
     if (!newCategoryName.trim()) return;
     try {
-      const res = await api.inventory.createCategory({ name: newCategoryName.trim() });
+      const catCode = newCategoryName.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 32) || `ICAT_${Date.now().toString(36).toUpperCase()}`;
+      const res = await api.inventory.createCategory({ name: newCategoryName.trim(), code: catCode });
       const created = res?.data;
       setNewCategoryOpen(false);
       setNewCategoryName('');

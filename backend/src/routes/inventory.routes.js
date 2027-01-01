@@ -148,7 +148,11 @@ function createInventoryRouter() {
       const timestamp = new Date().toISOString();
       const requestId = req.id || null;
       try {
-        const cat = await inventoryService.createInventoryCategory(req.tenant.companyId, req.body);
+        const payload = { ...req.body };
+        if (!payload.code && payload.name) {
+          payload.code = String(payload.name).trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 32) || `ICAT_${Date.now().toString(36).toUpperCase()}`;
+        }
+        const cat = await inventoryService.createInventoryCategory(req.tenant.companyId, payload);
         await publishEventBestEffort(pool, {
           companyId: req.tenant.companyId,
           eventType: 'inventory.updated',
