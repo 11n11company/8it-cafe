@@ -122,8 +122,8 @@ async function main() {
       [tableId, companyId, qrToken]
     );
     await pool.query(
-      `INSERT INTO table_billing_groups (company_id, table_id, group_code, display_label, sort_order, is_active)
-       VALUES ($1, $2, 'A', 'Table 1A', 1, TRUE), ($1, $2, 'B', 'Table 1B', 2, TRUE)`,
+      `INSERT INTO table_billing_groups (company_id, table_id, group_index, group_suffix, display_label, is_active)
+       VALUES ($1, $2, 1, 'A', 'Table 1A', TRUE), ($1, $2, 2, 'B', 'Table 1B', TRUE)`,
       [companyId, tableId]
     );
 
