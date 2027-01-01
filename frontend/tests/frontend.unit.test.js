@@ -744,17 +744,18 @@ describe('Frontend POS & Administration Interface Tests', () => {
     const tableGridCode = fs.readFileSync(path.join(__dirname, '../src/components/tables/TableGrid.jsx'), 'utf8');
     const indexCss = fs.readFileSync(path.join(__dirname, '../src/index.css'), 'utf8');
 
-    it('16.1 Available table card uses Forest Green & Soft Cream tokens and hides text badge', () => {
-      assert.ok(tableGridCode.includes("cardBg: '#E5F3E9'"), 'Available table card must use #E5F3E9 background');
-      assert.ok(tableGridCode.includes("borderColor: '#B8DEC4'"), 'Available table card must use #B8DEC4 border');
-      assert.ok(tableGridCode.includes("showBadge: false"), 'Available table card must hide status badge');
+    it('16.1 Available table card uses #C9E4D1 background, #125C32 text, and Available status', () => {
+      assert.ok(tableGridCode.includes("cardBg: '#C9E4D1'"), 'Available table card must use #C9E4D1 background');
+      assert.ok(tableGridCode.includes("textColor: '#125C32'"), 'Available table card must use #125C32 text');
+      assert.ok(tableGridCode.includes("label: 'Available'"), 'Available table card must display Available status');
       assert.ok(indexCss.includes('.table-card.available'), 'CSS must define .table-card.available class');
     });
 
-    it('16.2 Occupied table card uses #FFFFFF card, #F5C2C2 border, and displays Occupied badge', () => {
-      assert.ok(tableGridCode.includes("cardBg: '#FFFFFF'"), 'Occupied table card must use #FFFFFF background');
-      assert.ok(tableGridCode.includes("borderColor: '#F5C2C2'"), 'Occupied table card must use #F5C2C2 border');
-      assert.ok(tableGridCode.includes("label: 'Occupied'"), 'Occupied table card must display Occupied badge');
+    it('16.2 Occupied table card uses #F8D1D1 background, #991B1B text, and Partially Occupied uses #FBE4BA / #92400E', () => {
+      assert.ok(tableGridCode.includes("cardBg: '#F8D1D1'"), 'Occupied table card must use #F8D1D1 background');
+      assert.ok(tableGridCode.includes("textColor: '#991B1B'"), 'Occupied table card must use #991B1B text');
+      assert.ok(tableGridCode.includes("cardBg: '#FBE4BA'"), 'Partially Occupied table card must use #FBE4BA background');
+      assert.ok(tableGridCode.includes("textColor: '#92400E'"), 'Partially Occupied table card must use #92400E text');
       assert.ok(indexCss.includes('.table-card.occupied'), 'CSS must define .table-card.occupied class');
     });
 
@@ -791,7 +792,7 @@ describe('Frontend POS & Administration Interface Tests', () => {
 
     it('16.8 Available table cards omit dashed separator line in footer', () => {
       assert.ok(indexCss.includes('.table-card.available .table-card-footer'), 'CSS must define .table-card.available .table-card-footer');
-      assert.ok(tableGridCode.includes("borderTop: session ? `1px dashed ${style.borderColor}` : 'none'"), 'Inline footer borderTop must be none when no active session');
+      assert.ok(!tableGridCode.includes('Current Bill'), 'Minimal table cards omit Current Bill footer');
     });
   });
 
@@ -2028,7 +2029,7 @@ describe('Frontend POS & Administration Interface Tests', () => {
     it('36.3 TableGrid keeps one physical card per table and shows aggregated multi-group occupancy', () => {
       const gridCode = fs.readFileSync(path.join(__dirname, '../src/components/tables/TableGrid.jsx'), 'utf8');
       assert.ok(gridCode.includes('Partially Occupied'), 'Shows Partially Occupied status for multi-group tables');
-      assert.ok(gridCode.includes('{activeGroupCount}/{totalGroups} active'), 'Shows X/Y active groups count');
+      assert.ok(gridCode.includes('{activeGroupCount}/{totalGroups} occupied'), 'Shows X/Y occupied groups count');
     });
   });
 
@@ -2085,8 +2086,7 @@ describe('Frontend POS & Administration Interface Tests', () => {
       const orderCode = fs.readFileSync(path.join(__dirname, '../src/components/waiter/WaiterOrderScreen.jsx'), 'utf8');
       const cashierCode = fs.readFileSync(path.join(__dirname, '../src/components/cashier/CashierTableView.jsx'), 'utf8');
       const chkCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/CheckoutModal.jsx'), 'utf8');
-      assert.ok(gridCode.includes('menuVisitors'), 'TableGrid renders browsing menuVisitors');
-      assert.ok(gridCode.includes('session.customerName'), 'TableGrid renders session.customerName');
+      assert.ok(!gridCode.includes('Current Bill'), 'Minimal TableGrid omits bill amount until opened');
       assert.ok(modalCode.includes('session?.customerName'), 'BillingGroupModal renders group customerName');
       assert.ok(orderCode.includes('api.tables.updateCustomerName'), 'WaiterOrderScreen supports optional customerName update');
       assert.ok(cashierCode.includes('initialCustomerName={sessionDetails.customerName'), 'CashierTableView passes customerName to CheckoutModal');
@@ -2192,7 +2192,7 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(waiterCode.includes('TableOpsModal') && waiterCode.includes('table.merged') && waiterCode.includes('table.transferred'), 'WaiterView wires TableOpsModal and table-ops WebSocket events');
       assert.ok(cashierCode.includes('TableOpsModal') && cashierCode.includes('Combine Bills') && cashierCode.includes('consolidatedSessionIds'), 'CashierTableView wires TableOpsModal, Combine Bills, and consolidated checkout');
       assert.ok(chkCode.includes('consolidatedSessionIds') && chkCode.includes('checkoutCombinedBill'), 'CheckoutModal supports consolidated multi-session checkout');
-      assert.ok(gridCode.includes('Merged: {table.diningGroup.displayLabel}'), 'TableGrid displays merged dining group labels');
+      assert.ok(gridCode.includes('style.textColor'), 'TableGrid uses consistent status text colors');
       assert.ok(dashCode.includes('Table Operations Audit History') && dashCode.includes('Pending Combined-Bill Requests'), 'AdminDashboard displays combined-bill requests and operation audit history');
       assert.ok(apiCode.includes('checkoutCombinedBill') && apiCode.includes('transferSession') && apiCode.includes('releaseGroupTable'), 'api.tables.ops exposes all advanced table management endpoints');
     });

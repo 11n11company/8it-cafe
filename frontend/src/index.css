@@ -3560,18 +3560,22 @@ h1, h2, h3, h4 {
 }
 
 .table-card.available {
-  background-color: #9EE2B3;
-  border: 1.5px solid #80D49B;
+  background-color: #C9E4D1;
+  border: 1.5px solid #A9D4B6;
+  color: #125C32;
 }
 
-.table-card.occupied {
-  background-color: #FEE2E2;
-  border: 1.5px solid #FECACA;
+.table-card.partially_occupied {
+  background-color: #FBE4BA;
+  border: 1.5px solid #F3CC8A;
+  color: #92400E;
 }
 
+.table-card.occupied,
 .table-card.bill_requested {
-  background-color: #FEE2E2;
-  border: 1.5px solid #FECACA;
+  background-color: #F8D1D1;
+  border: 1.5px solid #EEB2B2;
+  color: #991B1B;
 }
 
 .table-card.order_pending {
