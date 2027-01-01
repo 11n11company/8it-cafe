@@ -119,12 +119,6 @@ describe('Phase 14: Integrated Inventory, Expenses, Supplier Credit & P&L Accept
   });
 
   it('2. Executes Phase 14 integrated purchase, sale COGS, credit expense, P&L & UPI settlement', async () => {
-    // Enable inventory tracking
-    await request(app)
-      .post('/api/v1/inventory/setup-activate')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ enabled: true });
-
     // Create Litre UOM
     const uomRes = await request(app)
       .post('/api/v1/inventory/uom')
@@ -193,6 +187,13 @@ describe('Phase 14: Integrated Inventory, Expenses, Supplier Credit & P&L Accept
         components: [{ inventoryItemId: milkId, quantity: 2, uomId: uomLitreId }]
       });
     assert.ok([200, 201].includes(recRes.status), `Expected recipe save 200/201, got ${recRes.status}: ${JSON.stringify(recRes.body)}`);
+
+    // Enable inventory tracking after UOM, ingredient, and recipe are configured
+    const setupRes = await request(app)
+      .post('/api/v1/inventory/setup-activate')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ enabled: true });
+    assert.equal(setupRes.status, 200, `setup-activate failed: ${JSON.stringify(setupRes.body)}`);
 
     // 6-8. Sell product for Rs.500 net sales (consuming 2L Milk = Rs.120 COGS)
     const invRes = await request(app)
