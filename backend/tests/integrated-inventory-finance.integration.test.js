@@ -184,10 +184,12 @@ describe('Phase 14: Integrated Inventory, Expenses, Supplier Credit & P&L Accept
     );
 
     const recRes = await request(app)
-      .post(`/api/v1/inventory/recipes/${productId}`)
+      .post('/api/v1/inventory/recipes/save')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
+        productId,
         yieldQuantity: 1,
+        activateImmediately: true,
         components: [{ inventoryItemId: milkId, quantity: 2, uomId: uomLitreId }]
       });
     assert.ok([200, 201].includes(recRes.status), `Expected recipe save 200/201, got ${recRes.status}: ${JSON.stringify(recRes.body)}`);
