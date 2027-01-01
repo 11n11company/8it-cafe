@@ -2094,6 +2094,24 @@ async function listIngredientConversions(companyId, inventoryItemId) {
   }
 }
 
+async function listAllIngredientConversions(companyId) {
+  const res = await pool.query(
+    `SELECT c.id, c.inventory_item_id, c.from_uom_id, c.to_uom_id, c.to_conversion_id,
+            c.conversion_factor AS factor, c.label, c.is_active,
+            fu.code AS from_uom_code, fu.name AS from_uom_name,
+            tu.code AS to_uom_code, tu.name AS to_uom_name,
+            i.uom_id AS base_uom_id
+     FROM ingredient_unit_conversions c
+     JOIN inventory_items i ON c.inventory_item_id = i.id
+     JOIN units_of_measurement fu ON c.from_uom_id = fu.id
+     JOIN units_of_measurement tu ON c.to_uom_id = tu.id
+     WHERE c.company_id = $1 AND c.is_active = TRUE
+     ORDER BY c.created_at ASC`,
+    [companyId]
+  );
+  return res.rows;
+}
+
 async function createIngredientConversion(companyId, userId, inventoryItemId, payload) {
   const { fromUomId, toUomId, toConversionId, conversionFactor, label, isPurchaseDefault, isRecipeDefault } = payload;
 
@@ -2516,6 +2534,7 @@ module.exports = {
   updateInventoryItem,
   toggleInventoryItemActive,
   listIngredientConversions,
+  listAllIngredientConversions,
   createIngredientConversion,
   updateIngredientConversion,
   deleteIngredientConversion,

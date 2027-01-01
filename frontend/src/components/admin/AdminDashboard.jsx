@@ -9,6 +9,7 @@ import { HybridSyncAdmin } from './HybridSyncAdmin';
 import { TaxAdmin } from './TaxAdmin';
 import { UserAdmin } from './UserAdmin';
 import { InventoryAdmin } from './InventoryAdmin';
+import { SuppliersAdmin } from './SuppliersAdmin';
 import { ExpenseAdmin } from './ExpenseAdmin';
 import { PrinterAgentAdmin } from './PrinterAgentAdmin';
 import { TableGrid } from '../tables/TableGrid';
@@ -2519,7 +2520,7 @@ export function AdminDashboard({ onOpenSwitchCashier }) {
           {activeTab === 'measurement_units' && <InventoryAdmin initialSubTab="units" />}
           {activeTab === 'ingredients' && <InventoryAdmin initialSubTab="items" />}
           {activeTab === 'recipes_sop' && <InventoryAdmin initialSubTab="recipes" />}
-          {activeTab === 'suppliers' && <InventoryAdmin initialSubTab="suppliers" />}
+          {activeTab === 'suppliers' && <SuppliersAdmin />}
           {activeTab === 'stock_purchases' && <InventoryAdmin initialSubTab="purchases" />}
           {activeTab === 'stock_count' && <InventoryAdmin initialSubTab="counts" />}
           {activeTab === 'stock_movements' && <InventoryAdmin initialSubTab="adjustments" />}

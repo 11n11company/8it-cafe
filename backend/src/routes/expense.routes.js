@@ -4,6 +4,8 @@
 
 const express = require('express');
 const expenseService = require('../services/expense.service');
+const { publishEventBestEffort } = require('../services/realtime-events.service');
+const { pool } = require('../config/database');
 const { authenticate, createAuthMiddleware } = require('../middleware/authenticate');
 const { authorizeRoles } = require('../middleware/authorize');
 
@@ -53,14 +55,13 @@ function createExpenseRouter(options = {}) {
     return next(err);
   };
 
-  // Categories (Admin configures; Cashier reads active cashier-allowed categories)
+  // Categories (Admin configures; Cashier reads all active categories and can create inline)
   router.get('/categories', authenticate, authorizeRoles('ADMIN', 'STORE_MANAGER', 'CASHIER'), async (req, res, next) => {
     try {
       const roleCode = typeof req.user.role === 'object' ? (req.user.role.code || req.user.role.name) : req.user.role;
       const filters = { ...req.query };
       if (String(roleCode).toUpperCase() === 'CASHIER') {
         filters.activeOnly = true;
-        filters.cashierAllowed = true;
       }
       const data = await expenseService.listExpenseCategories(req.tenant.companyId, filters);
       return res.status(200).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
@@ -69,9 +70,20 @@ function createExpenseRouter(options = {}) {
     }
   });
 
-  router.post('/categories', authenticate, authorizeRoles('ADMIN', 'STORE_MANAGER'), async (req, res, next) => {
+  router.post('/categories', authenticate, authorizeRoles('ADMIN', 'STORE_MANAGER', 'CASHIER'), async (req, res, next) => {
     try {
-      const data = await expenseService.createExpenseCategory(req.tenant.companyId, req.user.id, req.body);
+      const payload = { ...req.body };
+      if (!payload.code && payload.name) {
+        payload.code = String(payload.name).trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 32) || `CAT_${Date.now().toString(36).toUpperCase()}`;
+      }
+      const data = await expenseService.createExpenseCategory(req.tenant.companyId, req.user.id, payload);
+      await publishEventBestEffort(pool, {
+        companyId: req.tenant.companyId,
+        eventType: 'expense.updated',
+        aggregateType: 'expense_category',
+        aggregateId: data.id,
+        payload: { action: 'category_created', categoryId: data.id }
+      });
       return res.status(201).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
     } catch (err) {
       return handleErr(res, err, next, req.id || null);
@@ -81,6 +93,13 @@ function createExpenseRouter(options = {}) {
   router.patch('/categories/:id', authenticate, authorizeRoles('ADMIN', 'STORE_MANAGER'), async (req, res, next) => {
     try {
       const data = await expenseService.updateExpenseCategory(req.tenant.companyId, req.params.id, req.body);
+      await publishEventBestEffort(pool, {
+        companyId: req.tenant.companyId,
+        eventType: 'expense.updated',
+        aggregateType: 'expense_category',
+        aggregateId: req.params.id,
+        payload: { action: 'category_updated', categoryId: req.params.id }
+      });
       return res.status(200).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
     } catch (err) {
       return handleErr(res, err, next, req.id || null);
@@ -99,11 +118,7 @@ function createExpenseRouter(options = {}) {
   // Dashboard & Reports
   router.get('/dashboard', authenticate, authorizeRoles('ADMIN', 'STORE_MANAGER', 'CASHIER'), async (req, res, next) => {
     try {
-      const roleCode = typeof req.user.role === 'object' ? (req.user.role.code || req.user.role.name) : req.user.role;
       const filters = { ...req.query };
-      if (String(roleCode).toUpperCase() === 'CASHIER') {
-        filters.recordedBy = req.user.id;
-      }
       const data = await expenseService.getExpenseDashboardAndReport(req.tenant.companyId, filters);
       return res.status(200).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
     } catch (err) {
@@ -145,6 +160,13 @@ function createExpenseRouter(options = {}) {
       const roleCode = typeof req.user.role === 'object' ? (req.user.role.code || req.user.role.name) : req.user.role;
       const idempotencyKey = req.headers['x-idempotency-key'] || req.body?.idempotencyKey || null;
       const data = await expenseService.createExpense(req.tenant.companyId, req.user.id, roleCode, req.body, idempotencyKey);
+      await publishEventBestEffort(pool, {
+        companyId: req.tenant.companyId,
+        eventType: 'expense.updated',
+        aggregateType: 'expense',
+        aggregateId: data.id,
+        payload: { action: 'expense_created', expenseId: data.id }
+      });
       return res.status(201).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
     } catch (err) {
       return handleErr(res, err, next, req.id || null);
@@ -174,6 +196,13 @@ function createExpenseRouter(options = {}) {
     try {
       const idempotencyKey = req.headers['x-idempotency-key'] || req.body?.idempotencyKey || null;
       const data = await expenseService.recordExpensePayment(req.tenant.companyId, req.user.id, req.params.id, req.body, idempotencyKey);
+      await publishEventBestEffort(pool, {
+        companyId: req.tenant.companyId,
+        eventType: 'expense.updated',
+        aggregateType: 'expense',
+        aggregateId: req.params.id,
+        payload: { action: 'expense_payment_recorded', expenseId: req.params.id }
+      });
       return res.status(201).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
     } catch (err) {
       return handleErr(res, err, next, req.id || null);

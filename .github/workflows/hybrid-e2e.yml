@@ -3,7 +3,7 @@ name: Hybrid Offline POS E2E (PostgreSQL + Android Gateway)
 on:
   workflow_dispatch:
   push:
-    branches: [feat/android-hybrid-offline-gateway, feat/seamless-hybrid-pos, feat/online-first-backup, feat/seamless-mode-switch]
+    branches: [feat/android-hybrid-offline-gateway, feat/seamless-hybrid-pos, feat/online-first-backup, feat/seamless-mode-switch, feat/integrated-inventory-finance]
 
 jobs:
   backend-and-kotlin-postgres-e2e:
@@ -98,6 +98,15 @@ jobs:
         run: |
           mkdir -p reports
           node --test backend/tests/online-first-e2e.integration.test.js 2>&1 | tee reports/online-first-pg16.log
+      - name: Phase 14 Integrated Inventory, Expenses, Credit & P&L E2E (PostgreSQL 16)
+        env:
+          TEST_DATABASE_URL: postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_e2e_test
+          DATABASE_URL: postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_e2e_test
+          PGDATABASE: eightit_e2e_test
+        run: |
+          set -o pipefail
+          mkdir -p reports
+          node --test backend/tests/integrated-inventory-finance.integration.test.js backend/tests/supplier-management-e2e.integration.test.js 2>&1 | tee reports/phase14-pg16.log
       - name: Playwright Chromium real browser E2E (Real PG + Node + React)
         env:
           TEST_DATABASE_URL: postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_e2e_test

@@ -2715,6 +2715,11 @@ async function getProfitabilityReport(companyId, options = {}) {
       `SELECT COALESCE(SUM(total_amount), 0.00)::numeric(14,2) AS po_received
        FROM stock_purchases WHERE company_id = $1 AND status = 'RECEIVED' AND purchase_date >= $2::date AND purchase_date <= $3::date`,
       [companyId, startDateStr, endDateStr]
+    ),
+    pool.query(
+      `SELECT COALESCE(SUM(GREATEST(total_amount - paid_amount, 0)), 0.00)::numeric(14,2) AS sup_outstanding
+       FROM stock_purchases WHERE company_id = $1 AND status != 'CANCELLED'`,
+      [companyId]
     )
   ]);
 
@@ -2764,7 +2769,7 @@ async function getProfitabilityReport(companyId, options = {}) {
     expSumRes,
     expClassRes,
     expCatRes,
-    [colRes, refRes, expPayRes, supPayRes, poRes],
+    [colRes, refRes, expPayRes, supPayRes, poRes, supOutRes],
     prodRes
   ] = await Promise.all([
     salesQuery,
@@ -2841,6 +2846,7 @@ async function getProfitabilityReport(companyId, options = {}) {
   const cashOutflowExpenses = round2(expPayRes.rows[0]?.exp_paid || 0);
   const cashOutflowSuppliers = round2(supPayRes.rows[0]?.sup_paid || 0);
   const inventoryPurchasesReceived = round2(poRes.rows[0]?.po_received || 0);
+  const supplierOutstandingTotal = round2(supOutRes.rows[0]?.sup_outstanding || 0);
   const netCashFlow = round2(cashInflowSales - cashOutflowExpenses - cashOutflowSuppliers);
 
   return {
@@ -2862,6 +2868,7 @@ async function getProfitabilityReport(companyId, options = {}) {
       operatingExpensesTotal: operatingExpensesTotal.toFixed(2),
       expensePaidTotal: round2(es.total_paid_expenses).toFixed(2),
       expenseUnpaidTotal: round2(es.total_unpaid_expenses).toFixed(2),
+      supplierOutstandingTotal: supplierOutstandingTotal.toFixed(2),
       approvedExpenseCount: Number(es.approved_count || 0),
       estimatedOperatingProfit: estimatedOperatingProfit.toFixed(2),
       estimatedOperatingMarginPct: estimatedOperatingMarginPct.toFixed(2),
