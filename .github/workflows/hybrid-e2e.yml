@@ -104,6 +104,7 @@ jobs:
           DATABASE_URL: postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_e2e_test
           PGDATABASE: eightit_e2e_test
         run: |
+          set -o pipefail
           npm install --no-save playwright
           npx playwright install --with-deps chromium
           node backend/scripts/run-playwright-online-first-e2e.js 2>&1 | tee reports/playwright-e2e.log

@@ -105,10 +105,10 @@ async function main() {
     await pool.query(
       `INSERT INTO products (id, company_id, brand_id, category_id, tax_rate_id, sku, name, base_price, is_tax_inclusive, is_active)
        VALUES
-         ($1, $5, $6, $7, $8, $9, 'Cold Coffee', 120.00, TRUE, TRUE),
-         ($2, $5, $6, $7, $8, $10, 'Caffe Latte', 160.00, TRUE, TRUE),
-         ($3, $5, $6, $7, $8, $11, 'Classic Belgian Fudge Brownie', 150.00, TRUE, TRUE)`,
-      [coffeeId, latteId, brownieId, companyId, companyId, brandId, catId, taxId, `PW-COF-${suffix}`, `PW-LAT-${suffix}`, `PW-BRW-${suffix}`]
+         ($1, $4, $5, $6, $7, $8, 'Cold Coffee', 120.00, TRUE, TRUE),
+         ($2, $4, $5, $6, $7, $9, 'Caffe Latte', 160.00, TRUE, TRUE),
+         ($3, $4, $5, $6, $7, $10, 'Classic Belgian Fudge Brownie', 150.00, TRUE, TRUE)`,
+      [coffeeId, latteId, brownieId, companyId, brandId, catId, taxId, `PW-COF-${suffix}`, `PW-LAT-${suffix}`, `PW-BRW-${suffix}`]
     );
     await pool.query(
       `INSERT INTO digital_menu_items (company_id, product_id, is_visible, is_in_stock, display_order)
