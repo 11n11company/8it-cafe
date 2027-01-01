@@ -562,8 +562,9 @@ input[type="radio"] { accent-color: var(--color-primary); width: 18px; height: 1
 .saas-sidebar {
   width: var(--sidebar-width);
   padding: 20px 16px 16px;
-  background: var(--color-surface);
-  border-right: 1px solid var(--color-border);
+  background: #1D342E;
+  color: #FFFFFF;
+  border-right: 1px solid #2C4C3F;
 }
 .saas-sidebar-brand {
   display: flex;
@@ -981,15 +982,17 @@ input[type="radio"] { accent-color: var(--color-primary); width: 18px; height: 1
 @media (max-width: 1100px) { .saas-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* Sidebar (reference) */
-.saas-sidebar { padding: 20px; }
+.saas-sidebar { padding: 20px; background: #1D342E; color: #FFFFFF; }
 .saas-sidebar-brand { padding: 0 0 20px; }
-.saas-sidebar-brand-name { font-family: var(--font-ui); font-size: 1.25rem; font-weight: 700; color: var(--color-primary); }
-.saas-nav-header { font-size: 11px; font-weight: 600; color: var(--color-text-subtle); letter-spacing: 0.06em; }
-.saas-nav-item { font-family: var(--font-body); font-weight: 500; color: var(--color-text); gap: 12px; }
-.saas-nav-item.active { font-weight: 600; }
-.saas-nav-icon { display: inline-flex; align-items: center; justify-content: center; width: 20px; color: var(--color-icon); filter: none; opacity: 1; }
-.saas-nav-item.active .saas-nav-icon { color: var(--color-heading); filter: none; }
-.saas-badge-counter { background: var(--color-warning); }
+.saas-sidebar-brand-name { font-family: var(--font-ui); font-size: 1.25rem; font-weight: 700; color: #FFFFFF; }
+.saas-nav-header { font-size: 11px; font-weight: 700; color: rgba(229, 243, 233, 0.58); letter-spacing: 0.06em; text-transform: uppercase; }
+.saas-nav-item { font-family: var(--font-body); font-weight: 500; color: rgba(255, 255, 255, 0.84); gap: 12px; border-radius: 10px; }
+.saas-nav-item:hover { background: #2C4C3F; color: #FFFFFF; }
+.saas-nav-item.active { font-weight: 700; background: #E5F3E9; color: #125C32; }
+.saas-nav-icon { display: inline-flex; align-items: center; justify-content: center; width: 20px; color: rgba(229, 243, 233, 0.78); filter: none; opacity: 1; }
+.saas-nav-item:hover .saas-nav-icon { color: #FFFFFF; }
+.saas-nav-item.active .saas-nav-icon { color: #125C32; filter: none; }
+.saas-badge-counter { background: #FFF4E0; color: #92400E; }
 
 /* Icons everywhere */
 .ui-icon { width: var(--icon-size); height: var(--icon-size); flex-shrink: 0; stroke-width: 1.75; }
@@ -2127,4 +2130,58 @@ html.app-pseudo-fullscreen .waiter-app-shell {
   .rpt-kpi-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* --------------------------------------------------------------------------
+   24. Forest Green & Soft Cream Polish + Tabular Numerals
+   -------------------------------------------------------------------------- */
+.ui-table td,
+.ui-table th,
+.saas-kpi-value,
+.kpi-value,
+.amount-val,
+.cart-total-val,
+.summary-val {
+  font-variant-numeric: tabular-nums;
+}
+
+.saas-topbar {
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.saas-sidebar-brand-name,
+.saas-brand-title,
+.saas-sidebar-footer .saas-user-name {
+  color: #FFFFFF;
+}
+
+.saas-sidebar-footer .saas-user-role {
+  color: rgba(229, 243, 233, 0.72);
+}
+
+.saas-sidebar-footer {
+  border-top-color: rgba(255, 255, 255, 0.14);
+}
+
+.saas-sidebar-toggle-btn,
+.saas-sidebar-close-btn {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #FFFFFF;
+}
+
+.saas-sidebar-toggle-btn:hover,
+.saas-sidebar-close-btn:hover {
+  background: #2C4C3F;
+  border-color: #E5F3E9;
+  color: #FFFFFF;
+}
+
+.ui-card,
+.saas-kpi-card,
+.saas-card,
+.pos-cart-panel,
+.table-card {
+  border-color: var(--color-border);
 }
