@@ -10,6 +10,7 @@ import { WaiterIncomingOrdersModal } from './WaiterIncomingOrdersModal';
 import { WaiterServiceCallsModal } from './WaiterServiceCallsModal';
 import { useFullscreen } from '../../hooks/useFullscreen';
 import { GatewayStatusBadge } from '../common/GatewayStatusBadge';
+import { LiveClock } from '../common/LiveClock';
 import { Maximize, Minimize, Bell, BellRing } from 'lucide-react';
 
 function playSoftServiceChime() {
@@ -59,25 +60,7 @@ export function WaiterView() {
   const [seatingLoading, setSeatingLoading] = useState(false);
   const [seatingError, setSeatingError] = useState(null);
 
-  // Live IST Clock
-  const [currentTime, setCurrentTime] = useState('');
-  useEffect(() => {
-    const updateTime = () => {
-      const now = new Date();
-      setCurrentTime(
-        now.toLocaleTimeString('en-IN', {
-          timeZone: 'Asia/Kolkata',
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hour12: true
-        })
-      );
-    };
-    updateTime();
-    const interval = setInterval(updateTime, 1000);
-    return () => clearInterval(interval);
-  }, []);
+  // Live IST Clock isolated in LiveClock component to prevent 1s WaiterView re-renders
 
   // Fetch all 10 tables
   const fetchTables = useCallback(async (reqOpts = {}) => {
@@ -327,7 +310,7 @@ export function WaiterView() {
         </div>
 
         <div className="header-center-info">
-          <span className="live-clock">{currentTime || '12:00:00 PM'} (IST)</span>
+          <span className="live-clock"><LiveClock suffix=" (IST)" /></span>
         </div>
 
         <div className="header-user-wrap">

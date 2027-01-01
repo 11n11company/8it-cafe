@@ -2,12 +2,12 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { Badge } from '../common/Badge';
 import { GatewayStatusBadge } from '../common/GatewayStatusBadge';
+import { LiveClock } from '../common/LiveClock';
 import { useFullscreen } from '../../hooks/useFullscreen';
 import { Banknote, BarChart3, ExternalLink, LogOut, Maximize, Minimize, Package, ReceiptText, Settings, ShoppingCart, Users, UtensilsCrossed } from 'lucide-react';
 
 export function Header({ currentView, setView, onOpenSwitchCashier, onOpenInvoices, onOpenParcelOrders }) {
   const { user, company, role, hasPermission, hasRole, logout } = useAuth();
-  const [currentTime, setCurrentTime] = useState('');
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const { isFullscreen, toggleFullscreen } = useFullscreen();
   const menuRef = useRef(null);
@@ -33,24 +33,6 @@ export function Header({ currentView, setView, onOpenSwitchCashier, onOpenInvoic
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [isMenuOpen]);
-
-  useEffect(() => {
-    const updateTime = () => {
-      const now = new Date();
-      setCurrentTime(
-        now.toLocaleTimeString('en-IN', {
-          timeZone: 'Asia/Kolkata',
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hour12: true
-        })
-      );
-    };
-    updateTime();
-    const interval = setInterval(updateTime, 1000);
-    return () => clearInterval(interval);
-  }, []);
 
   const canAccessAdmin = hasRole('ADMIN', 'STORE_MANAGER');
   const canAccessReports = hasPermission('report:view');
@@ -181,7 +163,7 @@ export function Header({ currentView, setView, onOpenSwitchCashier, onOpenInvoic
         </button>
 
         <div className="header-clock" title="Indian Standard Time (IST)">
-          {currentTime || '--:--:--'}
+          <LiveClock />
         </div>
 
         {/* Cashier Profile Pill with Clickable Dropdown Menu */}

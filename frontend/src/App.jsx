@@ -3,15 +3,22 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { RealtimeProvider } from './context/RealtimeContext';
 import { LoginScreen } from './components/auth/LoginScreen';
 import { Header } from './components/layout/Header';
-import { POSScreen } from './components/pos/POSScreen';
-import { WaiterView } from './components/waiter/WaiterView';
-import { CashierTableView } from './components/cashier/CashierTableView';
 import { CashierSwitchModal } from './components/pos/CashierSwitchModal';
 import { InvoiceHistoryModal } from './components/pos/InvoiceHistoryModal';
 import { ReceiptModal } from './components/pos/ReceiptModal';
 import PwaNotificationBanner from './components/common/PwaNotificationBanner';
 import { NetworkStatusBanner } from './components/common/NetworkStatusBanner';
 import { PrintFailureBanner } from './components/common/PrintFailureBanner';
+
+const POSScreen = React.lazy(() =>
+  import('./components/pos/POSScreen').then((m) => ({ default: m.POSScreen }))
+);
+const WaiterView = React.lazy(() =>
+  import('./components/waiter/WaiterView').then((m) => ({ default: m.WaiterView }))
+);
+const CashierTableView = React.lazy(() =>
+  import('./components/cashier/CashierTableView').then((m) => ({ default: m.CashierTableView }))
+);
 
 const AdminDashboard = React.lazy(() =>
   import('./components/admin/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))

@@ -8,6 +8,7 @@ const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { config } = require('./config/env');
 const logger = require('./utils/logger');
 const { createHealthRouter } = require('./routes/health.routes');
@@ -57,6 +58,29 @@ function createApp(options = {}) {
     ? options.trustProxy
     : config.trustProxy;
   app.set('trust proxy', trustProxySetting);
+
+  // Lightweight gzip compression for JSON API responses >= 1024 bytes
+  app.use((req, res, next) => {
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    if (!acceptEnc.includes('gzip') || req.method === 'HEAD') return next();
+    const origJson = res.json.bind(res);
+    res.json = (body) => {
+      try {
+        const jsonStr = JSON.stringify(body);
+        if (!jsonStr || jsonStr.length < 1024 || res.headersSent) {
+          return origJson(body);
+        }
+        const gz = zlib.gzipSync(Buffer.from(jsonStr, 'utf8'));
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        return res.send(gz);
+      } catch {
+        return origJson(body);
+      }
+    };
+    return next();
+  });
 
   // 1. Basic security headers via Helmet
   app.use(helmet({
