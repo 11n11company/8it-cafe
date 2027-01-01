@@ -329,5 +329,18 @@ describe('Online-First with Local Offline Backup — PostgreSQL Integration & Fa
       body: { billingGroupId, customerName: 'Post-Restore Guest' }
     });
     assert.equal(reopened.status, 201, JSON.stringify(reopened.json));
+
+    // Verify gateway-authenticated automatic recovery endpoint (LOCAL_FAILOVER -> POST /api/v1/sync/restore-cloud)
+    const fail2 = await apiJson('POST', `/api/v1/hybrid/outlets/${outletId}/failover-local`, {
+      token: adminToken,
+      body: { reason: 'AUTO_RECOVERY_TEST' }
+    });
+    assert.equal(fail2.status, 200);
+    const autoRestore = await apiJson('POST', '/api/v1/sync/restore-cloud', {
+      headers: gwHeaders,
+      body: { pendingOutboxCount: 0 }
+    });
+    assert.equal(autoRestore.status, 200, JSON.stringify(autoRestore.json));
+    assert.equal(autoRestore.json.data.authority_mode, 'CLOUD_PRIMARY');
   });
 });

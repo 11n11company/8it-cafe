@@ -287,7 +287,23 @@ class GatewayKtorServer(
                 post("/api/v1/gateway/failover-local") {
                     withAuthed(call) { user ->
                         AndroidPosSupport.requireRole(user, setOf("ADMIN", "CASHIER"))
-                        val (activated, reason) = AndroidPosSupport.activateLocalFailoverIfLeaseExpired(driver)
+                        val check = AndroidPosSupport.evaluateLeaseFailover(
+                            driver,
+                            lastUncertainHeartbeatSentMs = AndroidSyncWorker.lastUncertainHeartbeatSentMs,
+                            failoverLeaseSeconds = AndroidSyncWorker.lastKnownFailoverLeaseSeconds
+                        )
+                        if (!check.allowed) {
+                            throw GatewaySecurityException(
+                                "FAILOVER_WAIT_REQUIRED",
+                                409,
+                                "Safety lease active (${check.reason}). Wait ${check.remainingWaitSeconds}s."
+                            )
+                        }
+                        val (activated, reason) = AndroidPosSupport.activateLocalFailoverIfLeaseExpired(
+                            driver,
+                            lastUncertainHeartbeatSentMs = AndroidSyncWorker.lastUncertainHeartbeatSentMs,
+                            failoverLeaseSeconds = AndroidSyncWorker.lastKnownFailoverLeaseSeconds
+                        )
                         if (!activated) {
                             throw GatewaySecurityException("FAILOVER_DENIED", 409, "Local failover denied: $reason")
                         }
@@ -295,6 +311,20 @@ class GatewayKtorServer(
                             put("activated", true)
                             put("reason", reason)
                             put("authorityMode", "LOCAL_FAILOVER")
+                        }
+                    }
+                }
+
+                post("/api/v1/gateway/restore-online") {
+                    withAuthed(call) { user ->
+                        AndroidPosSupport.requireRole(user, setOf("ADMIN", "CASHIER"))
+                        GatewayForegroundService.triggerSyncNow()
+                        val gwRow = driver.query("SELECT authority_mode FROM gateway_state WHERE id = 1").firstOrNull()
+                        val pending = ((driver.query("SELECT COUNT(*) AS c FROM sync_outbox WHERE status IN ('PENDING','RETRY_REQUIRED')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+                        JSONObject().apply {
+                            put("syncTriggered", true)
+                            put("authorityMode", (gwRow?.get("authority_mode") as? String) ?: "CLOUD_PRIMARY")
+                            put("pendingOutboxCount", pending)
                         }
                     }
                 }
@@ -414,9 +444,22 @@ class GatewayKtorServer(
                         val invCount = ((driver.query("SELECT COUNT(*) AS c FROM invoices").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
                         val pendingPrints = ((driver.query("SELECT COUNT(*) AS c FROM print_jobs WHERE status IN ('PENDING','RETRY_WAIT','CLAIMED')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
                         val failedPrints = ((driver.query("SELECT COUNT(*) AS c FROM print_jobs WHERE status IN ('FAILED','UNCERTAIN')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+                        val gwState = driver.query("SELECT authority_mode, last_replica_seq, failover_lease_enabled, cloud_writer_lease_until FROM gateway_state WHERE id = 1").firstOrNull()
+                        val leaseCheck = AndroidPosSupport.evaluateLeaseFailover(
+                            driver,
+                            lastUncertainHeartbeatSentMs = AndroidSyncWorker.lastUncertainHeartbeatSentMs,
+                            failoverLeaseSeconds = AndroidSyncWorker.lastKnownFailoverLeaseSeconds
+                        )
                         JSONObject().apply {
                             put("pendingOutbox", pending)
                             put("pendingSyncOperations", pending)
+                            put("authorityMode", (gwState?.get("authority_mode") as? String) ?: "CLOUD_PRIMARY")
+                            put("lastReplicaSeq", (gwState?.get("last_replica_seq") as? Number)?.toLong() ?: 0L)
+                            put("failoverLeaseEnabled", ((gwState?.get("failover_lease_enabled") as? Number)?.toInt() ?: 0) != 0)
+                            put("cloudWriterLeaseUntil", gwState?.get("cloud_writer_lease_until") ?: JSONObject.NULL)
+                            put("canFailoverNow", leaseCheck.allowed)
+                            put("failoverReason", leaseCheck.reason)
+                            put("remainingLeaseWaitSeconds", leaseCheck.remainingWaitSeconds)
                             put("cloudConnectivity", GatewayForegroundService.isCloudReachable)
                             put("cloudWebSocketConnected", GatewayForegroundService.isCloudWsConnected)
                             put("localDatabaseAvailable", true)

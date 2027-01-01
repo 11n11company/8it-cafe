@@ -255,6 +255,16 @@ class OnlineFirstReplicaAndLeaseTest {
             assertEquals("gw-1", ctx.gatewayId)
             val mode = driver.query("SELECT authority_mode FROM gateway_state WHERE id = 1").first()["authority_mode"]
             assertEquals("LOCAL_FAILOVER", mode)
+
+            // Verify evaluateLeaseFailover reports positive remainingWaitSeconds while lease active
+            driver.exec(
+                "UPDATE gateway_state SET authority_mode = 'CLOUD_PRIMARY', cloud_writer_lease_until = ? WHERE id = 1",
+                arrayOf(Instant.ofEpochMilli(nowMs + 40_000L).toString())
+            )
+            val eval = AndroidPosSupport.evaluateLeaseFailover(driver, nowMs = nowMs)
+            assertFalse(eval.allowed)
+            assertEquals("CLOUD_LEASE_STILL_ACTIVE", eval.reason)
+            assertTrue(eval.remainingWaitSeconds in 40L..46L)
         } finally {
             driver.close()
             dbFile.delete()

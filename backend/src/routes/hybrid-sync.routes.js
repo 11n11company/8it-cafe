@@ -532,7 +532,7 @@ function createSyncRouter(options = {}) {
       const data = await fetchReplicaDelta(
         {
           gateway: req.gateway,
-          sinceSeq: Number(req.query.sinceSeq || 0),
+          sinceSeq: Number(req.query.sinceSeq ?? req.query.since_seq ?? 0),
           limit: Number(req.query.limit || 100)
         },
         dbPool
@@ -547,7 +547,26 @@ function createSyncRouter(options = {}) {
     try {
       const { ackReplicaDelta } = require('../services/replica-delta.service');
       const data = await ackReplicaDelta(
-        { gateway: req.gateway, lastReplicaSeq: Number(req.body?.lastReplicaSeq || 0) },
+        { gateway: req.gateway, lastReplicaSeq: Number(req.body?.lastReplicaSeq ?? req.body?.lastAppliedSeq ?? 0) },
+        dbPool
+      );
+      res.json({ success: true, data });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
+  // Gateway-authenticated automatic recovery back to CLOUD_PRIMARY once outbox is empty
+  router.post('/restore-cloud', requireGatewayAuth, async (req, res, next) => {
+    try {
+      const { transitionToCloudPrimary } = require('../services/hybrid-gateway.service');
+      const data = await transitionToCloudPrimary(
+        {
+          companyId: req.gateway.companyId,
+          outletId: req.gateway.outletId,
+          actorUserId: null,
+          gatewayReportedPendingOutbox: req.body?.pendingOutboxCount ?? 0
+        },
         dbPool
       );
       res.json({ success: true, data });

@@ -30,6 +30,11 @@ class AndroidSyncWorker(
     private val cloudClient: AndroidCloudSyncClient,
     private val onConfigUpdated: (suspend (newVersion: Long) -> Unit)? = null
 ) {
+    companion object {
+        @Volatile var lastUncertainHeartbeatSentMs: Long = 0L
+        @Volatile var lastKnownFailoverLeaseSeconds: Long = 180L
+    }
+
     private val importer = CloudBootstrapImporter(driver)
 
     suspend fun syncOnce(creds: GatewayCloudCredentials): SyncCycleResult {
@@ -42,19 +47,29 @@ class AndroidSyncWorker(
         var lastReplicaSeq = (gwRow["last_replica_seq"] as? Number)?.toLong() ?: 0L
         var failoverLeaseActive = ((gwRow["failover_lease_enabled"] as? Number)?.toInt() ?: 0) != 0
 
+        val hbStartedMs = System.currentTimeMillis()
         val heartbeatData = try {
-            cloudClient.heartbeat(creds)
+            val hb = cloudClient.heartbeat(creds)
+            lastUncertainHeartbeatSentMs = 0L
+            hb
         } catch (e: CloudSyncHttpException) {
+            lastUncertainHeartbeatSentMs = 0L
             if (e.statusCode in setOf(401, 403, 409)) {
                 return SyncCycleResult(cloudReachable = true, conflictError = "${e.errorCode}: ${e.message}")
             }
             return SyncCycleResult(cloudReachable = e.statusCode < 500, transientError = e.message)
         } catch (e: Exception) {
+            if (lastUncertainHeartbeatSentMs == 0L) {
+                lastUncertainHeartbeatSentMs = hbStartedMs
+            }
             return SyncCycleResult(cloudReachable = false, transientError = e.message)
         }
 
         // Persist clock offset & cloud writer lease metadata from heartbeat
         try {
+            if (heartbeatData.has("failoverLeaseSeconds")) {
+                lastKnownFailoverLeaseSeconds = heartbeatData.optLong("failoverLeaseSeconds", 180L).coerceIn(60L, 900L)
+            }
             val serverTimeStr = heartbeatData.optString("serverTime", "").trim()
             val clockOffsetMs = if (serverTimeStr.isNotBlank()) {
                 runCatching { Instant.parse(serverTimeStr).toEpochMilli() - System.currentTimeMillis() }.getOrDefault(0L)
@@ -668,6 +683,29 @@ class AndroidSyncWorker(
             "SELECT COUNT(*) AS cnt FROM sync_outbox WHERE company_id = ? AND status IN ('PENDING','RETRY_REQUIRED')",
             arrayOf(creds.companyId)
         ).firstOrNull()?.get("cnt") as? Number)?.toInt() ?: 0
+        val conflictOutboxRemaining = (driver.query(
+            "SELECT COUNT(*) AS cnt FROM sync_outbox WHERE company_id = ? AND status = 'CONFLICT'",
+            arrayOf(creds.companyId)
+        ).firstOrNull()?.get("cnt") as? Number)?.toInt() ?: 0
+
+        // Automatic online recovery: once all offline outbox items are pushed & acknowledged with zero conflicts,
+        // automatically restore CLOUD_PRIMARY on Railway and local SQLite.
+        if (localAuthorityMode == "LOCAL_FAILOVER" && pendingOutboxRemaining == 0 && conflictOutboxRemaining == 0) {
+            try {
+                val restoreResp = cloudClient.restoreCloudPrimaryViaGateway(creds, 0)
+                val restoredMode = restoreResp.optString("authority_mode", restoreResp.optString("authorityMode", "CLOUD_PRIMARY"))
+                val restoredGen = restoreResp.optLong("active_authority_generation", restoreResp.optLong("authorityGeneration", authorityGeneration))
+                if (restoredMode == "CLOUD_PRIMARY") {
+                    driver.exec(
+                        "UPDATE gateway_state SET authority_mode = 'CLOUD_PRIMARY', authority_generation = MAX(authority_generation, ?), updated_at = ? WHERE id = 1",
+                        arrayOf(restoredGen, Instant.now().toString())
+                    )
+                    localAuthorityMode = "CLOUD_PRIMARY"
+                }
+            } catch (_: Exception) {
+                // Keep LOCAL_FAILOVER if cloud restore preconditions aren't yet met
+            }
+        }
         val remoteReplicaSeq = if (heartbeatData.has("latestReplicaSeq")) heartbeatData.optLong("latestReplicaSeq", -1L) else -1L
         val shouldPullReplica = pendingOutboxRemaining == 0 &&
             (remoteReplicaSeq < 0L || remoteReplicaSeq > lastReplicaSeq)

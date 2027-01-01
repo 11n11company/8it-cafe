@@ -591,7 +591,9 @@ export const api = {
   },
 
   gateway: {
-    getDiagnostics: () => request('/gateway/diagnostics', { noRetry: true })
+    getDiagnostics: () => request('/gateway/diagnostics', { noRetry: true }),
+    failoverLocal: () => request('/gateway/failover-local', { method: 'POST', noRetry: true }),
+    restoreOnline: () => request('/gateway/restore-online', { method: 'POST', noRetry: true })
   },
 
   hybrid: {
