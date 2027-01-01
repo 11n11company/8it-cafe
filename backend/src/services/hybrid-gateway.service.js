@@ -1044,7 +1044,7 @@ async function configureFailoverLease({ companyId, outletId, enabled, leaseSecon
          failover_lease_seconds = $4,
          cloud_writer_lease_until = CASE
            WHEN $3 = TRUE AND authority_mode = 'CLOUD_PRIMARY'
-           THEN clock_timestamp() + ($4 || ' seconds')::interval
+           THEN clock_timestamp() + make_interval(secs => $4::int)
            ELSE NULL
          END,
          updated_at = clock_timestamp()
