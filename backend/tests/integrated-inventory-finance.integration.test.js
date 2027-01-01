@@ -72,11 +72,11 @@ describe('Phase 14: Integrated Inventory, Expenses, Supplier Credit & P&L Accept
 
     const aLogin = await request(app).post('/api/v1/auth/login').send({ username: adminUsername, password: 'TestPass123!' });
     assert.equal(aLogin.status, 200);
-    adminToken = aLogin.body.data.accessToken;
+    adminToken = aLogin.body.data.token;
 
     const cLogin = await request(app).post('/api/v1/auth/login').send({ username: cashierUsername, password: 'TestPass123!' });
     assert.equal(cLogin.status, 200);
-    cashierToken = cLogin.body.data.accessToken;
+    cashierToken = cLogin.body.data.token;
 
     // Open cashier shift for POS cash drawer tracking
     const shRes = await pool.query(
