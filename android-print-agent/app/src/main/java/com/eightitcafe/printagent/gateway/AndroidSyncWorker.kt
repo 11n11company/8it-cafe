@@ -33,6 +33,7 @@ class AndroidSyncWorker(
     companion object {
         @Volatile var lastUncertainHeartbeatSentMs: Long = 0L
         @Volatile var lastKnownFailoverLeaseSeconds: Long = 180L
+        @Volatile var lastKnownFailoverLeaseEnabled: Boolean = false
     }
 
     private val importer = CloudBootstrapImporter(driver)
@@ -68,7 +69,7 @@ class AndroidSyncWorker(
         // Persist clock offset & cloud writer lease metadata from heartbeat
         try {
             if (heartbeatData.has("failoverLeaseSeconds")) {
-                lastKnownFailoverLeaseSeconds = heartbeatData.optLong("failoverLeaseSeconds", 180L).coerceIn(60L, 900L)
+                lastKnownFailoverLeaseSeconds = heartbeatData.optLong("failoverLeaseSeconds", 180L).coerceIn(20L, 900L)
             }
             val serverTimeStr = heartbeatData.optString("serverTime", "").trim()
             val clockOffsetMs = if (serverTimeStr.isNotBlank()) {
@@ -77,6 +78,7 @@ class AndroidSyncWorker(
             val hasLeaseFlag = heartbeatData.has("failoverLeaseEnabled")
             val leaseFlagInt = if (heartbeatData.optBoolean("failoverLeaseEnabled", failoverLeaseActive)) 1 else 0
             if (hasLeaseFlag) failoverLeaseActive = leaseFlagInt == 1
+            lastKnownFailoverLeaseEnabled = failoverLeaseActive
             val leaseUntil = if (heartbeatData.has("cloudWriterLeaseUntil") && !heartbeatData.isNull("cloudWriterLeaseUntil")) {
                 heartbeatData.optString("cloudWriterLeaseUntil", "").ifBlank { null }
             } else null

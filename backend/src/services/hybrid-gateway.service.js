@@ -1037,7 +1037,7 @@ async function transitionToCloudPrimary({ companyId, outletId, actorUserId = nul
 async function configureFailoverLease({ companyId, outletId, enabled, leaseSeconds = 180, actorUserId = null }, dbPool = pool) {
   assertUuid(companyId, 'companyId');
   assertUuid(outletId, 'outletId');
-  const safeSec = Math.min(Math.max(Number(leaseSeconds || 180), 60), 900);
+  const safeSec = Math.min(Math.max(Number(leaseSeconds || 180), 20), 900);
   await dbPool.query(
     `UPDATE outlet_hybrid_configs
      SET failover_lease_enabled = $3,

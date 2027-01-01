@@ -290,13 +290,18 @@ class GatewayForegroundService : Service() {
                             else -> "Synced ${res.acknowledgedCount} ops, cfg v${res.configVersion}"
                         }
                         if (res.cloudReachable && res.transientError == null) {
+                            val connectedKeepaliveMs = if (AndroidSyncWorker.lastKnownFailoverLeaseEnabled) {
+                                (AndroidSyncWorker.lastKnownFailoverLeaseSeconds * 1000L / 2L).coerceIn(10_000L, 300_000L)
+                            } else {
+                                300_000L
+                            }
                             if (res.hadWork || res.pushedCount > 0 || res.attachmentsUploaded > 0) {
                                 consecutiveIdleCycles = 0
-                                backoffMs = if (isCloudWsConnected) 300_000L else 60_000L
+                                backoffMs = if (isCloudWsConnected) connectedKeepaliveMs else 60_000L
                             } else {
                                 consecutiveIdleCycles++
                                 backoffMs = when {
-                                    isCloudWsConnected -> 300_000L // WS-first: 5m lightweight keepalive
+                                    isCloudWsConnected -> connectedKeepaliveMs // WS-first: keepalive or half-lease renewal
                                     consecutiveIdleCycles >= 3 -> 120_000L
                                     else -> 60_000L
                                 }
