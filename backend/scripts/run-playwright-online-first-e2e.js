@@ -123,7 +123,11 @@ async function main() {
     );
     await pool.query(
       `INSERT INTO table_billing_groups (company_id, table_id, group_index, group_suffix, display_label, is_active)
-       VALUES ($1, $2, 1, 'A', 'Table 1A', TRUE), ($1, $2, 2, 'B', 'Table 1B', TRUE)`,
+       VALUES ($1, $2, 1, 'A', 'Table 1A', TRUE), ($1, $2, 2, 'B', 'Table 1B', TRUE)
+       ON CONFLICT (table_id, group_index) DO UPDATE
+       SET group_suffix = EXCLUDED.group_suffix,
+           display_label = EXCLUDED.display_label,
+           is_active = TRUE`,
       [companyId, tableId]
     );
 
