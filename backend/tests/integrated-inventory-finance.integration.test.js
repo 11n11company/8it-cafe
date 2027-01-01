@@ -80,9 +80,9 @@ describe('Phase 14: Integrated Inventory, Expenses, Supplier Credit & P&L Accept
 
     // Open cashier shift for POS cash drawer tracking
     const shRes = await pool.query(
-      `INSERT INTO cashier_shifts (company_id, outlet_id, cashier_id, opening_cash, status)
-       VALUES ($1, $2, $3, 1000.00, 'OPEN') RETURNING id`,
-      [companyId, outletId, cashierUserId]
+      `INSERT INTO cashier_shifts (company_id, cashier_id, opening_float, status)
+       VALUES ($1, $2, 1000.00, 'OPEN') RETURNING id`,
+      [companyId, cashierUserId]
     );
     shiftId = shRes.rows[0].id;
   });
