@@ -1,5 +1,7 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
 import {
   emitGatewayStatus,
   getPairedLocalGatewayUrl,
@@ -11,10 +13,13 @@ import { useRealtime, useRealtimeEvents } from '../../context/RealtimeContext';
 
 /**
  * Clickable local gateway & cloud synchronization status pill.
- * Displays exact authority/connectivity state and provides one-click
- * Switch to Local Mode / Switch Back to Online Mode controls.
+ * Displays exact authority/connectivity state across Cashier & Waiter interfaces.
+ * Only authorized roles (ADMIN, STORE_MANAGER, CASHIER) may switch authority modes;
+ * waiters see live status and local-gateway connection guidance during outages.
  */
 export function GatewayStatusBadge() {
+  const { hasRole } = useAuth();
+  const canSwitchMode = hasRole('ADMIN', 'STORE_MANAGER', 'CASHIER');
   const hasGateway = isSameOriginGateway() || Boolean(getPairedLocalGatewayUrl());
   const { isConnected: isRealtimeConnected } = useRealtime();
   const [diag, setDiag] = useState(null);
@@ -23,6 +28,9 @@ export function GatewayStatusBadge() {
   const [switching, setSwitching] = useState(false);
   const [switchMsg, setSwitchMsg] = useState('');
   const [waitSec, setWaitSec] = useState(0);
+  const [popoverPos, setPopoverPos] = useState({ top: 52, right: 16 });
+  const triggerRef = useRef(null);
+  const popoverRef = useRef(null);
   const [browserOnline, setBrowserOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine !== false : true
   );
@@ -106,28 +114,57 @@ export function GatewayStatusBadge() {
     return () => clearTimeout(t);
   }, [waitSec]);
 
-  if (!hasGateway) return null;
+  useEffect(() => {
+    if (!menuOpen || typeof window === 'undefined') return undefined;
+    const updatePos = () => {
+      if (!triggerRef.current) return;
+      const r = triggerRef.current.getBoundingClientRect();
+      setPopoverPos({
+        top: Math.max(8, Math.round(r.bottom + 8)),
+        right: Math.max(8, Math.round(window.innerWidth - r.right))
+      });
+    };
+    const onDocDown = (e) => {
+      const inTrig = triggerRef.current && triggerRef.current.contains(e.target);
+      const inPop = popoverRef.current && popoverRef.current.contains(e.target);
+      if (!inTrig && !inPop) setMenuOpen(false);
+    };
+    updatePos();
+    document.addEventListener('mousedown', onDocDown);
+    window.addEventListener('resize', updatePos);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      window.removeEventListener('resize', updatePos);
+    };
+  }, [menuOpen]);
 
   const pending = Number(diag?.pendingSyncOperations || 0);
-  const mode = String(diag?.authorityMode || '');
+  const mode = String(diag?.authorityMode || (hasGateway ? '' : 'CLOUD_PRIMARY'));
   const cloudOk = browserOnline && Boolean(diag ? diag.cloudConnectivity : true);
   const isLocalActive = mode === 'LOCAL_FAILOVER' || mode === 'HYBRID_ACTIVE';
 
-  const status = !reachable
-    ? { text: browserOnline ? 'Online · Synced' : 'Internet Lost', bg: '#E0F2FE', color: '#0369A1', border: '#7DD3FC' }
-    : mode === 'RECOVERY_REQUIRED'
-      ? { text: `Recovery Required${pending > 0 ? ` (${pending})` : ''}`, bg: '#FEE2E2', color: '#991B1B', border: '#FCA5A5' }
-      : waitSec > 0 && !cloudOk && mode === 'CLOUD_PRIMARY'
-        ? { text: `Preparing Local Mode (${waitSec}s)`, bg: '#FEF3C7', color: '#92400E', border: '#FCD34D' }
-        : isLocalActive
-          ? { text: `Offline · Local Mode${pending > 0 ? ` (${pending})` : ''}`, bg: '#FEF3C7', color: '#92400E', border: '#FCD34D' }
-          : pending > 0
-            ? { text: `Synchronizing (${pending})`, bg: '#DBEAFE', color: '#1E40AF', border: '#93C5FD' }
-            : !cloudOk
-              ? { text: 'Internet Lost', bg: '#FEF3C7', color: '#92400E', border: '#FCD34D' }
-              : { text: 'Online · Synced', bg: '#DCFCE7', color: '#166534', border: '#86EFAC' };
+  const status = !hasGateway
+    ? (!browserOnline
+        ? { text: 'Internet Disconnected', bg: '#FFF4E0', color: '#92400E', border: '#F3D9A6' }
+        : { text: 'Online · Cloud Primary', bg: '#E5F3E9', color: '#125C32', border: '#B8DEC4' })
+    : !reachable
+      ? (!browserOnline
+          ? { text: 'Internet Disconnected', bg: '#FFF4E0', color: '#92400E', border: '#F3D9A6' }
+          : { text: 'Online · Cloud Primary', bg: '#E5F3E9', color: '#125C32', border: '#B8DEC4' })
+      : mode === 'RECOVERY_REQUIRED'
+        ? { text: `Recovery Required${pending > 0 ? ` (${pending})` : ''}`, bg: '#FDECEC', color: '#DC2626', border: '#F5C2C2' }
+        : waitSec > 0 && !cloudOk && mode === 'CLOUD_PRIMARY'
+          ? { text: `Preparing Local Mode (${waitSec}s)`, bg: '#FFF4E0', color: '#92400E', border: '#F3D9A6' }
+          : isLocalActive
+            ? { text: `Offline · Local Mode${pending > 0 ? ` (${pending})` : ''}`, bg: '#E5F3E9', color: '#1D342E', border: '#2C4C3F' }
+            : pending > 0
+              ? { text: `Synchronizing (${pending})`, bg: '#E5F3E9', color: '#2C4C3F', border: '#B8DEC4' }
+              : !cloudOk
+                ? { text: 'Internet Disconnected', bg: '#FFF4E0', color: '#92400E', border: '#F3D9A6' }
+                : { text: 'Online · Cloud Primary', bg: '#E5F3E9', color: '#125C32', border: '#B8DEC4' };
 
   const handleSwitchLocal = async () => {
+    if (!canSwitchMode) return;
     setSwitching(true);
     setSwitchMsg('');
     try {
@@ -148,13 +185,14 @@ export function GatewayStatusBadge() {
   };
 
   const handleSwitchOnline = async () => {
+    if (!canSwitchMode) return;
     setSwitching(true);
     setSwitchMsg('');
     try {
       const res = await api.gateway.restoreOnline();
       setSwitchMsg(
         res?.data?.authorityMode === 'CLOUD_PRIMARY'
-          ? 'Restored Online · Synced mode.'
+          ? 'Restored Online · Cloud Primary mode.'
           : `Synchronizing (${res?.data?.pendingOutboxCount ?? 0} pending)...`
       );
       await poll();
@@ -168,14 +206,16 @@ export function GatewayStatusBadge() {
   return (
     <div style={{ position: 'relative', display: 'inline-block' }}>
       <button
+        ref={triggerRef}
         type="button"
         data-testid="gateway-status-badge"
         onClick={() => setMenuOpen((o) => !o)}
-        title={`Authority: ${mode || 'CLOUD_PRIMARY'} | Last Sync: ${diag?.lastSuccessfulSyncAt || 'Pending'}`}
+        title={`Authority: ${mode || 'CLOUD_PRIMARY'} | Last Sync: ${diag?.lastSuccessfulSyncAt || 'Live'}`}
         style={{
-          fontSize: '11px',
+          fontFamily: "var(--font-ui, 'Manrope', sans-serif)",
+          fontSize: '11.5px',
           fontWeight: 700,
-          padding: '4px 10px',
+          padding: '5px 11px',
           borderRadius: '999px',
           background: status.bg,
           color: status.color,
@@ -187,62 +227,77 @@ export function GatewayStatusBadge() {
         {status.text}
       </button>
 
-      {menuOpen && (
+      {menuOpen && typeof document !== 'undefined' && createPortal(
         <div
+          ref={popoverRef}
           data-testid="gateway-mode-popover"
           style={{
-            position: 'absolute',
-            right: 0,
-            top: 'calc(100% + 6px)',
-            zIndex: 9999,
-            width: '260px',
-            background: '#ffffff',
-            border: '1px solid #cbd5e1',
-            borderRadius: '10px',
-            boxShadow: '0 10px 25px rgba(0,0,0,0.14)',
-            padding: '12px',
-            fontSize: '12px',
-            color: '#1e293b'
+            position: 'fixed',
+            right: `${popoverPos.right}px`,
+            top: `${popoverPos.top}px`,
+            zIndex: 9996,
+            width: '280px',
+            maxWidth: 'calc(100vw - 16px)',
+            background: '#FFFFFF',
+            border: '1px solid #E6EAE4',
+            borderRadius: '12px',
+            boxShadow: '0 12px 32px rgba(17, 29, 24, 0.14)',
+            padding: '14px',
+            fontFamily: "var(--font-body, 'Inter', sans-serif)",
+            fontSize: '12.5px',
+            color: '#111D18'
           }}
         >
-          <div style={{ fontWeight: 700, marginBottom: '6px' }}>Connection & Authority Mode</div>
-          <div style={{ marginBottom: '4px' }}>State: <strong>{status.text}</strong></div>
-          <div style={{ marginBottom: '4px' }}>Authority: <code>{mode || 'CLOUD_PRIMARY'}</code></div>
-          <div style={{ marginBottom: '8px' }}>Pending Sync: <strong>{pending}</strong></div>
+          <div style={{ fontFamily: "var(--font-ui, 'Manrope', sans-serif)", fontWeight: 700, marginBottom: '8px', color: '#111D18' }}>
+            Connection &amp; Authority Mode
+          </div>
+          <div style={{ marginBottom: '4px', color: '#5A6B62' }}>State: <strong style={{ color: '#111D18' }}>{status.text}</strong></div>
+          <div style={{ marginBottom: '4px', color: '#5A6B62' }}>Authority: <code style={{ color: '#125C32', fontWeight: 700 }}>{mode || 'CLOUD_PRIMARY'}</code></div>
+          {hasGateway && (
+            <div style={{ marginBottom: '10px', color: '#5A6B62' }}>Pending Sync: <strong style={{ color: '#111D18' }}>{pending}</strong></div>
+          )}
 
-          {!isLocalActive && (
+          {waitSec > 0 && !isLocalActive && (
+            <div style={{ padding: '8px 10px', borderRadius: '8px', background: '#FFF4E0', color: '#92400E', fontSize: '11.5px', fontWeight: 600, marginBottom: '8px' }}>
+              Safety lease countdown: {waitSec}s remaining before local takeover.
+            </div>
+          )}
+
+          {canSwitchMode && hasGateway && !isLocalActive && (
             <button
               type="button"
               disabled={switching || !reachable}
               onClick={handleSwitchLocal}
               style={{
                 width: '100%',
-                padding: '7px 10px',
-                borderRadius: '6px',
+                minHeight: '38px',
+                padding: '8px 12px',
+                borderRadius: '8px',
                 border: 'none',
-                background: '#b45309',
-                color: '#fff',
+                background: '#92400E',
+                color: '#FFFFFF',
                 fontWeight: 700,
                 cursor: switching || !reachable ? 'not-allowed' : 'pointer',
                 marginBottom: '6px'
               }}
             >
-              {switching ? 'Switching...' : 'Switch to Local Mode'}
+              {switching ? 'Preparing Local Mode...' : 'Switch to Local Mode'}
             </button>
           )}
 
-          {isLocalActive && (
+          {canSwitchMode && hasGateway && isLocalActive && (
             <button
               type="button"
               disabled={switching}
               onClick={handleSwitchOnline}
               style={{
                 width: '100%',
-                padding: '7px 10px',
-                borderRadius: '6px',
+                minHeight: '38px',
+                padding: '8px 12px',
+                borderRadius: '8px',
                 border: 'none',
-                background: '#15803d',
-                color: '#fff',
+                background: '#125C32',
+                color: '#FFFFFF',
                 fontWeight: 700,
                 cursor: switching ? 'not-allowed' : 'pointer',
                 marginBottom: '6px'
@@ -252,10 +307,29 @@ export function GatewayStatusBadge() {
             </button>
           )}
 
-          {switchMsg && (
-            <div style={{ fontSize: '11px', color: '#475569', marginTop: '4px' }}>{switchMsg}</div>
+          {!canSwitchMode && (!cloudOk || isLocalActive) && (
+            <div
+              data-testid="waiter-offline-guidance"
+              style={{
+                padding: '8px 10px',
+                borderRadius: '8px',
+                background: '#F7F6F4',
+                border: '1px solid #E6EAE4',
+                color: '#5A6B62',
+                fontSize: '11.5px',
+                lineHeight: 1.45
+              }}
+            >
+              <strong style={{ color: '#111D18', display: 'block', marginBottom: '2px' }}>Local Gateway Guidance</strong>
+              Connect to the restaurant Wi-Fi and open the cashier tablet&apos;s local POS link if internet is unavailable. Only Cashier/Admin may change outlet authority.
+            </div>
           )}
-        </div>
+
+          {switchMsg && (
+            <div style={{ fontSize: '11.5px', color: '#5A6B62', marginTop: '6px' }}>{switchMsg}</div>
+          )}
+        </div>,
+        document.body
       )}
     </div>
   );

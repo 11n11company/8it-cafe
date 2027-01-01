@@ -35,14 +35,14 @@
    Waiter palette (scoped to waiter screens)
    -------------------------------------------------------------------------- */
 .waiter-theme {
-  --color-primary: #063F2E;
-  --color-primary-hover: #07583D;
-  --color-heading: #063F2E;
-  --color-primary-soft: #D9EEE2;
-  --color-primary-tint: #EEF6F1;
-  --color-bg: #F5F8F5;
-  --color-border: #E4EBE5;
-  --color-focus-ring: rgba(6, 63, 46, 0.16);
+  --color-primary: #125C32;
+  --color-primary-hover: #1D342E;
+  --color-heading: #111D18;
+  --color-primary-soft: #E5F3E9;
+  --color-primary-tint: #E5F3E9;
+  --color-bg: #F7F6F4;
+  --color-border: #E6EAE4;
+  --color-focus-ring: rgba(18, 92, 50, 0.16);
   background: var(--color-bg);
 }
 
