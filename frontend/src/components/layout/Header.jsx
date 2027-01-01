@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useAuth } from '../../context/AuthContext';
 import { Badge } from '../common/Badge';
 import { GatewayStatusBadge } from '../common/GatewayStatusBadge';
@@ -11,8 +12,19 @@ export function Header({ currentView, setView, onOpenSwitchCashier, onOpenInvoic
   const { user, company, role, hasPermission, hasRole, logout } = useAuth();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [canInstallPwa, setCanInstallPwa] = useState(false);
+  const [dropdownPos, setDropdownPos] = useState({ top: 64, right: 16 });
   const { isFullscreen, toggleFullscreen } = useFullscreen();
   const menuRef = useRef(null);
+  const dropdownRef = useRef(null);
+
+  const updateDropdownPosition = useCallback(() => {
+    if (!menuRef.current || typeof window === 'undefined') return;
+    const rect = menuRef.current.getBoundingClientRect();
+    setDropdownPos({
+      top: Math.max(8, Math.round(rect.bottom + 8)),
+      right: Math.max(8, Math.round(window.innerWidth - rect.right))
+    });
+  }, []);
 
   useEffect(() => {
     return onInstallPromptAvailable((available) => {
@@ -22,7 +34,9 @@ export function Header({ currentView, setView, onOpenSwitchCashier, onOpenInvoic
 
   useEffect(() => {
     const handleClickOutside = (event) => {
-      if (menuRef.current && !menuRef.current.contains(event.target)) {
+      const inTrigger = menuRef.current && menuRef.current.contains(event.target);
+      const inDropdown = dropdownRef.current && dropdownRef.current.contains(event.target);
+      if (!inTrigger && !inDropdown) {
         setIsMenuOpen(false);
       }
     };
@@ -33,14 +47,17 @@ export function Header({ currentView, setView, onOpenSwitchCashier, onOpenInvoic
     };
 
     if (isMenuOpen) {
+      updateDropdownPosition();
       document.addEventListener('mousedown', handleClickOutside);
       document.addEventListener('keydown', handleKeyDown);
+      window.addEventListener('resize', updateDropdownPosition);
     }
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', updateDropdownPosition);
     };
-  }, [isMenuOpen]);
+  }, [isMenuOpen, updateDropdownPosition]);
 
   const canAccessAdmin = hasRole('ADMIN', 'STORE_MANAGER');
   const canAccessReports = hasPermission('report:view');
@@ -201,9 +218,21 @@ export function Header({ currentView, setView, onOpenSwitchCashier, onOpenInvoic
             <span className={`cashier-dropdown-arrow ${isMenuOpen ? 'open' : ''}`}>▼</span>
           </div>
 
-          {/* User Menu Dropdown: Switch User & Logout */}
-          {isMenuOpen && (
-            <div className="cashier-dropdown-menu" role="menu">
+          {/* User Menu Dropdown: Switch User & Logout (portaled above all overflow containers) */}
+          {isMenuOpen && typeof document !== 'undefined' && createPortal(
+            <div
+              ref={dropdownRef}
+              className="cashier-dropdown-menu"
+              role="menu"
+              style={{
+                position: 'fixed',
+                top: `${dropdownPos.top}px`,
+                right: `${dropdownPos.right}px`,
+                zIndex: 9995,
+                maxHeight: `calc(100dvh - ${dropdownPos.top + 12}px)`,
+                overflowY: 'auto'
+              }}
+            >
               <div className="cashier-menu-header">
                 <div className="cashier-menu-avatar">
                   {user?.fullName?.charAt(0) || user?.username?.charAt(0) || 'C'}
@@ -270,7 +299,8 @@ export function Header({ currentView, setView, onOpenSwitchCashier, onOpenInvoic
                   </div>
                 </button>
               </div>
-            </div>
+            </div>,
+            document.body
           )}
         </div>
       </div>
