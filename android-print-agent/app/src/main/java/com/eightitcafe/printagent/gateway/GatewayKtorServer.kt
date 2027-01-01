@@ -1296,10 +1296,112 @@ class GatewayKtorServer(
                         data
                     }
                 }
+                get("/api/v1/inventory/suppliers/overview") {
+                    withAuthed(call) { user ->
+                        val sups = driver.query(
+                            """
+                            SELECT s.*,
+                                   ROUND(COALESCE(SUM(CASE WHEN sp.status = 'RECEIVED' THEN sp.total_amount_paise ELSE 0 END), 0) / 100.0, 2) AS total_purchased,
+                                   ROUND(COALESCE(SUM(CASE WHEN sp.status = 'RECEIVED' THEN sp.paid_amount_paise ELSE 0 END), 0) / 100.0, 2) AS total_paid,
+                                   ROUND(MAX(COALESCE(SUM(CASE WHEN sp.status = 'RECEIVED' THEN sp.total_amount_paise - sp.paid_amount_paise ELSE 0 END), 0), 0) / 100.0, 2) AS outstanding_payable
+                            FROM suppliers s
+                            LEFT JOIN stock_purchases sp ON sp.supplier_id = s.id AND sp.company_id = s.company_id
+                            WHERE s.company_id = ?
+                            GROUP BY s.id
+                            ORDER BY s.name ASC
+                            """.trimIndent(),
+                            arrayOf(user.companyId)
+                        )
+                        val purRows = driver.query(
+                            """
+                            SELECT sp.*, s.name AS supplier_name,
+                                   ROUND(COALESCE(sp.total_amount_paise, 0) / 100.0, 2) AS total_amount,
+                                   ROUND(COALESCE(sp.paid_amount_paise, 0) / 100.0, 2) AS paid_amount
+                            FROM stock_purchases sp
+                            LEFT JOIN suppliers s ON sp.supplier_id = s.id
+                            WHERE sp.company_id = ?
+                            ORDER BY sp.created_at DESC LIMIT 100
+                            """.trimIndent(),
+                            arrayOf(user.companyId)
+                        )
+                        var totalPur = 0.0
+                        var totalPaid = 0.0
+                        var totalOut = 0.0
+                        var activeCount = 0
+                        for (r in sups) {
+                            if ((r["is_active"] as? Number)?.toInt() == 1) activeCount++
+                            totalPur += (r["total_purchased"] as? Number)?.toDouble() ?: 0.0
+                            totalPaid += (r["total_paid"] as? Number)?.toDouble() ?: 0.0
+                            totalOut += (r["outstanding_payable"] as? Number)?.toDouble() ?: 0.0
+                        }
+                        JSONObject().apply {
+                            put("overview", JSONObject().apply {
+                                put("totalActiveSuppliers", activeCount)
+                                put("totalSuppliers", sups.size)
+                                put("totalPurchases", String.format(java.util.Locale.US, "%.2f", totalPur))
+                                put("totalExpenses", "0.00")
+                                put("totalPaid", String.format(java.util.Locale.US, "%.2f", totalPaid))
+                                put("totalOutstanding", String.format(java.util.Locale.US, "%.2f", totalOut))
+                                put("overdueAmount", "0.00")
+                                put("upcomingDues", JSONArray())
+                            })
+                            put("suppliers", JSONArray(sups))
+                            put("purchases", JSONArray(purRows))
+                            put("expenses", JSONArray())
+                            put("payables", JSONArray())
+                            put("settlements", JSONArray())
+                        }
+                    }
+                }
                 get("/api/v1/inventory/suppliers") {
                     withAuthed(call) { user ->
-                        val rows = driver.query("SELECT * FROM suppliers WHERE company_id = ? AND is_active = 1", arrayOf(user.companyId))
+                        val rows = driver.query(
+                            """
+                            SELECT s.*,
+                                   ROUND(COALESCE(SUM(CASE WHEN sp.status = 'RECEIVED' THEN sp.total_amount_paise ELSE 0 END), 0) / 100.0, 2) AS total_purchased,
+                                   ROUND(COALESCE(SUM(CASE WHEN sp.status = 'RECEIVED' THEN sp.paid_amount_paise ELSE 0 END), 0) / 100.0, 2) AS total_paid,
+                                   ROUND(MAX(COALESCE(SUM(CASE WHEN sp.status = 'RECEIVED' THEN sp.total_amount_paise - sp.paid_amount_paise ELSE 0 END), 0), 0) / 100.0, 2) AS outstanding_payable
+                            FROM suppliers s
+                            LEFT JOIN stock_purchases sp ON sp.supplier_id = s.id AND sp.company_id = s.company_id
+                            WHERE s.company_id = ? AND s.is_active = 1
+                            GROUP BY s.id
+                            ORDER BY s.name ASC
+                            """.trimIndent(),
+                            arrayOf(user.companyId)
+                        )
                         JSONArray(rows)
+                    }
+                }
+                get("/api/v1/inventory/suppliers/{id}/ledger") {
+                    withAuthed(call) { user ->
+                        val supId = call.parameters["id"]!!
+                        val sup = driver.query("SELECT * FROM suppliers WHERE id = ? AND company_id = ?", arrayOf(supId, user.companyId)).firstOrNull()
+                            ?: throw GatewaySecurityException("NOT_FOUND", 404, "Supplier not found.")
+                        val purs = driver.query(
+                            "SELECT id, purchase_number, created_at, ROUND(total_amount_paise / 100.0, 2) AS total_amount FROM stock_purchases WHERE company_id = ? AND supplier_id = ? ORDER BY created_at ASC",
+                            arrayOf(user.companyId, supId)
+                        )
+                        val ledger = JSONArray()
+                        var running = 0.0
+                        for (p in purs) {
+                            val amt = (p["total_amount"] as? Number)?.toDouble() ?: 0.0
+                            running += amt
+                            ledger.put(JSONObject().apply {
+                                put("entryType", "STOCK_PURCHASE")
+                                put("date", p["created_at"])
+                                put("reference", p["purchase_number"])
+                                put("description", "Stock Purchase")
+                                put("debitPayable", amt)
+                                put("creditPaid", 0.0)
+                                put("runningBalance", running)
+                                put("recordedBy", "Staff")
+                            })
+                        }
+                        JSONObject().apply {
+                            put("supplier", JSONObject(sup))
+                            put("currentBalance", running)
+                            put("ledger", ledger)
+                        }
                     }
                 }
                 get("/api/v1/inventory/locations") {

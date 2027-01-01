@@ -1230,12 +1230,22 @@ export const api = {
       request('/inventory/setup-activate', { method: 'POST', body: { enabled } }),
     initializeOpeningStock: (data) =>
       request('/inventory/opening-stock/initialize', { method: 'POST', body: data }),
+    getSupplierOverview: (params = {}) => {
+      const q = new URLSearchParams(params);
+      const qs = q.toString();
+      return request(`/inventory/suppliers/overview${qs ? `?${qs}` : ''}`);
+    },
     listSuppliers: (params = {}) => {
       const q = new URLSearchParams(params);
       const qs = q.toString();
       return request(`/inventory/suppliers${qs ? `?${qs}` : ''}`);
     },
     getSupplier: (id) => request(`/inventory/suppliers/${id}`),
+    getSupplierLedger: (id, params = {}) => {
+      const q = new URLSearchParams(params);
+      const qs = q.toString();
+      return request(`/inventory/suppliers/${id}/ledger${qs ? `?${qs}` : ''}`);
+    },
     createSupplier: (data) => request('/inventory/suppliers', { method: 'POST', body: data }),
     updateSupplier: (id, data) => request(`/inventory/suppliers/${id}`, { method: 'PATCH', body: data }),
     recordSupplierPayment: (supplierId, data) =>

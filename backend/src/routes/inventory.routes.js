@@ -931,6 +931,22 @@ function createInventoryRouter() {
 
   // Suppliers
   router.get(
+    '/suppliers/overview',
+    authenticate,
+    authorizeRoles('ADMIN', 'STORE_MANAGER', 'CASHIER'),
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+      try {
+        const data = await inventoryOpsService.getSupplierOverviewAndPayables(req.tenant.companyId, req.query);
+        return res.status(200).json({ success: true, data, meta: { timestamp, requestId } });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get(
     '/suppliers',
     authenticate,
     authorizeRoles('ADMIN', 'STORE_MANAGER', 'CASHIER'),
@@ -941,6 +957,25 @@ function createInventoryRouter() {
         const suppliers = await inventoryOpsService.listSuppliers(req.tenant.companyId, req.query);
         return res.status(200).json({ success: true, data: suppliers, meta: { timestamp, requestId } });
       } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get(
+    '/suppliers/:id/ledger',
+    authenticate,
+    authorizeRoles('ADMIN', 'STORE_MANAGER', 'CASHIER'),
+    async (req, res, next) => {
+      const timestamp = new Date().toISOString();
+      const requestId = req.id || null;
+      try {
+        const data = await inventoryOpsService.getSupplierLedger(req.tenant.companyId, req.params.id, req.query);
+        return res.status(200).json({ success: true, data, meta: { timestamp, requestId } });
+      } catch (err) {
+        if (err.statusCode) {
+          return res.status(err.statusCode).json({ success: false, error: { code: err.code, message: err.message }, meta: { timestamp, requestId } });
+        }
         next(err);
       }
     }
@@ -973,7 +1008,8 @@ function createInventoryRouter() {
       const timestamp = new Date().toISOString();
       const requestId = req.id || null;
       try {
-        const supplier = await inventoryOpsService.createSupplier(req.tenant.companyId, req.user.id, req.body);
+        const roleCode = typeof req.user.role === 'object' ? (req.user.role.code || req.user.role.name) : req.user.role;
+        const supplier = await inventoryOpsService.createSupplier(req.tenant.companyId, req.user.id, req.body, roleCode);
         await publishEventBestEffort(pool, {
           companyId: req.tenant.companyId,
           eventType: 'inventory.updated',
@@ -999,7 +1035,8 @@ function createInventoryRouter() {
       const timestamp = new Date().toISOString();
       const requestId = req.id || null;
       try {
-        const supplier = await inventoryOpsService.updateSupplier(req.tenant.companyId, req.params.id, req.body);
+        const roleCode = typeof req.user.role === 'object' ? (req.user.role.code || req.user.role.name) : req.user.role;
+        const supplier = await inventoryOpsService.updateSupplier(req.tenant.companyId, req.params.id, req.body, roleCode);
         return res.status(200).json({ success: true, data: supplier, meta: { timestamp, requestId } });
       } catch (err) {
         if (err.statusCode) {
@@ -1041,6 +1078,13 @@ function createInventoryRouter() {
         await publishEventBestEffort(pool, {
           companyId: req.tenant.companyId,
           eventType: 'inventory.updated',
+          aggregateType: 'supplier_payment',
+          aggregateId: pay.id,
+          payload: { action: 'supplier_payment_recorded', supplierId: req.params.id, paymentId: pay.id }
+        });
+        await publishEventBestEffort(pool, {
+          companyId: req.tenant.companyId,
+          eventType: 'expense.updated',
           aggregateType: 'supplier_payment',
           aggregateId: pay.id,
           payload: { action: 'supplier_payment_recorded', supplierId: req.params.id, paymentId: pay.id }

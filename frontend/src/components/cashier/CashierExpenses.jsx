@@ -52,11 +52,13 @@ export function CashierExpenses() {
   const [notice, setNotice] = useState(null);
 
   const [categories, setCategories] = useState([]);
+  const [suppliers, setSuppliers] = useState([]);
   const [dashboard, setDashboard] = useState(null);
   const [shiftSummary, setShiftSummary] = useState(null);
 
   const [form, setForm] = useState({
     categoryId: '',
+    supplierId: '',
     title: '',
     amount: '',
     expenseDate: new Date().toISOString().slice(0, 10),
@@ -71,9 +73,15 @@ export function CashierExpenses() {
   });
   const [submitting, setSubmitting] = useState(false);
 
-  // Inline category creation modal
+  // Inline category & vendor creation modals
   const [newCatOpen, setNewCatOpen] = useState(false);
   const [newCatName, setNewCatName] = useState('');
+  const [newVendorOpen, setNewVendorOpen] = useState(false);
+  const [newVendorForm, setNewVendorForm] = useState({ name: '', phone: '', supplierCategory: 'Other service vendors' });
+
+  // Supplier dues settlement modal
+  const [settleSup, setSettleSup] = useState(null);
+  const [settleSupForm, setSettleSupForm] = useState({ amount: '', paymentMode: 'UPI', referenceNumber: '', notes: '' });
 
   // Settlement modal
   const [paymentExpense, setPaymentExpense] = useState(null);
@@ -89,13 +97,15 @@ export function CashierExpenses() {
     setLoading(true);
     setError(null);
     try {
-      const [catRes, dashRes, shiftRes] = await Promise.all([
+      const [catRes, dashRes, shiftRes, supRes] = await Promise.all([
         api.expenses.listCategories(),
         api.expenses.getDashboard(),
-        api.billing.getCashierSummary().catch(() => null)
+        api.billing.getCashierSummary().catch(() => null),
+        api.inventory.listSuppliers({ activeOnly: true }).catch(() => ({ data: [] }))
       ]);
       const cats = catRes?.data || [];
       setCategories(cats);
+      setSuppliers(supRes?.data || []);
       setDashboard(dashRes?.data || dashRes);
       setShiftSummary(shiftRes?.data || shiftRes || null);
       setForm((prev) => ({
@@ -115,7 +125,7 @@ export function CashierExpenses() {
 
   useEffect(() => {
     if (!subscribeRealtime) return undefined;
-    return subscribeRealtime(['expense.updated', 'expenses.updated'], () => loadData());
+    return subscribeRealtime(['expense.updated', 'expenses.updated', 'inventory.updated'], () => loadData());
   }, [subscribeRealtime, loadData]);
 
   const totalAmount = Number(form.amount || 0);
@@ -149,6 +159,51 @@ export function CashierExpenses() {
     }
   };
 
+  const handleCreateVendor = async (e) => {
+    e.preventDefault();
+    if (!newVendorForm.name.trim()) return;
+    try {
+      const res = await api.inventory.createSupplier({
+        name: newVendorForm.name.trim(),
+        phone: newVendorForm.phone.trim() || undefined,
+        supplierCategory: newVendorForm.supplierCategory || undefined
+      });
+      const created = res?.data;
+      setNewVendorOpen(false);
+      setNewVendorForm({ name: '', phone: '', supplierCategory: 'Other service vendors' });
+      await loadData();
+      if (created?.id) setForm((prev) => ({ ...prev, supplierId: created.id, vendorName: created.name }));
+      setNotice(`Vendor "${created?.name}" created and synced with Admin.`);
+    } catch (err) {
+      setError(err?.message || 'Failed to create vendor.');
+    }
+  };
+
+  const handleSettleSupplierDue = async (e) => {
+    e.preventDefault();
+    if (!settleSup || !settleSupForm.amount || Number(settleSupForm.amount) <= 0) return;
+    setPaying(true);
+    setError(null);
+    try {
+      const modeCfg = PAYMENT_MODE_MAP[settleSupForm.paymentMode] || PAYMENT_MODE_MAP.UPI;
+      await api.inventory.recordSupplierPayment(settleSup.id, {
+        amount: Number(settleSupForm.amount),
+        paymentMethod: modeCfg.paymentMethod,
+        paymentSource: modeCfg.paymentSource,
+        referenceNumber: settleSupForm.referenceNumber || undefined,
+        notes: settleSupForm.notes || undefined
+      });
+      setNotice(`Settled ${fmtCurrency(settleSupForm.amount)} for ${settleSup.name}.`);
+      setSettleSup(null);
+      setSettleSupForm({ amount: '', paymentMode: 'UPI', referenceNumber: '', notes: '' });
+      await loadData();
+    } catch (err) {
+      setError(err?.message || 'Failed to record supplier payment.');
+    } finally {
+      setPaying(false);
+    }
+  };
+
   const handleRecordExpense = async (e) => {
     e.preventDefault();
     if (!form.categoryId || !form.title.trim() || !form.amount || Number(form.amount) <= 0) {
@@ -167,6 +222,7 @@ export function CashierExpenses() {
           amount: Number(form.amount),
           incurredDate: form.expenseDate,
           dueDate: form.paymentStatus !== 'PAID' && form.dueDate ? form.dueDate : undefined,
+          supplierId: form.supplierId || undefined,
           vendorPayee: form.vendorName.trim() || undefined,
           referenceNumber: form.invoiceReference.trim() || undefined,
           notes: form.notes.trim() || undefined,
@@ -184,6 +240,7 @@ export function CashierExpenses() {
       setNotice('Expense recorded and synchronized with Admin P&L & Cash Drawer.');
       setForm((prev) => ({
         ...prev,
+        supplierId: '',
         title: '',
         amount: '',
         vendorName: '',
@@ -236,6 +293,11 @@ export function CashierExpenses() {
   const todayTotal = todayExpenses.reduce((s, ex) => s + Number(ex.amount || 0), 0);
   const totalOutstanding = unpaidExpenses.reduce((s, ex) => s + Math.max(0, Number(ex.amount || 0) - Number(ex.paid_amount || 0)), 0);
 
+  const suppliersWithDues = useMemo(
+    () => (suppliers || []).filter((s) => Number(s.outstanding_payable || 0) > 0.009),
+    [suppliers]
+  );
+
   return (
     <div style={{ width: '100%', padding: '20px 24px 120px', boxSizing: 'border-box', background: '#FBF8F3', minHeight: '100%' }}>
       {/* Header */}
@@ -285,10 +347,16 @@ export function CashierExpenses() {
           { id: 'record', label: 'Record Expense' },
           { id: 'history', label: `Today & History (${expensesList.length})` },
           { id: 'credits', label: `Credit & Dues (${unpaidExpenses.length})` },
+          { id: 'supplier_dues', label: `Supplier Dues (${suppliersWithDues.length})` },
           { id: 'drawer', label: 'Cash Drawer Summary' }
         ].map((t) => {
           const active = subTab === t.id;
-          return (
+          const suppliersWithDues = useMemo(
+    () => (suppliers || []).filter((s) => Number(s.outstanding_payable || 0) > 0.009),
+    [suppliers]
+  );
+
+  return (
             <button
               key={t.id}
               type="button"
@@ -343,8 +411,26 @@ export function CashierExpenses() {
             </div>
 
             <div>
-              <label className="ui-label">Vendor / Payee</label>
-              <input className="ui-input" placeholder="Vendor or person paid" value={form.vendorName} onChange={(e) => setForm({ ...form, vendorName: e.target.value })} />
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                <label className="ui-label" style={{ margin: 0 }}>Vendor / Supplier</label>
+                <button type="button" onClick={() => setNewVendorOpen(true)} style={{ background: 'none', border: 'none', color: '#174D38', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer' }}>+ Add Vendor</button>
+              </div>
+              <select
+                className="ui-input"
+                value={form.supplierId}
+                onChange={(e) => {
+                  const sup = suppliers.find((s) => s.id === e.target.value);
+                  setForm({ ...form, supplierId: e.target.value, vendorName: sup ? sup.name : '' });
+                }}
+              >
+                <option value="">Walk-in / Custom Payee</option>
+                {suppliers.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name}{s.supplier_category ? ` (${s.supplier_category})` : ''}</option>
+                ))}
+              </select>
+              {!form.supplierId && (
+                <input className="ui-input" style={{ marginTop: '6px' }} placeholder="Custom vendor or payee name" value={form.vendorName} onChange={(e) => setForm({ ...form, vendorName: e.target.value })} />
+              )}
             </div>
 
             <div>
@@ -477,7 +563,12 @@ export function CashierExpenses() {
                 <tbody>
                   {unpaidExpenses.map((ex) => {
                     const out = Math.max(0, Number(ex.amount || 0) - Number(ex.paid_amount || 0));
-                    return (
+                    const suppliersWithDues = useMemo(
+    () => (suppliers || []).filter((s) => Number(s.outstanding_payable || 0) > 0.009),
+    [suppliers]
+  );
+
+  return (
                       <tr key={ex.id}>
                         <td><strong>{ex.expense_number}</strong></td>
                         <td>{ex.description}</td>
@@ -501,6 +592,55 @@ export function CashierExpenses() {
                       </tr>
                     );
                   })}
+                </tbody>
+              </table>
+            </TableScrollContainer>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3B: SUPPLIER DUES */}
+      {subTab === 'supplier_dues' && (
+        <div style={{ background: '#FFFFFF', border: '1px solid #E2E8E4', borderRadius: '14px', padding: '16px' }}>
+          {suppliersWithDues.length === 0 ? (
+            <div style={{ padding: '24px', textAlign: 'center', color: '#174D38', fontWeight: 600 }}>No outstanding supplier dues.</div>
+          ) : (
+            <TableScrollContainer>
+              <table className="ui-table" style={{ width: '100%' }}>
+                <thead>
+                  <tr>
+                    <th>Supplier</th>
+                    <th>Category</th>
+                    <th>Next Due Date</th>
+                    <th>Total Billed</th>
+                    <th>Total Paid</th>
+                    <th>Outstanding</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {suppliersWithDues.map((s) => (
+                    <tr key={s.id}>
+                      <td><strong>{s.name}</strong></td>
+                      <td>{s.supplier_category || '—'}</td>
+                      <td>{s.next_due_date ? String(s.next_due_date).slice(0, 10) : '—'}</td>
+                      <td>{fmtCurrency(Number(s.total_purchased || 0) + Number(s.total_expenses || 0) + Number(s.opening_balance || 0))}</td>
+                      <td>{fmtCurrency(s.total_paid)}</td>
+                      <td><strong style={{ color: '#B91C1C' }}>{fmtCurrency(s.outstanding_payable)}</strong></td>
+                      <td>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => {
+                            setSettleSup(s);
+                            setSettleSupForm({ amount: Number(s.outstanding_payable).toFixed(2), paymentMode: 'UPI', referenceNumber: '', notes: '' });
+                          }}
+                        >
+                          Record Payment
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </TableScrollContainer>
@@ -536,6 +676,63 @@ export function CashierExpenses() {
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
               <Button type="button" variant="secondary" onClick={() => setNewCatOpen(false)}>Cancel</Button>
               <Button type="submit" variant="primary">Save Category</Button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Inline + Vendor Modal */}
+      {newVendorOpen && (
+        <Modal isOpen onClose={() => setNewVendorOpen(false)} title="Add New Vendor / Supplier">
+          <form onSubmit={handleCreateVendor} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div>
+              <label className="ui-label">Vendor / Supplier Name *</label>
+              <input className="ui-input" required value={newVendorForm.name} onChange={(e) => setNewVendorForm({ ...newVendorForm, name: e.target.value })} />
+            </div>
+            <div>
+              <label className="ui-label">Phone</label>
+              <input className="ui-input" value={newVendorForm.phone} onChange={(e) => setNewVendorForm({ ...newVendorForm, phone: e.target.value })} />
+            </div>
+            <div>
+              <label className="ui-label">Category</label>
+              <input className="ui-input" value={newVendorForm.supplierCategory} onChange={(e) => setNewVendorForm({ ...newVendorForm, supplierCategory: e.target.value })} />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <Button type="button" variant="secondary" onClick={() => setNewVendorOpen(false)}>Cancel</Button>
+              <Button type="submit" variant="primary">Save Vendor</Button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Settle Supplier Due Modal */}
+      {settleSup && (
+        <Modal isOpen onClose={() => setSettleSup(null)} title={`Record Supplier Payment — ${settleSup.name}`}>
+          <form onSubmit={handleSettleSupplierDue} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ padding: '10px 12px', borderRadius: '8px', background: '#F4F7F5' }}>
+              Outstanding Balance: <strong>{fmtCurrency(settleSup.outstanding_payable)}</strong>
+            </div>
+            <div>
+              <label className="ui-label">Payment Amount (₹) *</label>
+              <input type="number" step="0.01" min="0.01" max={Number(settleSup.outstanding_payable)} required className="ui-input" value={settleSupForm.amount} onChange={(e) => setSettleSupForm({ ...settleSupForm, amount: e.target.value })} />
+            </div>
+            <div>
+              <label className="ui-label">Payment Method *</label>
+              <select className="ui-input" value={settleSupForm.paymentMode} onChange={(e) => setSettleSupForm({ ...settleSupForm, paymentMode: e.target.value })}>
+                {PAYMENT_MODES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="ui-label">Reference #</label>
+              <input className="ui-input" placeholder="UTR / UPI / Receipt #" value={settleSupForm.referenceNumber} onChange={(e) => setSettleSupForm({ ...settleSupForm, referenceNumber: e.target.value })} />
+            </div>
+            <div>
+              <label className="ui-label">Notes</label>
+              <input className="ui-input" value={settleSupForm.notes} onChange={(e) => setSettleSupForm({ ...settleSupForm, notes: e.target.value })} />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <Button type="button" variant="secondary" onClick={() => setSettleSup(null)}>Cancel</Button>
+              <Button type="submit" variant="primary" disabled={paying}>{paying ? 'Settling...' : 'Confirm Payment'}</Button>
             </div>
           </form>
         </Modal>

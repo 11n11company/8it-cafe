@@ -157,7 +157,7 @@ async function initializeOpeningStock(companyId, userId, payload) {
 // ============================================================================
 
 async function listSuppliers(companyId, filters = {}) {
-  const { activeOnly, search } = filters || {};
+  const { activeOnly, search, category } = filters || {};
   const conditions = ['s.company_id = $1'];
   const params = [companyId];
   let idx = 2;
@@ -165,8 +165,12 @@ async function listSuppliers(companyId, filters = {}) {
   if (activeOnly === true || activeOnly === 'true') {
     conditions.push('s.is_active = TRUE');
   }
+  if (category) {
+    conditions.push(`s.supplier_category = $${idx++}`);
+    params.push(category);
+  }
   if (search) {
-    conditions.push(`(s.name ILIKE $${idx} OR s.phone ILIKE $${idx} OR COALESCE(s.contact_person, '') ILIKE $${idx})`);
+    conditions.push(`(s.name ILIKE $${idx} OR s.phone ILIKE $${idx} OR COALESCE(s.contact_person, '') ILIKE $${idx} OR COALESCE(s.supplier_category, '') ILIKE $${idx})`);
     params.push(`%${search}%`);
     idx++;
   }
@@ -174,25 +178,55 @@ async function listSuppliers(companyId, filters = {}) {
   const res = await pool.query(
     `SELECT s.*,
             COALESCE(p_agg.total_purchased, 0.0000) AS total_purchased,
+            COALESCE(p_agg.purchase_paid, 0.0000) AS purchase_paid,
+            COALESCE(p_agg.purchase_outstanding, 0.0000) AS purchase_outstanding,
             COALESCE(p_agg.purchases_count, 0)::int AS purchases_count,
-            COALESCE(pay_agg.total_paid, 0.0000) AS total_paid,
-            GREATEST(COALESCE(p_agg.total_purchased, 0) - COALESCE(pay_agg.total_paid, 0), 0)::numeric(14,4) AS outstanding_payable,
+            COALESCE(e_agg.total_expenses, 0.0000) AS total_expenses,
+            COALESCE(e_agg.expense_paid, 0.0000) AS expense_paid,
+            COALESCE(e_agg.expense_outstanding, 0.0000) AS expense_outstanding,
+            COALESCE(e_agg.expenses_count, 0)::int AS expenses_count,
+            (COALESCE(p_agg.purchase_paid, 0) + COALESCE(e_agg.expense_paid, 0) + COALESCE(unalloc_agg.unallocated_paid, 0))::numeric(14,4) AS total_paid,
+            GREATEST(
+              COALESCE(s.opening_balance, 0) + COALESCE(p_agg.purchase_outstanding, 0) + COALESCE(e_agg.expense_outstanding, 0) - COALESCE(unalloc_agg.unallocated_paid, 0),
+              0
+            )::numeric(14,4) AS outstanding_payable,
+            COALESCE(p_agg.overdue_purchases, 0) + COALESCE(e_agg.overdue_expenses, 0) AS overdue_amount,
+            NULLIF(LEAST(
+              COALESCE(p_agg.next_due_date, '9999-12-31'::date),
+              COALESCE(e_agg.next_due_date, '9999-12-31'::date)
+            ), '9999-12-31'::date) AS next_due_date,
             COALESCE(si_agg.ingredients_count, 0)::int AS supplied_ingredients_count
      FROM suppliers s
      LEFT JOIN (
        SELECT supplier_id,
               SUM(total_amount) AS total_purchased,
+              SUM(paid_amount) AS purchase_paid,
+              SUM(GREATEST(total_amount - paid_amount, 0)) AS purchase_outstanding,
+              SUM(CASE WHEN due_date IS NOT NULL AND due_date < CURRENT_DATE AND total_amount > paid_amount THEN GREATEST(total_amount - paid_amount, 0) ELSE 0 END) AS overdue_purchases,
+              MIN(CASE WHEN due_date IS NOT NULL AND total_amount > paid_amount THEN due_date ELSE NULL END) AS next_due_date,
               COUNT(*)::int AS purchases_count
        FROM stock_purchases
-       WHERE company_id = $1 AND status = 'RECEIVED'
+       WHERE company_id = $1 AND status = 'RECEIVED' AND supplier_id IS NOT NULL
        GROUP BY supplier_id
      ) p_agg ON p_agg.supplier_id = s.id
      LEFT JOIN (
-       SELECT supplier_id, SUM(amount) AS total_paid
-       FROM supplier_payments
-       WHERE company_id = $1
+       SELECT supplier_id,
+              SUM(amount) AS total_expenses,
+              SUM(paid_amount) AS expense_paid,
+              SUM(GREATEST(amount - paid_amount, 0)) AS expense_outstanding,
+              SUM(CASE WHEN due_date IS NOT NULL AND due_date < CURRENT_DATE AND amount > paid_amount THEN GREATEST(amount - paid_amount, 0) ELSE 0 END) AS overdue_expenses,
+              MIN(CASE WHEN due_date IS NOT NULL AND amount > paid_amount THEN due_date ELSE NULL END) AS next_due_date,
+              COUNT(*)::int AS expenses_count
+       FROM expenses
+       WHERE company_id = $1 AND supplier_id IS NOT NULL AND approval_status != 'REJECTED'
        GROUP BY supplier_id
-     ) pay_agg ON pay_agg.supplier_id = s.id
+     ) e_agg ON e_agg.supplier_id = s.id
+     LEFT JOIN (
+       SELECT supplier_id, SUM(amount) AS unallocated_paid
+       FROM supplier_payments
+       WHERE company_id = $1 AND purchase_id IS NULL AND expense_id IS NULL
+       GROUP BY supplier_id
+     ) unalloc_agg ON unalloc_agg.supplier_id = s.id
      LEFT JOIN (
        SELECT supplier_id, COUNT(*)::int AS ingredients_count
        FROM supplier_ingredients
@@ -262,10 +296,22 @@ async function getSupplierById(companyId, supplierId) {
   };
 }
 
-async function createSupplier(companyId, userId, payload) {
-  const { name, code, contactPerson, phone, email, address, gstin, paymentTerms, notes, ingredientIds } = payload || {};
+async function createSupplier(companyId, userId, payload, roleCode = 'ADMIN') {
+  const {
+    name, code, supplierCategory, contactPerson, phone, email, address, gstin,
+    goodsSupplied, paymentTerms, openingBalance = 0, openingBalanceDate = null,
+    notes, isActive = true, ingredientIds
+  } = payload || {};
   if (!name || !String(name).trim()) {
     throw new InventoryError('Supplier name is required.', 'VALIDATION_ERROR', 400);
+  }
+  const openBal = Number(openingBalance || 0);
+  if (openBal < 0) {
+    throw new InventoryError('Opening balance cannot be negative.', 'VALIDATION_ERROR', 400);
+  }
+  const normRole = String(roleCode || 'ADMIN').toUpperCase();
+  if (openBal > 0 && !['ADMIN', 'STORE_MANAGER'].includes(normRole)) {
+    throw new InventoryError('Only administrators or store managers can set an opening balance.', 'FORBIDDEN', 403);
   }
 
   const client = await pool.connect();
@@ -273,20 +319,26 @@ async function createSupplier(companyId, userId, payload) {
     await client.query('BEGIN');
     const insRes = await client.query(
       `INSERT INTO suppliers (
-         company_id, name, code, contact_person, phone, email, address, gstin, payment_terms, notes, created_by
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         company_id, name, code, supplier_category, contact_person, phone, email, address, gstin,
+         goods_supplied, payment_terms, opening_balance, opening_balance_date, notes, is_active, created_by
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::date, $14, $15, $16)
        RETURNING *`,
       [
         companyId,
         String(name).trim(),
         code ? String(code).trim().toUpperCase() : null,
+        supplierCategory ? String(supplierCategory).trim() : null,
         contactPerson || null,
         phone || null,
         email || null,
         address || null,
         gstin || null,
+        goodsSupplied || null,
         paymentTerms || null,
+        toDecimalString(openBal, 4),
+        openingBalanceDate || null,
         notes || null,
+        Boolean(isActive),
         userId
       ]
     );
@@ -318,7 +370,7 @@ async function createSupplier(companyId, userId, payload) {
   }
 }
 
-async function updateSupplier(companyId, supplierId, payload) {
+async function updateSupplier(companyId, supplierId, payload, roleCode = 'ADMIN') {
   const { withConfigBumpTx } = require('./hybrid-gateway.service');
   return withConfigBumpTx(pool, companyId, async (client) => {
     const curRes = await client.query('SELECT * FROM suppliers WHERE id = $1 AND company_id = $2', [supplierId, companyId]);
@@ -326,22 +378,36 @@ async function updateSupplier(companyId, supplierId, payload) {
       throw new InventoryError('Supplier not found.', 'NOT_FOUND', 404);
     }
     const c = curRes.rows[0];
+    const normRole = String(roleCode || 'ADMIN').toUpperCase();
+    if (payload.openingBalance !== undefined && Number(payload.openingBalance) !== Number(c.opening_balance || 0)) {
+      if (!['ADMIN', 'STORE_MANAGER'].includes(normRole)) {
+        throw new InventoryError('Only administrators or store managers can modify opening balance.', 'FORBIDDEN', 403);
+      }
+      if (Number(payload.openingBalance) < 0) {
+        throw new InventoryError('Opening balance cannot be negative.', 'VALIDATION_ERROR', 400);
+      }
+    }
     const res = await client.query(
       `UPDATE suppliers
-       SET name = $1, code = $2, contact_person = $3, phone = $4, email = $5,
-           address = $6, gstin = $7, payment_terms = $8, notes = $9,
-           is_active = $10, updated_at = clock_timestamp()
-       WHERE id = $11 AND company_id = $12
+       SET name = $1, code = $2, supplier_category = $3, contact_person = $4, phone = $5, email = $6,
+           address = $7, gstin = $8, goods_supplied = $9, payment_terms = $10,
+           opening_balance = $11, opening_balance_date = $12::date, notes = $13,
+           is_active = $14, updated_at = clock_timestamp()
+       WHERE id = $15 AND company_id = $16
        RETURNING *`,
       [
         payload.name !== undefined ? String(payload.name).trim() : c.name,
         payload.code !== undefined ? (payload.code ? String(payload.code).trim().toUpperCase() : null) : c.code,
+        payload.supplierCategory !== undefined ? payload.supplierCategory : c.supplier_category,
         payload.contactPerson !== undefined ? payload.contactPerson : c.contact_person,
         payload.phone !== undefined ? payload.phone : c.phone,
         payload.email !== undefined ? payload.email : c.email,
         payload.address !== undefined ? payload.address : c.address,
         payload.gstin !== undefined ? payload.gstin : c.gstin,
+        payload.goodsSupplied !== undefined ? payload.goodsSupplied : c.goods_supplied,
         payload.paymentTerms !== undefined ? payload.paymentTerms : c.payment_terms,
+        payload.openingBalance !== undefined ? toDecimalString(payload.openingBalance, 4) : c.opening_balance,
+        payload.openingBalanceDate !== undefined ? (payload.openingBalanceDate || null) : c.opening_balance_date,
         payload.notes !== undefined ? payload.notes : c.notes,
         payload.isActive !== undefined ? Boolean(payload.isActive) : c.is_active,
         supplierId,
@@ -878,8 +944,9 @@ async function completePurchaseCosting(companyId, userId, purchaseId, items) {
 }
 
 async function recordSupplierPayment(companyId, userId, supplierId, payload) {
-  const { purchaseId, paymentDate, amount, paymentMethod = 'CASH', paymentSource = null, shiftId = null, referenceNumber, notes } = payload || {};
-  if (!amount || Number(amount) <= 0) {
+  const { purchaseId = null, expenseId = null, paymentDate, amount, paymentMethod = 'CASH', paymentSource = null, shiftId = null, referenceNumber, notes } = payload || {};
+  const payAmount = Number(amount || 0);
+  if (!payAmount || payAmount <= 0) {
     throw new InventoryError('Positive payment amount is required.', 'VALIDATION_ERROR', 400);
   }
 
@@ -887,15 +954,18 @@ async function recordSupplierPayment(companyId, userId, supplierId, payload) {
   try {
     await client.query('BEGIN');
     const supRes = await client.query(
-      'SELECT id FROM suppliers WHERE id = $1 AND company_id = $2',
+      'SELECT id, name, opening_balance FROM suppliers WHERE id = $1 AND company_id = $2 FOR UPDATE',
       [supplierId, companyId]
     );
     if (supRes.rows.length === 0) {
       throw new InventoryError('Supplier not found.', 'NOT_FOUND', 404);
     }
+    const sup = supRes.rows[0];
 
+    // Lock open shift if paying from POS_CASH_DRAWER
+    const normPaySource = paymentSource ? String(paymentSource).toUpperCase() : null;
     let resolvedShiftId = shiftId || null;
-    if (String(paymentSource || '').toUpperCase() === 'POS_CASH_DRAWER') {
+    if (normPaySource === 'POS_CASH_DRAWER') {
       const shRes = resolvedShiftId
         ? await client.query(`SELECT id, status FROM cashier_shifts WHERE id = $1 AND company_id = $2 FOR UPDATE`, [resolvedShiftId, companyId])
         : await client.query(`SELECT id, status FROM cashier_shifts WHERE company_id = $1 AND cashier_id = $2 AND status = 'OPEN' ORDER BY opened_at DESC LIMIT 1 FOR UPDATE`, [companyId, userId]);
@@ -905,37 +975,118 @@ async function recordSupplierPayment(companyId, userId, supplierId, payload) {
       resolvedShiftId = shRes.rows[0].id;
     }
 
-    const normPaySource = paymentSource ? String(paymentSource).toUpperCase() : null;
-    const payRes = await client.query(
-      `INSERT INTO supplier_payments (
-         company_id, supplier_id, purchase_id, payment_date, amount, payment_method, payment_source, reference_number, notes, created_by
-       ) VALUES ($1, $2, $3, COALESCE($4::date, CURRENT_DATE), $5, $6, $7, $8, $9, $10)
-       RETURNING *`,
-      [companyId, supplierId, purchaseId || null, paymentDate || null, toDecimalString(amount, 4), paymentMethod, normPaySource, referenceNumber || null, notes || null, userId]
+    // Load unpaid purchases & unpaid expenses for overpayment check and FIFO allocation
+    const unpaidPurRes = await client.query(
+      `SELECT id, total_amount, paid_amount, purchase_date, created_at
+       FROM stock_purchases
+       WHERE company_id = $1 AND supplier_id = $2 AND status = 'RECEIVED' AND total_amount > paid_amount
+       ORDER BY purchase_date ASC, created_at ASC
+       FOR UPDATE`,
+      [companyId, supplierId]
+    );
+    const unpaidExpRes = await client.query(
+      `SELECT id, amount, paid_amount, incurred_date, created_at
+       FROM expenses
+       WHERE company_id = $1 AND supplier_id = $2 AND approval_status != 'REJECTED' AND amount > paid_amount
+       ORDER BY incurred_date ASC, created_at ASC
+       FOR UPDATE`,
+      [companyId, supplierId]
+    );
+    const unallocRes = await client.query(
+      `SELECT COALESCE(SUM(amount), 0) AS unalloc
+       FROM supplier_payments
+       WHERE company_id = $1 AND supplier_id = $2 AND purchase_id IS NULL AND expense_id IS NULL`,
+      [companyId, supplierId]
     );
 
-    if (String(paymentSource || '').toUpperCase() === 'POS_CASH_DRAWER' && resolvedShiftId) {
+    const purOutstandingTotal = unpaidPurRes.rows.reduce((s, r) => s + Math.max(0, Number(r.total_amount || 0) - Number(r.paid_amount || 0)), 0);
+    const expOutstandingTotal = unpaidExpRes.rows.reduce((s, r) => s + Math.max(0, Number(r.amount || 0) - Number(r.paid_amount || 0)), 0);
+    const openBal = Number(sup.opening_balance || 0);
+    const unallocPaid = Number(unallocRes.rows[0]?.unalloc || 0);
+    const totalSupplierOutstanding = Math.max(0, openBal + purOutstandingTotal + expOutstandingTotal - unallocPaid);
+
+    if (purchaseId) {
+      const targetP = unpaidPurRes.rows.find((r) => r.id === purchaseId);
+      const targetOut = targetP ? Math.max(0, Number(targetP.total_amount) - Number(targetP.paid_amount)) : 0;
+      if (payAmount > targetOut + 0.01) {
+        throw new InventoryError(`Payment ₹${payAmount.toFixed(2)} exceeds purchase outstanding ₹${targetOut.toFixed(2)}.`, 'OVERPAYMENT_NOT_ALLOWED', 400);
+      }
+    } else if (expenseId) {
+      const targetE = unpaidExpRes.rows.find((r) => r.id === expenseId);
+      const targetOut = targetE ? Math.max(0, Number(targetE.amount) - Number(targetE.paid_amount)) : 0;
+      if (payAmount > targetOut + 0.01) {
+        throw new InventoryError(`Payment ₹${payAmount.toFixed(2)} exceeds expense outstanding ₹${targetOut.toFixed(2)}.`, 'OVERPAYMENT_NOT_ALLOWED', 400);
+      }
+    } else if (payAmount > totalSupplierOutstanding + 0.01) {
+      throw new InventoryError(`Payment ₹${payAmount.toFixed(2)} exceeds supplier outstanding ₹${totalSupplierOutstanding.toFixed(2)}.`, 'OVERPAYMENT_NOT_ALLOWED', 400);
+    }
+
+    const payRes = await client.query(
+      `INSERT INTO supplier_payments (
+         company_id, supplier_id, purchase_id, expense_id, payment_date, amount, payment_method, payment_source, reference_number, notes, created_by
+       ) VALUES ($1, $2, $3, $4, COALESCE($5::date, CURRENT_DATE), $6, $7, $8, $9, $10, $11)
+       RETURNING *`,
+      [companyId, supplierId, purchaseId || null, expenseId || null, paymentDate || null, toDecimalString(payAmount, 4), paymentMethod, normPaySource, referenceNumber || null, notes || null, userId]
+    );
+
+    if (normPaySource === 'POS_CASH_DRAWER' && resolvedShiftId) {
       await client.query(
         `INSERT INTO cash_drawer_movements (
            company_id, shift_id, movement_type, amount, source_type, source_id, reference_number, notes, recorded_by
          ) VALUES ($1, $2, 'SUPPLIER_OUTFLOW', $3, 'SUPPLIER_PAYMENT', $4, $5, $6, $7)`,
-        [companyId, resolvedShiftId, Number(amount).toFixed(2), payRes.rows[0].id, referenceNumber || null, notes || 'Supplier payment from drawer', userId]
+        [companyId, resolvedShiftId, payAmount.toFixed(2), payRes.rows[0].id, referenceNumber || null, notes || `Supplier payment to ${sup.name}`, userId]
       );
     }
 
-    if (purchaseId) {
-      const pRes = await client.query(
-        'SELECT id, total_amount, paid_amount FROM stock_purchases WHERE id = $1 AND company_id = $2 FOR UPDATE',
-        [purchaseId, companyId]
+    // Apply payment to explicit target or FIFO across purchases then credit expenses
+    let remaining = payAmount;
+    const applyToPurchase = async (pRow, alloc) => {
+      const newPaid = Number(pRow.paid_amount || 0) + alloc;
+      const total = Number(pRow.total_amount || 0);
+      const nextStatus = newPaid >= total - 0.005 && total > 0 ? 'PAID' : (newPaid > 0 ? 'PARTIAL' : 'UNPAID');
+      await client.query(
+        'UPDATE stock_purchases SET paid_amount = $1, payment_status = $2, updated_at = clock_timestamp() WHERE id = $3',
+        [toDecimalString(newPaid, 4), nextStatus, pRow.id]
       );
-      if (pRes.rows.length > 0) {
-        const newPaid = Number(pRes.rows[0].paid_amount || 0) + Number(amount);
-        const total = Number(pRes.rows[0].total_amount || 0);
-        const nextStatus = newPaid >= total && total > 0 ? 'PAID' : (newPaid > 0 ? 'PARTIAL' : 'UNPAID');
-        await client.query(
-          'UPDATE stock_purchases SET paid_amount = $1, payment_status = $2, updated_at = clock_timestamp() WHERE id = $3',
-          [toDecimalString(newPaid, 4), nextStatus, purchaseId]
-        );
+    };
+    const applyToExpense = async (eRow, alloc) => {
+      const newPaid = Number(eRow.paid_amount || 0) + alloc;
+      const total = Number(eRow.amount || 0);
+      const nextStatus = newPaid >= total - 0.005 && total > 0 ? 'PAID' : (newPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID');
+      await client.query(
+        'UPDATE expenses SET paid_amount = $1, payment_status = $2, updated_at = clock_timestamp() WHERE id = $3',
+        [newPaid.toFixed(2), nextStatus, eRow.id]
+      );
+      await client.query(
+        `INSERT INTO expense_payments (
+           company_id, expense_id, amount, payment_date, payment_method, payment_source, shift_id, reference_number, notes, status, paid_by
+         ) VALUES ($1, $2, $3, COALESCE($4::date, CURRENT_DATE), $5, $6, $7, $8, $9, 'POSTED', $10)`,
+        [companyId, eRow.id, alloc.toFixed(2), paymentDate || null, paymentMethod, normPaySource || 'BUSINESS_BANK', resolvedShiftId, referenceNumber || null, notes || `Supplier settlement (${sup.name})`, userId]
+      );
+    };
+
+    if (purchaseId) {
+      const targetP = unpaidPurRes.rows.find((r) => r.id === purchaseId);
+      if (targetP) await applyToPurchase(targetP, payAmount);
+    } else if (expenseId) {
+      const targetE = unpaidExpRes.rows.find((r) => r.id === expenseId);
+      if (targetE) await applyToExpense(targetE, payAmount);
+    } else {
+      const obligations = [
+        ...unpaidPurRes.rows.map((p) => ({ kind: 'PURCHASE', date: new Date(p.purchase_date || p.created_at).getTime(), row: p, rem: Math.max(0, Number(p.total_amount) - Number(p.paid_amount)) })),
+        ...unpaidExpRes.rows.map((e) => ({ kind: 'EXPENSE', date: new Date(e.incurred_date || e.created_at).getTime(), row: e, rem: Math.max(0, Number(e.amount) - Number(e.paid_amount)) }))
+      ].sort((a, b) => a.date - b.date);
+
+      for (const ob of obligations) {
+        if (remaining <= 0.005) break;
+        const alloc = Math.min(remaining, ob.rem);
+        if (alloc <= 0) continue;
+        if (ob.kind === 'PURCHASE') {
+          await applyToPurchase(ob.row, alloc);
+        } else {
+          await applyToExpense(ob.row, alloc);
+        }
+        remaining = Math.max(0, remaining - alloc);
       }
     }
 
@@ -945,7 +1096,7 @@ async function recordSupplierPayment(companyId, userId, supplierId, payload) {
       action: 'SUPPLIER_PAYMENT_RECORDED',
       entityType: 'SUPPLIER_PAYMENT',
       entityId: payRes.rows[0].id,
-      newValues: { supplierId, purchaseId: purchaseId || null, amount: toDecimalString(amount, 4), paymentMethod }
+      newValues: { supplierId, purchaseId: purchaseId || null, expenseId: expenseId || null, amount: toDecimalString(payAmount, 4), paymentMethod }
     });
 
     await enqueueSupplierPurchaseOutboxTx(client, companyId, { purchaseId: purchaseId || null, paymentId: payRes.rows[0].id });
@@ -958,6 +1109,236 @@ async function recordSupplierPayment(companyId, userId, supplierId, payload) {
   } finally {
     client.release();
   }
+}
+
+async function getSupplierOverviewAndPayables(companyId, filters = {}) {
+  const { supplierId = null, paymentStatus = null, startDate = null, endDate = null } = filters || {};
+  const suppliers = await listSuppliers(companyId, filters);
+
+  const purConds = [`sp.company_id = $1`, `sp.status = 'RECEIVED'`];
+  const purParams = [companyId];
+  let pIdx = 2;
+  if (supplierId) { purConds.push(`sp.supplier_id = $${pIdx++}`); purParams.push(supplierId); }
+  if (paymentStatus) { purConds.push(`sp.payment_status = $${pIdx++}`); purParams.push(paymentStatus); }
+  if (startDate) { purConds.push(`sp.purchase_date >= $${pIdx++}::date`); purParams.push(startDate); }
+  if (endDate) { purConds.push(`sp.purchase_date <= $${pIdx++}::date`); purParams.push(endDate); }
+
+  const expConds = [`e.company_id = $1`, `e.supplier_id IS NOT NULL`, `e.approval_status != 'REJECTED'`];
+  const expParams = [companyId];
+  let eIdx = 2;
+  if (supplierId) { expConds.push(`e.supplier_id = $${eIdx++}`); expParams.push(supplierId); }
+  if (paymentStatus) {
+    const mapped = paymentStatus === 'PARTIAL' ? 'PARTIALLY_PAID' : paymentStatus;
+    expConds.push(`e.payment_status = $${eIdx++}`);
+    expParams.push(mapped);
+  }
+  if (startDate) { expConds.push(`e.incurred_date >= $${eIdx++}::date`); expParams.push(startDate); }
+  if (endDate) { expConds.push(`e.incurred_date <= $${eIdx++}::date`); expParams.push(endDate); }
+
+  const [purRes, expRes, payRes] = await Promise.all([
+    pool.query(
+      `SELECT sp.*, s.name AS supplier_name
+       FROM stock_purchases sp
+       LEFT JOIN suppliers s ON sp.supplier_id = s.id
+       WHERE ${purConds.join(' AND ')}
+       ORDER BY sp.purchase_date DESC, sp.created_at DESC
+       LIMIT 150`,
+      purParams
+    ),
+    pool.query(
+      `SELECT e.*, s.name AS supplier_name
+       FROM expenses e
+       JOIN suppliers s ON e.supplier_id = s.id
+       WHERE ${expConds.join(' AND ')}
+       ORDER BY e.incurred_date DESC, e.created_at DESC
+       LIMIT 150`,
+      expParams
+    ),
+    pool.query(
+      `SELECT sp.*, s.name AS supplier_name, u.full_name AS recorded_by_name
+       FROM supplier_payments sp
+       JOIN suppliers s ON sp.supplier_id = s.id
+       LEFT JOIN users u ON sp.created_by = u.id
+       WHERE sp.company_id = $1 ${supplierId ? 'AND sp.supplier_id = $2' : ''}
+       ORDER BY sp.payment_date DESC, sp.created_at DESC
+       LIMIT 150`,
+      supplierId ? [companyId, supplierId] : [companyId]
+    )
+  ]);
+
+  const activeSuppliers = suppliers.filter((s) => s.is_active);
+  const totalPurchases = suppliers.reduce((sum, s) => sum + Number(s.total_purchased || 0), 0);
+  const totalExpenses = suppliers.reduce((sum, s) => sum + Number(s.total_expenses || 0), 0);
+  const totalPaid = suppliers.reduce((sum, s) => sum + Number(s.total_paid || 0), 0);
+  const totalOutstanding = suppliers.reduce((sum, s) => sum + Number(s.outstanding_payable || 0), 0);
+  const overdueAmount = suppliers.reduce((sum, s) => sum + Number(s.overdue_amount || 0), 0);
+  const upcomingDues = suppliers
+    .filter((s) => s.next_due_date && Number(s.outstanding_payable || 0) > 0)
+    .sort((a, b) => new Date(a.next_due_date) - new Date(b.next_due_date))
+    .slice(0, 10);
+
+  const payables = [
+    ...purRes.rows
+      .filter((p) => Number(p.total_amount || 0) - Number(p.paid_amount || 0) > 0.009)
+      .map((p) => ({
+        payableType: 'PURCHASE',
+        id: p.id,
+        supplierId: p.supplier_id,
+        supplierName: p.supplier_name || 'Walk-in',
+        reference: p.purchase_number,
+        invoiceReference: p.invoice_reference,
+        date: p.purchase_date,
+        dueDate: p.due_date,
+        totalAmount: Number(p.total_amount || 0),
+        paidAmount: Number(p.paid_amount || 0),
+        outstanding: Math.max(0, Number(p.total_amount || 0) - Number(p.paid_amount || 0)),
+        paymentStatus: p.payment_status
+      })),
+    ...expRes.rows
+      .filter((e) => Number(e.amount || 0) - Number(e.paid_amount || 0) > 0.009)
+      .map((e) => ({
+        payableType: 'EXPENSE',
+        id: e.id,
+        supplierId: e.supplier_id,
+        supplierName: e.supplier_name,
+        reference: e.expense_number,
+        invoiceReference: e.reference_number || e.description,
+        date: e.incurred_date,
+        dueDate: e.due_date,
+        totalAmount: Number(e.amount || 0),
+        paidAmount: Number(e.paid_amount || 0),
+        outstanding: Math.max(0, Number(e.amount || 0) - Number(e.paid_amount || 0)),
+        paymentStatus: e.payment_status
+      }))
+  ].sort((a, b) => new Date(b.date) - new Date(a.date));
+
+  return {
+    overview: {
+      totalActiveSuppliers: activeSuppliers.length,
+      totalSuppliers: suppliers.length,
+      totalPurchases: toDecimalString(totalPurchases, 2),
+      totalExpenses: toDecimalString(totalExpenses, 2),
+      totalPaid: toDecimalString(totalPaid, 2),
+      totalOutstanding: toDecimalString(totalOutstanding, 2),
+      overdueAmount: toDecimalString(overdueAmount, 2),
+      upcomingDues
+    },
+    suppliers,
+    purchases: purRes.rows,
+    expenses: expRes.rows,
+    payables,
+    settlements: payRes.rows
+  };
+}
+
+async function getSupplierLedger(companyId, supplierId, filters = {}) {
+  const { startDate = null, endDate = null } = filters || {};
+  const sRes = await pool.query('SELECT * FROM suppliers WHERE id = $1 AND company_id = $2', [supplierId, companyId]);
+  if (sRes.rows.length === 0) {
+    throw new InventoryError('Supplier not found.', 'NOT_FOUND', 404);
+  }
+  const supplier = sRes.rows[0];
+
+  const [purRes, expRes, payRes] = await Promise.all([
+    pool.query(
+      `SELECT sp.*, u.full_name AS recorded_by_name
+       FROM stock_purchases sp
+       LEFT JOIN users u ON sp.created_by = u.id
+       WHERE sp.company_id = $1 AND sp.supplier_id = $2 AND sp.status = 'RECEIVED'
+       ORDER BY sp.purchase_date ASC, sp.created_at ASC`,
+      [companyId, supplierId]
+    ),
+    pool.query(
+      `SELECT e.*, u.full_name AS recorded_by_name
+       FROM expenses e
+       LEFT JOIN users u ON e.recorded_by = u.id
+       WHERE e.company_id = $1 AND e.supplier_id = $2 AND e.approval_status != 'REJECTED'
+       ORDER BY e.incurred_date ASC, e.created_at ASC`,
+      [companyId, supplierId]
+    ),
+    pool.query(
+      `SELECT sp.*, u.full_name AS recorded_by_name
+       FROM supplier_payments sp
+       LEFT JOIN users u ON sp.created_by = u.id
+       WHERE sp.company_id = $1 AND sp.supplier_id = $2
+       ORDER BY sp.payment_date ASC, sp.created_at ASC`,
+      [companyId, supplierId]
+    )
+  ]);
+
+  const entries = [];
+  if (Number(supplier.opening_balance || 0) > 0) {
+    entries.push({
+      entryType: 'OPENING_BALANCE',
+      date: supplier.opening_balance_date || supplier.created_at,
+      reference: 'OPENING',
+      description: 'Opening payable balance',
+      dueDate: null,
+      debitPayable: Number(supplier.opening_balance || 0),
+      creditPaid: 0,
+      recordedBy: 'Admin',
+      sourceId: supplier.id
+    });
+  }
+  for (const p of purRes.rows) {
+    entries.push({
+      entryType: 'STOCK_PURCHASE',
+      date: p.purchase_date || p.created_at,
+      reference: p.purchase_number,
+      description: p.invoice_reference ? `Stock Purchase (${p.invoice_reference})` : 'Stock Purchase',
+      dueDate: p.due_date,
+      debitPayable: Number(p.total_amount || 0),
+      creditPaid: 0,
+      recordedBy: p.recorded_by_name || 'Staff',
+      sourceId: p.id
+    });
+  }
+  for (const e of expRes.rows) {
+    entries.push({
+      entryType: 'CREDIT_EXPENSE',
+      date: e.incurred_date || e.created_at,
+      reference: e.expense_number,
+      description: `${e.category_name_snapshot}: ${e.description}`,
+      dueDate: e.due_date,
+      debitPayable: Number(e.amount || 0),
+      creditPaid: 0,
+      recordedBy: e.recorded_by_name || 'Staff',
+      sourceId: e.id
+    });
+  }
+  for (const pay of payRes.rows) {
+    entries.push({
+      entryType: 'PAYMENT',
+      date: pay.payment_date || pay.created_at,
+      reference: pay.reference_number || pay.payment_method,
+      description: `Settlement via ${pay.payment_method}${pay.payment_source ? ` (${pay.payment_source})` : ''}`,
+      dueDate: null,
+      debitPayable: 0,
+      creditPaid: Number(pay.amount || 0),
+      recordedBy: pay.recorded_by_name || 'Staff',
+      sourceId: pay.id
+    });
+  }
+
+  entries.sort((a, b) => new Date(a.date) - new Date(b.date));
+  let running = 0;
+  const ledger = entries
+    .map((en) => {
+      running = running + en.debitPayable - en.creditPaid;
+      return { ...en, runningBalance: Number(running.toFixed(2)) };
+    })
+    .filter((en) => {
+      const d = String(en.date || '').slice(0, 10);
+      if (startDate && d < startDate) return false;
+      if (endDate && d > endDate) return false;
+      return true;
+    });
+
+  return {
+    supplier,
+    currentBalance: Number(Math.max(running, 0).toFixed(2)),
+    ledger
+  };
 }
 
 // ============================================================================
@@ -1386,6 +1767,8 @@ module.exports = {
   receivePurchaseOrder,
   completePurchaseCosting,
   recordSupplierPayment,
+  getSupplierOverviewAndPayables,
+  getSupplierLedger,
   listStockCountSessions,
   submitStockCount,
   reviewStockCountSession,

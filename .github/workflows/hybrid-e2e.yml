@@ -106,7 +106,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p reports
-          node --test backend/tests/integrated-inventory-finance.integration.test.js 2>&1 | tee reports/phase14-pg16.log
+          node --test backend/tests/integrated-inventory-finance.integration.test.js backend/tests/supplier-management-e2e.integration.test.js 2>&1 | tee reports/phase14-pg16.log
       - name: Playwright Chromium real browser E2E (Real PG + Node + React)
         env:
           TEST_DATABASE_URL: postgresql://pos_test:pos_test_password@127.0.0.1:5432/eightit_e2e_test
