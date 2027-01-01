@@ -239,7 +239,7 @@ describe('Phase 14: Integrated Inventory, Expenses, Supplier Credit & P&L Accept
 
     const invRep = await request(app).get('/api/v1/reports/inventory').set('Authorization', `Bearer ${adminToken}`);
     assert.equal(invRep.status, 200);
-    assert.equal(Number(invRep.body.data.summary.totalValuation), 480);
+    assert.equal(Number(invRep.body.summary.totalValuation), 480);
 
     const pnl1 = await request(app).get('/api/v1/reports/profitability?preset=today').set('Authorization', `Bearer ${adminToken}`);
     assert.equal(pnl1.status, 200);
@@ -274,7 +274,7 @@ describe('Phase 14: Integrated Inventory, Expenses, Supplier Credit & P&L Accept
     assert.equal(Number(s2.estimatedOperatingProfit), 280);
 
     const invRep2 = await request(app).get('/api/v1/reports/inventory').set('Authorization', `Bearer ${adminToken}`);
-    assert.equal(Number(invRep2.body.data.summary.totalValuation), 480);
+    assert.equal(Number(invRep2.body.summary.totalValuation), 480);
 
     const drawerMovs = await pool.query(
       `SELECT COALESCE(SUM(amount), 0)::numeric(12,2) AS total_outflow FROM cash_drawer_movements WHERE company_id = $1 AND shift_id = $2`,
