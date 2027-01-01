@@ -181,7 +181,7 @@ async function main() {
     await runWithContext('waiter', async (page) => {
       await loginUi(page, waiterUser, '/waiter');
       await page.screenshot({ path: path.join(shotsDir, '03-waiter-tables.png') });
-      await page.getByText(/Table 1/i).first().click();
+      await page.locator('.table-card').first().click();
       await page.waitForTimeout(300);
       const groupBtn = page.getByText(/Table 1A/i).first();
       if (await groupBtn.isVisible().catch(() => false)) {
