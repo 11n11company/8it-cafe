@@ -169,7 +169,7 @@ async function main() {
       await page.locator('.btn-checkout, button:has-text("Proceed to Payment")').first().click();
       await page.waitForTimeout(400);
       await page.screenshot({ path: path.join(shotsDir, '02-cashier-checkout.png') });
-      const completeBtn = page.getByRole('button', { name: /Complete Payment|Confirm|Pay/i }).first();
+      const completeBtn = page.locator('.ui-modal-overlay').getByRole('button', { name: /Complete Payment|Confirm|Pay/i }).first();
       if (await completeBtn.isVisible().catch(() => false)) {
         await completeBtn.click();
         await page.waitForTimeout(600);
