@@ -141,8 +141,9 @@ describe('Online-First with Local Offline Backup — PostgreSQL Integration & Fa
       [tableId, companyId]
     );
     const bgRes = await pool.query(
-      `INSERT INTO table_billing_groups (company_id, table_id, group_code, display_label, sort_order, is_active)
-       VALUES ($1, $2, 'A', 'Table 10A', 1, TRUE)
+      `INSERT INTO table_billing_groups (company_id, table_id, group_index, group_suffix, display_label, is_active)
+       VALUES ($1, $2, 1, 'A', 'Table 10A', TRUE)
+       ON CONFLICT (table_id, group_index) DO UPDATE SET display_label = EXCLUDED.display_label
        RETURNING id`,
       [companyId, tableId]
     );

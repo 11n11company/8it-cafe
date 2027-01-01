@@ -55,9 +55,9 @@ describe('Phase 14: Integrated Inventory, Expenses, Supplier Credit & P&L Accept
       [outletId, companyId]
     );
     await pool.query(
-      `INSERT INTO stock_locations (id, company_id, outlet_id, code, name, location_type, is_default, is_active)
-       VALUES ($1, $2, $3, 'MAIN', 'Main Kitchen', 'MAIN_STORE', TRUE, TRUE)`,
-      [locationId, companyId, outletId]
+      `INSERT INTO stock_locations (id, company_id, code, name, is_default, is_active)
+       VALUES ($1, $2, 'MAIN', 'Main Kitchen', TRUE, TRUE)`,
+      [locationId, companyId]
     );
 
     const adminUsername = `p14_admin_${suffix}`;
