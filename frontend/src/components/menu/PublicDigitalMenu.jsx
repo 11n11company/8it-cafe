@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { api, generateUUID } from '../../services/api';
+import { RealtimeClient } from '../../services/realtime';
 import {
   Search,
   ShoppingBag,
@@ -47,21 +48,21 @@ const STATUS_DISPLAY = {
     Icon: AlertTriangle
   },
   APPROVED: {
-    label: 'Approved · Preparing',
-    bg: '#ECFDF5',
-    color: '#174D38',
-    border: '#A7F3D0',
-    Icon: CheckCircle2
-  },
-  PREPARING: {
-    label: 'Preparing',
+    label: 'Approved',
     bg: '#ECFDF5',
     color: '#174D38',
     border: '#A7F3D0',
     Icon: CheckCircle2
   },
   COMPLETED: {
-    label: 'Served · Completed',
+    label: 'Completed / Settled',
+    bg: '#F4EFE6',
+    color: '#2C1D18',
+    border: '#E0D6C5',
+    Icon: CheckCircle2
+  },
+  SETTLED: {
+    label: 'Completed / Settled',
     bg: '#F4EFE6',
     color: '#2C1D18',
     border: '#E0D6C5',
@@ -178,17 +179,28 @@ export function PublicDigitalMenu({ tableToken }) {
   const [callingWaiter, setCallingWaiter] = useState(false);
   const [serviceCall, setServiceCall] = useState(null);
   const [callError, setCallError] = useState('');
+  const [visitSettled, setVisitSettled] = useState(false);
+  const [isGuestWsConnected, setIsGuestWsConnected] = useState(false);
 
   const orderIdemKeyRef = useRef(null);
 
   const fetchOrders = useCallback(async (tok = guestToken) => {
     if (!tok) return;
     try {
-      const res = await api.publicMenu.getOrders(tableToken, tok);
+      const res = await api.publicMenu.getSession(tableToken, tok);
       if (res?.data) {
         setOrdersData(res.data);
+        setVisitSettled(false);
       }
-    } catch { /* ignore */ }
+    } catch (err) {
+      if (err?.code === 'SESSION_CLOSED' || err?.code === 'GUEST_SESSION_INVALID' || err?.status === 401) {
+        setVisitSettled(true);
+        writeStoredToken(null);
+        writeStoredCallId(null);
+        setGuestToken(null);
+        setServiceCall(null);
+      }
+    }
   }, [tableToken, guestToken]);
 
   // Parallel initial load: resolve table + preload public catalog + check active service call
@@ -250,8 +262,92 @@ export function PublicDigitalMenu({ tableToken }) {
     return () => { mounted = false; };
   }, [tableToken]);
 
-  // Poll active service call status while PENDING or ACKNOWLEDGED
+  // Guest-scoped WebSocket connection for instant order, service-call, and settlement updates
   useEffect(() => {
+    if (!guestToken || visitSettled) {
+      setIsGuestWsConnected(false);
+      return undefined;
+    }
+
+    const client = new RealtimeClient({
+      fetchTicket: () => api.publicMenu.realtimeTicket(tableToken, guestToken),
+      fetchEventsSince: (sinceSeq) => api.publicMenu.realtimeEvents(tableToken, guestToken, sinceSeq, 200)
+    });
+
+    const unsubStatus = client.onStatusChange((st) => {
+      setIsGuestWsConnected(st === 'connected');
+    });
+
+    const unsubEvents = client.subscribe(
+      ['digital_order.updated', 'service_call.updated', 'order.updated', 'menu.availability_changed', 'realtime.resync'],
+      (evt) => {
+        if (evt.type === 'digital_order.updated' || evt.type === 'realtime.resync') {
+          fetchOrders(guestToken);
+        }
+        if (evt.type === 'service_call.updated') {
+          const p = evt.payload || {};
+          if (p.id && p.status) {
+            setServiceCall((prev) => (prev && prev.id !== p.id ? prev : { ...(prev || {}), ...p }));
+            if (['RESOLVED', 'EXPIRED', 'COMPLETED'].includes(p.status)) {
+              writeStoredCallId(null);
+            }
+          } else {
+            api.publicMenu.getActiveServiceCall(tableToken, guestToken, p.id || null)
+              .then((r) => r?.data && setServiceCall(r.data))
+              .catch(() => {});
+          }
+        }
+        if (evt.type === 'order.updated') {
+          const st = String(evt.payload?.status || '').toUpperCase();
+          if (st === 'CLOSED' || st === 'SETTLED' || st === 'CANCELLED') {
+            setVisitSettled(true);
+            writeStoredToken(null);
+            writeStoredCallId(null);
+            setGuestToken(null);
+            setServiceCall(null);
+            setOrdersData((prev) => ({
+              ...prev,
+              orders: (prev.orders || []).map((o) =>
+                o.status === 'APPROVED' ? { ...o, status: 'COMPLETED' } : o
+              )
+            }));
+          } else {
+            fetchOrders(guestToken);
+          }
+        }
+        if (evt.type === 'menu.availability_changed') {
+          api.publicMenu.getCatalog(tableToken)
+            .then((catRes) => catRes?.data && setCatalog(catRes.data))
+            .catch(() => {});
+        }
+      }
+    );
+
+    client.connect({ companyId: tableToken, userId: guestToken, roleCode: 'CUSTOMER' });
+
+    const onVis = () => {
+      client.handleVisibilityChange(document.hidden);
+      if (!document.hidden) {
+        fetchOrders(guestToken);
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVis);
+    }
+
+    return () => {
+      unsubStatus();
+      unsubEvents();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVis);
+      }
+      client.disconnect();
+    };
+  }, [tableToken, guestToken, visitSettled, fetchOrders]);
+
+  // Bounded fallback polling ONLY when WebSocket is disconnected
+  useEffect(() => {
+    if (isGuestWsConnected) return undefined;
     if (!serviceCall || !['PENDING', 'ACKNOWLEDGED'].includes(serviceCall.status)) return undefined;
     const timer = setInterval(async () => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -264,24 +360,24 @@ export function PublicDigitalMenu({ tableToken }) {
           }
         }
       } catch { /* ignore */ }
-    }, 6000);
+    }, 8000);
     return () => clearInterval(timer);
-  }, [serviceCall, tableToken, guestToken]);
+  }, [isGuestWsConnected, serviceCall, tableToken, guestToken]);
 
-  // Poll Your Orders while tracking modal is open or an order is awaiting approval
   const hasPendingOrder = useMemo(
     () => (ordersData.orders || []).some((o) => ['PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER', 'APPROVED'].includes(o.status)),
     [ordersData.orders]
   );
   useEffect(() => {
+    if (isGuestWsConnected) return undefined;
     if (!guestToken || (!ordersOpen && !hasPendingOrder && phase !== 'order_confirmed')) return undefined;
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && !document.hidden) {
         fetchOrders(guestToken);
       }
-    }, 7000);
+    }, 8000);
     return () => clearInterval(timer);
-  }, [guestToken, ordersOpen, hasPendingOrder, phase, fetchOrders]);
+  }, [isGuestWsConnected, guestToken, ordersOpen, hasPendingOrder, phase, fetchOrders]);
 
   const handleCallWaiter = async () => {
     if (callingWaiter) return;
@@ -414,6 +510,13 @@ export function PublicDigitalMenu({ tableToken }) {
       const orderRes = await api.publicMenu.submitOrder(tableToken, activeTok, payload);
       const created = orderRes?.data;
       setLastPlacedOrder(created);
+      if (created?.id) {
+        setVisitSettled(false);
+        setOrdersData((prev) => ({
+          ...prev,
+          orders: [created, ...(prev.orders || []).filter((o) => o.id !== created.id)]
+        }));
+      }
       setCart({});
       setSpecialInstructions('');
       orderIdemKeyRef.current = null;
@@ -1125,22 +1228,56 @@ export function PublicDigitalMenu({ tableToken }) {
               <div style={{ padding: '32px 0', textAlign: 'center', color: THEME.muted }}>No orders placed yet.</div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {visitSettled && (
+                  <div style={{ padding: '12px 14px', borderRadius: '12px', background: '#ECFDF5', border: '1px solid #A7F3D0', color: '#174D38', fontSize: '0.86rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+                    <span><strong>Visit Completed / Settled.</strong> Thank you for dining with us!</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVisitSettled(false);
+                        setOrdersData({ session: null, currentBill: null, orders: [] });
+                        setConfirmedSession(null);
+                        setOrdersOpen(false);
+                        setPhase('welcome');
+                      }}
+                      style={{ padding: '6px 10px', borderRadius: '8px', border: 'none', background: THEME.primary, color: '#fff', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                    >
+                      New Visit
+                    </button>
+                  </div>
+                )}
                 {(ordersData.orders || []).map((ord) => {
-                  const st = STATUS_DISPLAY[ord.status] || STATUS_DISPLAY.PENDING_APPROVAL;
+                  const st = STATUS_DISPLAY[visitSettled && ord.status === 'APPROVED' ? 'COMPLETED' : ord.status] || STATUS_DISPLAY.PENDING_APPROVAL;
+                  const groupTitle = ord.approvedGroupLabel || ord.requestedGroupLabel || `Table ${ord.tableNumber || tableInfo?.tableNumber || ''}`;
+                  const orderRef = `ORD-${String(ord.id).slice(0, 8).toUpperCase()}`;
                   return (
                     <div key={ord.id} style={{ padding: '14px', borderRadius: '14px', border: `1px solid ${THEME.border}`, background: THEME.bg }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
                         <span style={{ fontSize: '0.78rem', fontWeight: 700, padding: '4px 10px', borderRadius: '999px', background: st.bg, border: `1px solid ${st.border}`, color: st.color }}>
                           {st.label}
                         </span>
                         <span style={{ fontWeight: 700, color: THEME.primary }}>Rs.{Number(ord.totalAmount || 0).toFixed(0)}</span>
                       </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: THEME.muted, marginBottom: '8px' }}>
+                        <span>{orderRef} · {groupTitle}</span>
+                        {ord.createdAt && <span>{new Date(ord.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}
+                      </div>
                       {(ord.items || []).map((it) => (
                         <div key={it.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.86rem', padding: '2px 0' }}>
-                          <span>{it.quantity} × {it.productName}</span>
+                          <span>{it.quantity} × {it.productName} <span style={{ color: THEME.muted, fontSize: '0.76rem' }}>(Rs.{Number(it.unitPrice || 0).toFixed(0)})</span></span>
                           <span>Rs.{Number(it.lineTotal || 0).toFixed(0)}</span>
                         </div>
                       ))}
+                      {ord.specialInstructions && (
+                        <div style={{ marginTop: '6px', fontSize: '0.78rem', color: THEME.muted, fontStyle: 'italic' }}>
+                          Note: {ord.specialInstructions}
+                        </div>
+                      )}
+                      {ord.rejectionReason && (
+                        <div style={{ marginTop: '6px', fontSize: '0.78rem', color: '#B91C1C' }}>
+                          Reason: {ord.rejectionReason}
+                        </div>
+                      )}
                       {ord.status === 'REVISION_PENDING_CUSTOMER' && (
                         <button type="button" onClick={() => handleConfirmRevision(ord.id)} style={{ marginTop: '10px', width: '100%', padding: '9px', borderRadius: '10px', border: 'none', background: THEME.primary, color: '#fff', fontWeight: 600, cursor: 'pointer' }}>
                           Confirm Changes

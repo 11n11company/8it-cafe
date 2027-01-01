@@ -104,7 +104,9 @@ export function BillingGroupModal({
               >
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <strong style={{ fontSize: '1rem', color: '#0F172A' }}>{group.displayLabel}</strong>
+                    <strong style={{ fontSize: '1rem', color: '#0F172A' }}>
+                      {group.displayLabel}{session?.customerName ? ` — ${session.customerName}` : ''}
+                    </strong>
                     <span
                       style={{
                         fontSize: '0.72rem',
@@ -120,13 +122,9 @@ export function BillingGroupModal({
                   </div>
                   {session ? (
                     <div style={{ fontSize: '0.82rem', color: '#475569', display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                      {session.customerName && (
-                        <>
-                          <strong style={{ color: '#0A3D29' }}>Customer: {session.customerName}</strong>
-                          <span>·</span>
-                        </>
-                      )}
                       <span>{session.orderedItemsCount || 0} items</span>
+                      <span>·</span>
+                      <strong style={{ color: '#0A3D29' }}>₹{session.currentOrderAmount || '0.00'}</strong>
                       <span>·</span>
                       <span>Waiter: {session.waiterName}</span>
                     </div>

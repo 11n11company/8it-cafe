@@ -66,8 +66,18 @@ function isPrincipalAuthorizedForEvent(principal, event) {
     if ((event.type === 'digital_order.updated' || event.type === 'service_call.updated') && principal.guestSessionId && event.payload?.guestSessionId) {
       return principal.guestSessionId === event.payload.guestSessionId;
     }
-    if (event.type === 'order.updated' && principal.tableSessionId && event.tableSessionId) {
-      return principal.tableSessionId === event.tableSessionId;
+    if (event.type === 'order.updated') {
+      if (principal.tableSessionId && event.tableSessionId && principal.tableSessionId === event.tableSessionId) {
+        return true;
+      }
+      if (
+        principal.guestSessionId &&
+        Array.isArray(event.payload?.guestSessionIds) &&
+        event.payload.guestSessionIds.includes(principal.guestSessionId)
+      ) {
+        return true;
+      }
+      return false;
     }
     return false;
   }
@@ -173,7 +183,7 @@ async function publishEventBestEffort(dbPool, eventInput) {
  */
 async function fetchEventsSince(
   dbPool,
-  { companyId, sinceSeq = 0, limit = 200, principalType, roleCode, tableSessionId = null }
+  { companyId, sinceSeq = 0, limit = 200, principalType, roleCode, tableSessionId = null, guestSessionId = null }
 ) {
   const db = dbPool || pool;
   const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 500);
@@ -205,7 +215,7 @@ async function fetchEventsSince(
     res.rows.length >= safeLimit
   );
 
-  const principal = { companyId, principalType, roleCode, tableSessionId };
+  const principal = { companyId, principalType, roleCode, tableSessionId, guestSessionId };
   const events = [];
   let latestSeq = safeSeq;
 
@@ -246,6 +256,7 @@ async function issueConnectionTicket(
     companyId,
     userId = null,
     agentId = null,
+    guestSessionId = null,
     principalType = 'STAFF',
     roleCode,
     tokenVersion = 1,
@@ -254,6 +265,7 @@ async function issueConnectionTicket(
     ttlSeconds = DEFAULT_TICKET_TTL_SECONDS
   }
 ) {
+  const resolvedAgentId = agentId || (principalType === 'CUSTOMER' ? guestSessionId : null);
   const rawTicket = crypto.randomBytes(32).toString('hex');
   const ticketHash = hashTicket(rawTicket);
   const safeTtl = Math.min(Math.max(parseInt(ttlSeconds, 10) || DEFAULT_TICKET_TTL_SECONDS, 5), 120);
@@ -271,7 +283,7 @@ async function issueConnectionTicket(
       ticketHash,
       companyId,
       userId,
-      agentId,
+      resolvedAgentId,
       principalType,
       roleCode,
       tokenVersion,
@@ -354,10 +366,22 @@ async function consumeConnectionTicket(dbPool, rawTicket, requestOrigin = null) 
     }
   }
 
+  if (row.principal_type === 'CUSTOMER' && row.agent_id) {
+    const gsRes = await db.query(
+      `SELECT id FROM qr_guest_sessions
+       WHERE id = $1 AND company_id = $2 AND is_active = TRUE AND expires_at > CURRENT_TIMESTAMP`,
+      [row.agent_id, row.company_id]
+    );
+    if (gsRes.rows.length === 0) {
+      return null;
+    }
+  }
+
   return {
     companyId: row.company_id,
     userId: row.user_id,
     agentId: row.agent_id,
+    guestSessionId: row.principal_type === 'CUSTOMER' ? row.agent_id : null,
     principalType: row.principal_type,
     roleCode: row.role_code,
     tokenVersion: Number(row.token_version),

@@ -20,6 +20,8 @@ const {
   toggleTableQr,
   regenerateTableQr,
   renderQrCode,
+  resolveTableRowByToken,
+  validateGuestSession,
   resolveTableByQrToken,
   confirmCustomerTable,
   getPublicMenuCatalog,
@@ -39,6 +41,11 @@ const {
   acknowledgeServiceCall,
   resolveServiceCall
 } = require('../services/digital-menu.service');
+const {
+  issueConnectionTicket,
+  fetchEventsSince
+} = require('../services/realtime-events.service');
+const { isRealtimeEnabled } = require('../realtime/ws-hub');
 
 function handleDigitalMenuError(err, req, res, next) {
   const timestamp = new Date().toISOString();
@@ -166,7 +173,14 @@ function createDigitalMenuStaffRouter(dependencies = {}) {
   // Waiter Incoming Digital Orders (WAITER ONLY — Cashiers and unapproved managers blocked)
   router.get('/orders', authenticate, requireWaiterOnly, async (req, res, next) => {
     try {
-      const data = await listWaiterIncomingOrders(req.tenant.companyId, { status: req.query.status || null }, dbPool);
+      const data = await listWaiterIncomingOrders(
+        req.tenant.companyId,
+        {
+          status: req.query.status || null,
+          includeHistory: req.query.includeHistory === 'true'
+        },
+        dbPool
+      );
       return res.status(200).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
     } catch (err) { return handleDigitalMenuError(err, req, res, next); }
   });
@@ -388,6 +402,45 @@ function createPublicDigitalMenuRouter(dependencies = {}) {
         dbPool
       );
       return res.status(200).json({ success: true, data, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+    } catch (err) { return handleDigitalMenuError(err, req, res, next); }
+  });
+
+  router.post('/:tableToken/realtime/ticket', publicReadLimiter, async (req, res, next) => {
+    try {
+      if (!isRealtimeEnabled()) {
+        return res.status(503).json({
+          success: false,
+          error: { code: 'REALTIME_DISABLED', message: 'Real-time WebSocket is disabled.' }
+        });
+      }
+      const row = await resolveTableRowByToken(req.params.tableToken, dbPool);
+      const gs = await validateGuestSession(row, extractGuestToken(req), dbPool);
+      const ticketData = await issueConnectionTicket(dbPool, {
+        companyId: row.company_id,
+        guestSessionId: gs.id,
+        principalType: 'CUSTOMER',
+        roleCode: 'CUSTOMER',
+        tableSessionId: gs.authorized_table_session_id || null,
+        origin: req.headers.origin || null
+      });
+      return res.status(200).json({ success: true, data: ticketData, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
+    } catch (err) { return handleDigitalMenuError(err, req, res, next); }
+  });
+
+  router.get('/:tableToken/realtime/events', publicReadLimiter, async (req, res, next) => {
+    try {
+      const row = await resolveTableRowByToken(req.params.tableToken, dbPool);
+      const gs = await validateGuestSession(row, extractGuestToken(req), dbPool);
+      const result = await fetchEventsSince(dbPool, {
+        companyId: row.company_id,
+        sinceSeq: req.query.sinceSeq || 0,
+        limit: req.query.limit || 200,
+        principalType: 'CUSTOMER',
+        roleCode: 'CUSTOMER',
+        tableSessionId: gs.authorized_table_session_id || null,
+        guestSessionId: gs.id
+      });
+      return res.status(200).json({ success: true, data: result, meta: { timestamp: new Date().toISOString(), requestId: req.id || null } });
     } catch (err) { return handleDigitalMenuError(err, req, res, next); }
   });
 

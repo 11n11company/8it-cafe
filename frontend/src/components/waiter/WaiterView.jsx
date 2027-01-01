@@ -11,25 +11,15 @@ import { WaiterServiceCallsModal } from './WaiterServiceCallsModal';
 import { useFullscreen } from '../../hooks/useFullscreen';
 import { GatewayStatusBadge } from '../common/GatewayStatusBadge';
 import { LiveClock } from '../common/LiveClock';
-import { Maximize, Minimize, Bell, BellRing } from 'lucide-react';
-
-function playSoftServiceChime() {
-  try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(880, ctx.currentTime);
-    gain.gain.setValueAtTime(0.06, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.26);
-  } catch { /* ignore autoplay restrictions */ }
-}
+import { Maximize, Minimize, Bell, BellRing, Volume2, VolumeX } from 'lucide-react';
+import {
+  getSoundPreferences,
+  setSoundPreferences,
+  unlockNotificationAudio,
+  markSoundEventSeen,
+  playQrOrderSound,
+  playServiceCallSound
+} from '../../utils/notificationAudio';
 
 export function WaiterView() {
   const { user, company, logout } = useAuth();
@@ -50,6 +40,11 @@ export function WaiterView() {
   const [serviceCallsModalOpen, setServiceCallsModalOpen] = useState(false);
   const [tableOpsOpen, setTableOpsOpen] = useState(false);
   const [tableOpsTab, setTableOpsTab] = useState('merge');
+  const [soundPrefs, setSoundPrefs] = useState(() => getSoundPreferences());
+  const [audioUnlocked, setAudioUnlocked] = useState(false);
+  const [liveToast, setLiveToast] = useState(null);
+  const initialOrdersSeededRef = React.useRef(false);
+  const initialCallsSeededRef = React.useRef(false);
 
   // Seating Modal State
   const [seatingModalOpen, setSeatingModalOpen] = useState(false);
@@ -79,7 +74,25 @@ export function WaiterView() {
   const fetchIncomingOrders = useCallback(async () => {
     try {
       const res = await api.digitalMenu.listOrders();
-      setIncomingOrders(res?.data || []);
+      const rows = res?.data || [];
+      if (!initialOrdersSeededRef.current) {
+        for (const o of rows) {
+          markSoundEventSeen(`order:${o.id}`);
+        }
+        initialOrdersSeededRef.current = true;
+      } else {
+        for (const o of rows) {
+          if (o.status === 'PENDING_APPROVAL' && playQrOrderSound(o.id)) {
+            const label = o.requestedGroupLabel || `Table ${o.tableNumber}`;
+            setLiveToast({
+              kind: 'order',
+              title: `New QR Order · ${label}${o.customerName ? ` (${o.customerName})` : ''}`,
+              ts: Date.now()
+            });
+          }
+        }
+      }
+      setIncomingOrders(rows);
     } catch {
       // ignore transient errors
     }
@@ -88,7 +101,25 @@ export function WaiterView() {
   const fetchServiceCalls = useCallback(async () => {
     try {
       const res = await api.digitalMenu.listServiceCalls();
-      setServiceCalls(res?.data || []);
+      const rows = res?.data || [];
+      if (!initialCallsSeededRef.current) {
+        for (const c of rows) {
+          markSoundEventSeen(`call:${c.id}`);
+        }
+        initialCallsSeededRef.current = true;
+      } else {
+        for (const c of rows) {
+          if (c.status === 'PENDING' && playServiceCallSound(c.id)) {
+            const label = c.groupLabel || `Table ${c.tableNumber}`;
+            setLiveToast({
+              kind: 'call',
+              title: `Call Waiter · ${label}${c.customerName ? ` (${c.customerName})` : ''}`,
+              ts: Date.now()
+            });
+          }
+        }
+      }
+      setServiceCalls(rows);
     } catch {
       // ignore transient errors
     }
@@ -127,11 +158,32 @@ export function WaiterView() {
         'realtime.resync'
       ],
       (evt) => {
-        if (evt.type === 'digital_order.created' || evt.type === 'digital_order.updated' || evt.type === 'realtime.resync') {
+        if (evt.type === 'digital_order.created') {
+          const p = evt.payload || {};
+          const reqId = p.requestId || evt.aggregateId || evt.id;
+          if (playQrOrderSound(reqId)) {
+            const label = p.groupLabel || (p.tableNumber ? `Table ${p.tableNumber}` : 'Table');
+            setLiveToast({
+              kind: 'order',
+              title: `New QR Order · ${label}${p.customerName ? ` (${p.customerName})` : ''}`,
+              ts: Date.now()
+            });
+          }
+          fetchIncomingOrders();
+        } else if (evt.type === 'digital_order.updated' || evt.type === 'realtime.resync') {
           fetchIncomingOrders();
         }
         if (evt.type === 'service_call.created') {
-          playSoftServiceChime();
+          const p = evt.payload || {};
+          const callId = p.id || evt.aggregateId || evt.id;
+          if (playServiceCallSound(callId)) {
+            const label = p.groupLabel || (p.tableNumber ? `Table ${p.tableNumber}` : 'Table');
+            setLiveToast({
+              kind: 'call',
+              title: `Call Waiter · ${label}${p.customerName ? ` (${p.customerName})` : ''}`,
+              ts: Date.now()
+            });
+          }
           fetchServiceCalls();
         } else if (evt.type === 'service_call.updated' || evt.type === 'realtime.resync') {
           fetchServiceCalls();
@@ -317,6 +369,37 @@ export function WaiterView() {
           <GatewayStatusBadge />
           <button
             type="button"
+            data-testid="waiter-sound-toggle"
+            title={soundPrefs.muted ? 'Unmute notification sounds' : 'Enable / Mute notification sounds'}
+            onClick={async () => {
+              const unlocked = await unlockNotificationAudio();
+              setAudioUnlocked(unlocked);
+              const nextMuted = audioUnlocked ? !soundPrefs.muted : false;
+              setSoundPreferences({ enabled: true, muted: nextMuted });
+              setSoundPrefs({ enabled: true, muted: nextMuted });
+              if (!nextMuted) {
+                playQrOrderSound();
+              }
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '7px 11px',
+              borderRadius: '10px',
+              border: '1px solid var(--color-border-strong)',
+              background: soundPrefs.muted ? '#F1F5F9' : '#ECFDF5',
+              color: soundPrefs.muted ? '#64748B' : '#065F46',
+              fontWeight: 700,
+              fontSize: '0.8rem',
+              cursor: 'pointer'
+            }}
+          >
+            {soundPrefs.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+            <span>{soundPrefs.muted ? 'Muted' : audioUnlocked ? 'Sound On' : 'Enable Sound'}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => { setServiceCallsModalOpen(true); fetchServiceCalls(); }}
             style={{
               display: 'inline-flex',
@@ -421,6 +504,48 @@ export function WaiterView() {
           </button>
         </div>
       </header>
+
+      {liveToast && (
+        <div
+          data-testid="waiter-live-notification"
+          onClick={() => {
+            if (liveToast.kind === 'call') {
+              fetchServiceCalls();
+              setServiceCallsModalOpen(true);
+            } else {
+              fetchIncomingOrders();
+              setIncomingModalOpen(true);
+            }
+            setLiveToast(null);
+          }}
+          role="button"
+          tabIndex={0}
+          style={{
+            background: liveToast.kind === 'call' ? '#DC2626' : '#0A3D29',
+            color: '#FFFFFF',
+            padding: '10px 18px',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            cursor: 'pointer',
+            fontWeight: 700,
+            fontSize: '0.9rem'
+          }}
+        >
+          <span>{liveToast.title} — Tap to Open</span>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setLiveToast(null);
+            }}
+            style={{ background: 'transparent', border: 'none', color: '#FFFFFF', fontWeight: 700, cursor: 'pointer' }}
+            aria-label="Dismiss notification"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* MAIN RESTAURANT FLOOR CONTAINER */}
       <main className="waiter-floor-main">

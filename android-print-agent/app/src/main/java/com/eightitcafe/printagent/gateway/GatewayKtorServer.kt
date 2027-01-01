@@ -68,6 +68,7 @@ class GatewayKtorServer(
     private val eventReplay = ConcurrentLinkedDeque<JSONObject>()
     private val qrGuestSessions = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
     private val qrOrderIdempotency = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+    private val guestWsTickets = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
     private val sequenceAllocator = GatewaySequenceAllocator(driver)
 
     val inventoryEngine = AndroidInventoryEngine(driver)
@@ -2213,6 +2214,58 @@ class GatewayKtorServer(
                     }
                     call.respondText(JSONObject().apply { put("success", true); put("data", data ?: JSONObject.NULL) }.toString(), ContentType.Application.Json)
                 }
+                post("/api/v1/public/menu/{tableToken}/realtime/ticket") {
+                    val tableToken = call.parameters["tableToken"] ?: ""
+                    val tbl = driver.query("SELECT id, company_id FROM restaurant_tables WHERE qr_token = ? LIMIT 1", arrayOf(tableToken)).firstOrNull()
+                    if (tbl == null) {
+                        call.respondText("""{"success":false,"error":{"code":"TABLE_NOT_FOUND","message":"Invalid table QR code."}}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    val ticket = UUID.randomUUID().toString().replace("-", "") + UUID.randomUUID().toString().replace("-", "")
+                    val expiresAtMs = System.currentTimeMillis() + 30_000L
+                    guestWsTickets[ticket] = (tbl["company_id"] as String) to expiresAtMs
+                    call.respondText(
+                        JSONObject().apply {
+                            put("success", true)
+                            put("data", JSONObject().apply {
+                                put("ticket", ticket)
+                                put("expiresInSeconds", 30)
+                            })
+                        }.toString(),
+                        ContentType.Application.Json
+                    )
+                }
+                get("/api/v1/public/menu/{tableToken}/realtime/events") {
+                    val tableToken = call.parameters["tableToken"] ?: ""
+                    val tbl = driver.query("SELECT id, company_id FROM restaurant_tables WHERE qr_token = ? LIMIT 1", arrayOf(tableToken)).firstOrNull()
+                    if (tbl == null) {
+                        call.respondText("""{"success":false,"error":{"code":"TABLE_NOT_FOUND","message":"Invalid table QR code."}}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        return@get
+                    }
+                    val compId = tbl["company_id"] as String
+                    val sinceSeq = call.request.queryParameters["sinceSeq"]?.toLongOrNull() ?: 0L
+                    val limit = (call.request.queryParameters["limit"]?.toIntOrNull() ?: 200).coerceIn(1, 500)
+                    val events = JSONArray()
+                    for (evt in eventReplay) {
+                        val t = evt.optString("type")
+                        if (evt.optString("companyId") == compId && evt.optLong("seq") > sinceSeq &&
+                            (t == "digital_order.updated" || t == "service_call.updated" || t == "order.updated" || t == "menu.availability_changed")
+                        ) {
+                            events.put(evt)
+                            if (events.length() >= limit) break
+                        }
+                    }
+                    call.respondText(
+                        JSONObject().apply {
+                            put("success", true)
+                            put("data", JSONObject().apply {
+                                put("events", events)
+                                put("latestSeq", eventSeq.get())
+                            })
+                        }.toString(),
+                        ContentType.Application.Json
+                    )
+                }
 
                 // --- Authenticated WebSocket ---
                 webSocket("/ws") {
@@ -2225,9 +2278,15 @@ class GatewayKtorServer(
                         return@webSocket
                     }
                     try {
-                        val user = securityManager.verifyJwt(token)
+                        val guestEntry = guestWsTickets.remove(token)
+                        val (compId, roleCode) = if (guestEntry != null && guestEntry.second > System.currentTimeMillis()) {
+                            guestEntry.first to "CUSTOMER"
+                        } else {
+                            val user = securityManager.verifyJwt(token)
+                            user.companyId to user.roleCode
+                        }
                         wsSessions.add(this)
-                        send(Frame.Text("""{"kind":"connected","data":{"companyId":"${user.companyId}","role":"${user.roleCode}","latestSeq":${eventSeq.get()}}}"""))
+                        send(Frame.Text("""{"kind":"connected","data":{"companyId":"$compId","role":"$roleCode","latestSeq":${eventSeq.get()}}}"""))
                         for (frame in incoming) {
                             // Keep-alive / client acks
                         }

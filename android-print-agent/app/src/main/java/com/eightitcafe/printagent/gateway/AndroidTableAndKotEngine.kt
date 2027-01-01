@@ -899,6 +899,8 @@ class AndroidTableAndKotEngine(
             driver.inImmediateTransaction {
                 val nowIso = Instant.now().toString()
                 driver.exec("UPDATE table_sessions SET status = 'CLOSED', closed_at = ?, updated_at = ? WHERE id = ? AND company_id = ?", arrayOf(nowIso, nowIso, sessionId, user.companyId))
+                driver.exec("UPDATE digital_menu_service_calls SET status = 'RESOLVED', resolved_at = COALESCE(resolved_at, ?) WHERE table_session_id = ? AND company_id = ? AND status IN ('PENDING','OPEN','ACKNOWLEDGED')", arrayOf(nowIso, sessionId, user.companyId))
+                driver.exec("UPDATE digital_menu_orders SET status = 'EXPIRED', updated_at = ? WHERE table_session_id = ? AND company_id = ? AND status IN ('PENDING_APPROVAL','REVISION_PENDING_CUSTOMER')", arrayOf(nowIso, sessionId, user.companyId))
                 JSONObject().apply { put("sessionId", sessionId); put("status", "CLOSED") }
             }
         }

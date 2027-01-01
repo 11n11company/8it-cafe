@@ -1585,6 +1585,17 @@ export const api = {
       request(`/public/menu/${encodeURIComponent(tableToken)}/service-calls/active${callId ? `?callId=${encodeURIComponent(callId)}` : ''}`, {
         noRetry: true,
         headers: guestToken ? { 'X-Guest-Token': guestToken } : {}
+      }),
+    realtimeTicket: (tableToken, guestToken) =>
+      request(`/public/menu/${encodeURIComponent(tableToken)}/realtime/ticket`, {
+        method: 'POST',
+        noRetry: true,
+        headers: guestToken ? { 'X-Guest-Token': guestToken } : {}
+      }),
+    realtimeEvents: (tableToken, guestToken, sinceSeq = 0, limit = 200) =>
+      request(`/public/menu/${encodeURIComponent(tableToken)}/realtime/events?sinceSeq=${encodeURIComponent(sinceSeq)}&limit=${encodeURIComponent(limit)}`, {
+        noRetry: true,
+        headers: guestToken ? { 'X-Guest-Token': guestToken } : {}
       })
   }
 };

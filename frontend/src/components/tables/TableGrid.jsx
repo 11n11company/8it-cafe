@@ -250,14 +250,21 @@ export function TableGrid({
                           {activeGroupCount}/{totalGroups} active
                         </span>
                       </div>
-                      {(table.billingGroups || []).filter((g) => g.activeSession?.customerName).map((g) => (
-                        <div key={g.id} className="table-meta-row">
-                          <span className="meta-label">{String(g.displayLabel).replace(/^Table\s+/i, '')}</span>
-                          <span className="meta-value" style={{ color: style.textColor, fontWeight: 700 }}>
-                            {g.activeSession.customerName}
-                          </span>
-                        </div>
-                      ))}
+                      {(table.billingGroups || []).filter((g) => Boolean(g.activeSession)).map((g) => {
+                        const gs = g.activeSession;
+                        const gStatus = String(gs.status || g.status || 'OCCUPIED').replace(/_/g, ' ');
+                        return (
+                          <div key={g.id} className="table-meta-row" style={{ flexWrap: 'wrap', gap: '4px' }}>
+                            <span className="meta-label">
+                              {String(g.displayLabel).replace(/^Table\s+/i, '')}
+                              {gs.customerName ? ` — ${gs.customerName}` : ''}
+                            </span>
+                            <span className="meta-value" style={{ color: style.textColor, fontWeight: 700, fontSize: '0.76rem' }}>
+                              {gs.orderedItemsCount || 0} items · ₹{gs.currentOrderAmount || '0.00'} · {gStatus}
+                            </span>
+                          </div>
+                        );
+                      })}
                       {hasUnsent && (
                         <div className="table-unsent-badge">
                           Unsent Kitchen Items

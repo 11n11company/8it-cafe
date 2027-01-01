@@ -2076,7 +2076,7 @@ describe('Frontend POS & Administration Interface Tests', () => {
       assert.ok(pubCode.includes('Select Your Seat / Group'), 'Group confirmation screen renders cleanly');
       assert.ok(pubCode.includes('Your Name'), 'Cart prompts for customer name when required');
       assert.ok(pubCode.includes('localStorage.getItem(storageKey)'), 'Persists guest token in localStorage');
-      assert.ok(pubCode.includes('api.publicMenu.getOrders'), 'Fetches customer orders');
+      assert.ok(pubCode.includes('api.publicMenu.getSession'), 'Fetches customer session and orders');
       assert.ok(pubCode.includes('Order Successfully Sent'), 'Order confirmation screen present');
       assert.ok(pubCode.includes('Your Orders'), 'Live order tracking sheet present');
     });
@@ -2089,7 +2089,7 @@ describe('Frontend POS & Administration Interface Tests', () => {
       const chkCode = fs.readFileSync(path.join(__dirname, '../src/components/pos/CheckoutModal.jsx'), 'utf8');
       assert.ok(gridCode.includes('menuVisitors'), 'TableGrid renders browsing menuVisitors');
       assert.ok(gridCode.includes('session.customerName'), 'TableGrid renders session.customerName');
-      assert.ok(modalCode.includes('Customer: {session.customerName}'), 'BillingGroupModal renders group customerName');
+      assert.ok(modalCode.includes('session?.customerName'), 'BillingGroupModal renders group customerName');
       assert.ok(orderCode.includes('api.tables.updateCustomerName'), 'WaiterOrderScreen supports optional customerName update');
       assert.ok(cashierCode.includes('initialCustomerName={sessionDetails.customerName'), 'CashierTableView passes customerName to CheckoutModal');
       assert.ok(chkCode.includes('initialCustomerName'), 'CheckoutModal pre-fills initialCustomerName');

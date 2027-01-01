@@ -1717,24 +1717,30 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
        RETURNING id`,
       [sessionId, companyId]
     );
-    if (closedGsRes.rows.length > 0) {
-      const gsIds = closedGsRes.rows.map((r) => r.id);
+    const closedGsIds = closedGsRes.rows.map((r) => r.id);
+    if (closedGsIds.length > 0) {
       await client.query(
         `UPDATE qr_order_requests
          SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP
          WHERE qr_guest_session_id = ANY($1::uuid[])
            AND company_id = $2
            AND status IN ('PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER')`,
-        [gsIds, companyId]
+        [closedGsIds, companyId]
       );
     }
-    await client.query(
+    const resolvedCallsRes = await client.query(
       `UPDATE waiter_service_calls
-       SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP
-       WHERE table_session_id = $1
-         AND company_id = $2
-         AND status IN ('PENDING', 'ACKNOWLEDGED')`,
-      [sessionId, companyId]
+       SET status = 'RESOLVED',
+           resolved_at = COALESCE(resolved_at, CURRENT_TIMESTAMP),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE company_id = $2
+         AND status IN ('PENDING', 'ACKNOWLEDGED')
+         AND (
+           table_session_id = $1
+           OR ($3::uuid[] IS NOT NULL AND cardinality($3::uuid[]) > 0 AND qr_guest_session_id = ANY($3::uuid[]))
+         )
+       RETURNING id, qr_guest_session_id, table_id, billing_group_id`,
+      [sessionId, companyId, closedGsIds.length > 0 ? closedGsIds : null]
     );
 
     // Ensure settled invoice has order_type = 'DINE_IN' and table references
@@ -1787,8 +1793,27 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
       eventType: 'order.updated',
       aggregateId: sessionId,
       tableSessionId: sessionId,
-      payload: { sessionId, status: 'CLOSED' }
+      payload: {
+        sessionId,
+        status: 'CLOSED',
+        guestSessionIds: closedGsIds
+      }
     });
+    for (const sc of resolvedCallsRes.rows) {
+      await publishEventTx(client, {
+        companyId,
+        eventType: 'service_call.updated',
+        aggregateId: sc.id,
+        tableSessionId: sessionId,
+        payload: {
+          id: sc.id,
+          status: 'RESOLVED',
+          tableId: sc.table_id,
+          billingGroupId: sc.billing_group_id,
+          guestSessionId: sc.qr_guest_session_id
+        }
+      });
+    }
     const settledSessRes = await client.query(`SELECT * FROM table_sessions WHERE id = $1 AND company_id = $2`, [sessionId, companyId]);
     if (settledSessRes.rows.length > 0) {
       await recordReplicaDeltaTx(client, {
@@ -2407,6 +2432,7 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
       );
     }
 
+    let cancelGsIds = [];
     if (isFullCancel) {
       const cancelGsRes = await client.query(
         `UPDATE qr_guest_sessions
@@ -2415,24 +2441,29 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
          RETURNING id`,
         [sessionId, companyId]
       );
-      if (cancelGsRes.rows.length > 0) {
-        const gsIds = cancelGsRes.rows.map((r) => r.id);
+      cancelGsIds = cancelGsRes.rows.map((r) => r.id);
+      if (cancelGsIds.length > 0) {
         await client.query(
           `UPDATE qr_order_requests
            SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP
            WHERE qr_guest_session_id = ANY($1::uuid[])
              AND company_id = $2
              AND status IN ('PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER')`,
-          [gsIds, companyId]
+          [cancelGsIds, companyId]
         );
       }
       await client.query(
         `UPDATE waiter_service_calls
-         SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP
-         WHERE table_session_id = $1
-           AND company_id = $2
-           AND status IN ('PENDING', 'ACKNOWLEDGED')`,
-        [sessionId, companyId]
+         SET status = 'RESOLVED',
+             resolved_at = COALESCE(resolved_at, CURRENT_TIMESTAMP),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE company_id = $2
+           AND status IN ('PENDING', 'ACKNOWLEDGED')
+           AND (
+             table_session_id = $1
+             OR ($3::uuid[] IS NOT NULL AND cardinality($3::uuid[]) > 0 AND qr_guest_session_id = ANY($3::uuid[]))
+           )`,
+        [sessionId, companyId, cancelGsIds.length > 0 ? cancelGsIds : null]
       );
     }
 
@@ -2499,7 +2530,11 @@ async function cancelDineInOrder(companyId, userId, userRole, sessionId, { reaso
       eventType: 'order.updated',
       aggregateId: sessionId,
       tableSessionId: sessionId,
-      payload: { sessionId, status: responsePayload.sessionStatus || 'CANCELLED' }
+      payload: {
+        sessionId,
+        status: responsePayload.sessionStatus || 'CANCELLED',
+        guestSessionIds: cancelGsIds
+      }
     });
 
     const sessRowRes = await client.query(`SELECT * FROM table_sessions WHERE id = $1 AND company_id = $2`, [sessionId, companyId]);

@@ -1117,6 +1117,11 @@ async function submitCustomerOrderRequest(tableToken, guestToken, { requestedBil
       );
     }
 
+    const grpLabelRes = effectiveGroupId
+      ? await client.query(`SELECT display_label FROM table_billing_groups WHERE id = $1`, [effectiveGroupId])
+      : null;
+    const groupLabel = grpLabelRes?.rows?.[0]?.display_label || null;
+
     await publishEventTx(client, {
       companyId: row.company_id,
       eventType: 'digital_order.created',
@@ -1126,6 +1131,8 @@ async function submitCustomerOrderRequest(tableToken, guestToken, { requestedBil
         tableId: row.id,
         tableNumber: row.table_number,
         requestedBillingGroupId: effectiveGroupId,
+        groupLabel,
+        customerName: gs.customer_name || null,
         totalAmount: totalAmount.toFixed(2)
       }
     });
@@ -1431,23 +1438,29 @@ function assertWaiterCanApprove(userRole) {
   }
 }
 
-async function listWaiterIncomingOrders(companyId, { status = null } = {}, dbPool = pool) {
+async function listWaiterIncomingOrders(companyId, { status = null, includeHistory = false } = {}, dbPool = pool) {
   await expireStaleRequests(companyId, dbPool);
   const params = [companyId];
   let whereExtra = '';
   if (status) {
     params.push(status);
-    whereExtra = `AND status = $2`;
+    whereExtra = `AND r.status = $2`;
+  } else if (includeHistory) {
+    whereExtra = `AND (r.status IN ('PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER') OR r.created_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours')`;
   } else {
-    whereExtra = `AND (status IN ('PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER') OR created_at >= CURRENT_TIMESTAMP - INTERVAL '6 hours')`;
+    whereExtra = `AND (
+      (r.status IN ('PENDING_APPROVAL', 'REVISION_PENDING_CUSTOMER') AND (ts.id IS NULL OR ts.closed_at IS NULL))
+      OR (r.status = 'APPROVED' AND ts.id IS NOT NULL AND ts.closed_at IS NULL)
+    )`;
   }
 
   const res = await dbPool.query(
-    `SELECT id FROM qr_order_requests
-     WHERE company_id = $1 ${whereExtra}
+    `SELECT r.id FROM qr_order_requests r
+     LEFT JOIN table_sessions ts ON ts.id = r.approved_table_session_id
+     WHERE r.company_id = $1 ${whereExtra}
      ORDER BY
-       CASE WHEN status = 'PENDING_APPROVAL' THEN 0 WHEN status = 'REVISION_PENDING_CUSTOMER' THEN 1 ELSE 2 END,
-       created_at DESC
+       CASE WHEN r.status = 'PENDING_APPROVAL' THEN 0 WHEN r.status = 'REVISION_PENDING_CUSTOMER' THEN 1 ELSE 2 END,
+       r.created_at DESC
      LIMIT 50`,
     params
   );
@@ -2272,6 +2285,8 @@ module.exports = {
   toggleTableQr,
   regenerateTableQr,
   renderQrCode,
+  resolveTableRowByToken,
+  validateGuestSession,
   resolveTableByQrToken,
   confirmCustomerTable,
   getPublicMenuCatalog,

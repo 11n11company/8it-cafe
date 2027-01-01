@@ -246,7 +246,7 @@ function createRealtimeHub({ httpServer, dbPool = pool, dbConfigOverride = null,
     const ticket = reqUrl.searchParams.get('ticket');
     if (ticket) {
       const principal = await consumeConnectionTicket(dbPool, ticket, origin);
-      if (!principal || (principal.principalType === 'CUSTOMER' && !principal.tableSessionId)) {
+      if (!principal || (principal.principalType === 'CUSTOMER' && !principal.tableSessionId && !principal.guestSessionId)) {
         return { ok: false, code: 401, message: 'Invalid or Expired Ticket' };
       }
       const totalClients = Array.from(clientsByCompany.values()).reduce((sum, s) => sum + s.size, 0);
