@@ -299,12 +299,12 @@ export function CashierExpenses() {
   );
 
   return (
-    <div className="cashier-scroll-viewport" style={{ padding: '16px 20px 32px', background: '#FBF8F3' }}>
+    <div className="cashier-scroll-viewport" style={{ padding: '16px 20px 32px', background: '#F7F6F4' }}>
       {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
         <div>
-          <h2 style={{ margin: 0, color: '#174D38', fontSize: '1.4rem', fontWeight: 700 }}>Cashier Daily Expenses &amp; Credit Management</h2>
-          <div style={{ fontSize: '0.85rem', color: '#5E6B64', marginTop: '2px' }}>
+          <h2 style={{ margin: 0, color: '#111D18', fontSize: '1.4rem', fontWeight: 700 }}>Cashier Daily Expenses &amp; Credit Management</h2>
+          <div style={{ fontSize: '0.85rem', color: '#5A6B62', marginTop: '2px' }}>
             Record operating expenses, manage vendor credits, and reconcile POS cash drawer outflows
           </div>
         </div>
@@ -364,9 +364,9 @@ export function CashierExpenses() {
               style={{
                 padding: '9px 16px',
                 borderRadius: '10px',
-                border: active ? '1px solid #174D38' : '1px solid #D5DDD8',
-                background: active ? '#174D38' : '#FFFFFF',
-                color: active ? '#FFFFFF' : '#1F2937',
+                border: active ? '1px solid #125C32' : '1px solid #E6EAE4',
+                background: active ? '#125C32' : '#FFFFFF',
+                color: active ? '#FFFFFF' : '#111D18',
                 fontWeight: 600,
                 fontSize: '0.88rem',
                 cursor: 'pointer'

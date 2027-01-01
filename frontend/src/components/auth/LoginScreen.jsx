@@ -38,10 +38,10 @@ function CafeBrandLogo() {
           <span
             className="cafe-brand-title-text"
             style={{
-              fontFamily: "'Plus Jakarta Sans', serif",
+              fontFamily: "var(--font-ui, 'Manrope', sans-serif)",
               fontSize: '2.5rem',
               fontWeight: 800,
-              color: '#174D38',
+              color: '#125C32',
               letterSpacing: '-0.04em',
               lineHeight: 1
             }}
@@ -74,10 +74,10 @@ function CafeBrandLogo() {
         <div
           className="cafe-brand-sub-text"
           style={{
-            fontFamily: "'Plus Jakarta Sans', sans-serif",
+            fontFamily: "var(--font-ui, 'Manrope', sans-serif)",
             fontSize: '1.3rem',
             fontWeight: 700,
-            color: '#174D38',
+            color: '#125C32',
             letterSpacing: '-0.02em',
             marginTop: '2px',
             textAlign: 'center'

@@ -21,15 +21,15 @@ import {
 } from 'lucide-react';
 
 const THEME = {
-  bg: '#FBF8F3',
+  bg: '#F7F6F4',
   surface: '#FFFFFF',
-  surfaceSoft: '#F4EFE6',
-  primary: '#174D38',
-  primaryDark: '#103828',
-  espresso: '#2C1D18',
-  muted: '#6E6259',
-  brass: '#B68D40',
-  border: '#E8E0D2'
+  surfaceSoft: '#EFECE6',
+  primary: '#125C32',
+  primaryDark: '#1D342E',
+  espresso: '#111D18',
+  muted: '#5A6B62',
+  brass: '#2C4C3F',
+  border: '#E6EAE4'
 };
 
 const STATUS_DISPLAY = {

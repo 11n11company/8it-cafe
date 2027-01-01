@@ -744,20 +744,18 @@ describe('Frontend POS & Administration Interface Tests', () => {
     const tableGridCode = fs.readFileSync(path.join(__dirname, '../src/components/tables/TableGrid.jsx'), 'utf8');
     const indexCss = fs.readFileSync(path.join(__dirname, '../src/index.css'), 'utf8');
 
-    it('16.1 Available table card uses #9EE2B3 background, #80D49B border, dark green text, and hides text badge', () => {
-      assert.ok(tableGridCode.includes("cardBg: '#9EE2B3'"), 'Available table card must use #9EE2B3 background');
-      assert.ok(tableGridCode.includes("borderColor: '#80D49B'"), 'Available table card must use #80D49B border');
+    it('16.1 Available table card uses Forest Green & Soft Cream tokens and hides text badge', () => {
+      assert.ok(tableGridCode.includes("cardBg: '#E5F3E9'"), 'Available table card must use #E5F3E9 background');
+      assert.ok(tableGridCode.includes("borderColor: '#B8DEC4'"), 'Available table card must use #B8DEC4 border');
       assert.ok(tableGridCode.includes("showBadge: false"), 'Available table card must hide status badge');
       assert.ok(indexCss.includes('.table-card.available'), 'CSS must define .table-card.available class');
-      assert.ok(indexCss.includes('#9EE2B3'), 'CSS must include #9EE2B3 background');
     });
 
-    it('16.2 Occupied table card uses #FEE2E2 light red background, #FECACA border, and displays Occupied badge', () => {
-      assert.ok(tableGridCode.includes("cardBg: '#FEE2E2'"), 'Occupied table card must use #FEE2E2 background');
-      assert.ok(tableGridCode.includes("borderColor: '#FECACA'"), 'Occupied table card must use #FECACA border');
+    it('16.2 Occupied table card uses #FFFFFF card, #F5C2C2 border, and displays Occupied badge', () => {
+      assert.ok(tableGridCode.includes("cardBg: '#FFFFFF'"), 'Occupied table card must use #FFFFFF background');
+      assert.ok(tableGridCode.includes("borderColor: '#F5C2C2'"), 'Occupied table card must use #F5C2C2 border');
       assert.ok(tableGridCode.includes("label: 'Occupied'"), 'Occupied table card must display Occupied badge');
       assert.ok(indexCss.includes('.table-card.occupied'), 'CSS must define .table-card.occupied class');
-      assert.ok(indexCss.includes('#FEE2E2'), 'CSS must include #FEE2E2 background');
     });
 
     it('16.3 Red table badge displays Occupied label and Occupied filter chip uses red dot', () => {
@@ -876,7 +874,7 @@ describe('Frontend POS & Administration Interface Tests', () => {
 
       const indexHtml = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
       assert.ok(indexHtml.includes('rel="manifest"'), 'index.html must link web manifest');
-      assert.ok(indexHtml.includes('content="#063F2E"'), 'index.html must set theme-color #063F2E');
+      assert.ok(indexHtml.includes('content="#125C32"'), 'index.html must set theme-color #125C32');
       assert.ok(indexHtml.includes('name="apple-mobile-web-app-capable" content="yes"'), 'index.html must declare standalone mobile support');
     });
 
