@@ -185,9 +185,10 @@ async function listSuppliers(companyId, filters = {}) {
             COALESCE(e_agg.expense_paid, 0.0000) AS expense_paid,
             COALESCE(e_agg.expense_outstanding, 0.0000) AS expense_outstanding,
             COALESCE(e_agg.expenses_count, 0)::int AS expenses_count,
-            (COALESCE(p_agg.purchase_paid, 0) + COALESCE(e_agg.expense_paid, 0) + COALESCE(unalloc_agg.unallocated_paid, 0))::numeric(14,4) AS total_paid,
+            (COALESCE(spay_agg.supplier_paid, 0) + COALESCE(epay_agg.direct_exp_paid, 0))::numeric(14,4) AS total_paid,
             GREATEST(
-              COALESCE(s.opening_balance, 0) + COALESCE(p_agg.purchase_outstanding, 0) + COALESCE(e_agg.expense_outstanding, 0) - COALESCE(unalloc_agg.unallocated_paid, 0),
+              COALESCE(s.opening_balance, 0) + COALESCE(p_agg.total_purchased, 0) + COALESCE(e_agg.total_expenses, 0)
+              - (COALESCE(spay_agg.supplier_paid, 0) + COALESCE(epay_agg.direct_exp_paid, 0)),
               0
             )::numeric(14,4) AS outstanding_payable,
             COALESCE(p_agg.overdue_purchases, 0) + COALESCE(e_agg.overdue_expenses, 0) AS overdue_amount,
@@ -222,11 +223,19 @@ async function listSuppliers(companyId, filters = {}) {
        GROUP BY supplier_id
      ) e_agg ON e_agg.supplier_id = s.id
      LEFT JOIN (
-       SELECT supplier_id, SUM(amount) AS unallocated_paid
+       SELECT supplier_id, SUM(amount) AS supplier_paid
        FROM supplier_payments
-       WHERE company_id = $1 AND purchase_id IS NULL AND expense_id IS NULL
+       WHERE company_id = $1
        GROUP BY supplier_id
-     ) unalloc_agg ON unalloc_agg.supplier_id = s.id
+     ) spay_agg ON spay_agg.supplier_id = s.id
+     LEFT JOIN (
+       SELECT e.supplier_id, SUM(ep.amount) AS direct_exp_paid
+       FROM expense_payments ep
+       JOIN expenses e ON ep.expense_id = e.id
+       WHERE ep.company_id = $1 AND ep.status = 'POSTED' AND e.supplier_id IS NOT NULL
+         AND COALESCE(ep.notes, '') NOT LIKE 'Supplier settlement (%'
+       GROUP BY e.supplier_id
+     ) epay_agg ON epay_agg.supplier_id = s.id
      LEFT JOIN (
        SELECT supplier_id, COUNT(*)::int AS ingredients_count
        FROM supplier_ingredients
@@ -992,18 +1001,37 @@ async function recordSupplierPayment(companyId, userId, supplierId, payload) {
        FOR UPDATE`,
       [companyId, supplierId]
     );
-    const unallocRes = await client.query(
-      `SELECT COALESCE(SUM(amount), 0) AS unalloc
+    const billedPurRes = await client.query(
+      `SELECT COALESCE(SUM(total_amount), 0) AS total_pur
+       FROM stock_purchases
+       WHERE company_id = $1 AND supplier_id = $2 AND status = 'RECEIVED'`,
+      [companyId, supplierId]
+    );
+    const billedExpRes = await client.query(
+      `SELECT COALESCE(SUM(amount), 0) AS total_exp
+       FROM expenses
+       WHERE company_id = $1 AND supplier_id = $2 AND approval_status != 'REJECTED'`,
+      [companyId, supplierId]
+    );
+    const spaySumRes = await client.query(
+      `SELECT COALESCE(SUM(amount), 0) AS spay
        FROM supplier_payments
-       WHERE company_id = $1 AND supplier_id = $2 AND purchase_id IS NULL AND expense_id IS NULL`,
+       WHERE company_id = $1 AND supplier_id = $2`,
+      [companyId, supplierId]
+    );
+    const epaySumRes = await client.query(
+      `SELECT COALESCE(SUM(ep.amount), 0) AS epay
+       FROM expense_payments ep
+       JOIN expenses e ON ep.expense_id = e.id
+       WHERE ep.company_id = $1 AND e.supplier_id = $2 AND ep.status = 'POSTED'
+         AND COALESCE(ep.notes, '') NOT LIKE 'Supplier settlement (%'`,
       [companyId, supplierId]
     );
 
-    const purOutstandingTotal = unpaidPurRes.rows.reduce((s, r) => s + Math.max(0, Number(r.total_amount || 0) - Number(r.paid_amount || 0)), 0);
-    const expOutstandingTotal = unpaidExpRes.rows.reduce((s, r) => s + Math.max(0, Number(r.amount || 0) - Number(r.paid_amount || 0)), 0);
     const openBal = Number(sup.opening_balance || 0);
-    const unallocPaid = Number(unallocRes.rows[0]?.unalloc || 0);
-    const totalSupplierOutstanding = Math.max(0, openBal + purOutstandingTotal + expOutstandingTotal - unallocPaid);
+    const totalBilled = openBal + Number(billedPurRes.rows[0]?.total_pur || 0) + Number(billedExpRes.rows[0]?.total_exp || 0);
+    const totalPaidSoFar = Number(spaySumRes.rows[0]?.spay || 0) + Number(epaySumRes.rows[0]?.epay || 0);
+    const totalSupplierOutstanding = Math.max(0, totalBilled - totalPaidSoFar);
 
     if (purchaseId) {
       const targetP = unpaidPurRes.rows.find((r) => r.id === purchaseId);
