@@ -215,7 +215,7 @@ export function CashierStockManagement() {
 
   const totalValuation = useMemo(() => {
     return ctx.items.reduce(
-      (sum, it) => sum + Number(it.current_stock || 0) * Number(it.current_cost || 0),
+      (sum, it) => sum + Number(it.total_on_hand ?? it.current_stock ?? 0) * Number(it.current_cost || 0),
       0
     );
   }, [ctx.items]);
@@ -888,7 +888,7 @@ export function CashierStockManagement() {
               >
                 <option value="">Select ingredient...</option>
                 {ctx.items.map((it) => (
-                  <option key={it.id} value={it.id}>{it.name} ({Number(it.current_stock || 0).toFixed(2)} {it.uom_code})</option>
+                  <option key={it.id} value={it.id}>{it.name} ({Number(it.total_on_hand ?? it.current_stock ?? 0).toFixed(2)} {it.uom_code})</option>
                 ))}
               </select>
             </div>

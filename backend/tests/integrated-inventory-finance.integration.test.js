@@ -223,7 +223,7 @@ describe('Phase 14: Integrated Inventory, Expenses, Supplier Credit & P&L Accept
     const ctxRes = await request(app).get('/api/v1/inventory/cashier/context').set('Authorization', `Bearer ${cashierToken}`);
     assert.equal(ctxRes.status, 200);
     const milkCtx = ctxRes.body.data.items.find((i) => i.id === milkId);
-    assert.equal(Number(milkCtx.current_stock), 8);
+    assert.equal(Number(milkCtx.total_on_hand ?? milkCtx.current_stock), 8);
 
     const invRep = await request(app).get('/api/v1/reports/inventory').set('Authorization', `Bearer ${adminToken}`);
     assert.equal(invRep.status, 200);
