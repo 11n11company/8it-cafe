@@ -2097,7 +2097,7 @@ async function listIngredientConversions(companyId, inventoryItemId) {
 async function listAllIngredientConversions(companyId) {
   const res = await pool.query(
     `SELECT c.id, c.inventory_item_id, c.from_uom_id, c.to_uom_id, c.to_conversion_id,
-            c.factor, c.label, c.is_active,
+            c.conversion_factor AS factor, c.label, c.is_active,
             fu.code AS from_uom_code, fu.name AS from_uom_name,
             tu.code AS to_uom_code, tu.name AS to_uom_name,
             i.uom_id AS base_uom_id
