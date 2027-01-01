@@ -607,7 +607,7 @@ export function PublicDigitalMenu({ tableToken }) {
                   <button
                     key={grp.id}
                     type="button"
-                    data-testid={`select-group-${grp.groupCode}`}
+                    data-testid={`select-group-${grp.groupSuffix || grp.groupCode || grp.groupIndex}`}
                     onClick={() => handleConfirmTableGroup(grp.id)}
                     style={{
                       width: '100%',

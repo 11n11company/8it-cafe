@@ -218,9 +218,8 @@ async function main() {
       // Open Menu -> Select Table 1B -> Add 2x Caffe Latte (160) + 1x Classic Belgian Fudge Brownie (150) = Rs.470
       await page.locator('[data-testid="qr-view-menu-btn"]').click();
       const grpB = page.locator('[data-testid="select-group-B"]');
-      if (await grpB.isVisible().catch(() => false)) {
-        await grpB.click();
-      }
+      await grpB.waitFor({ state: 'visible', timeout: 8000 });
+      await grpB.click();
       await page.getByText('Caffe Latte').first().waitFor({ state: 'visible', timeout: 8000 });
       await page.screenshot({ path: path.join(shotsDir, '05c-customer-qr-menu.png') });
 
