@@ -365,8 +365,27 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
         setCheckoutOpen(true);
       }
     } catch (err) {
-      // Requirement 6: If queue submission genuinely fails, keep payment blocked and show a useful error with retry option
-      setKotGuardError(err.message || 'Kitchen printer is unavailable. Please check kitchen printer connection and retry.');
+      const code = String(err?.code || '');
+      const msg = String(err?.message || '');
+      const isAuthorityError =
+        code === 'CLOUD_AUTHORITY_ACTIVE' ||
+        code === 'HYBRID_LOCAL_AUTHORITY_ACTIVE' ||
+        code === 'CLOUD_LEASE_EXPIRED_FAILOVER_ACTIVE' ||
+        code === 'RECOVERY_REQUIRED' ||
+        /CLOUD_PRIMARY|LOCAL_FAILOVER|authority/i.test(msg);
+      const isNetworkError =
+        code === 'NETWORK_ERROR' ||
+        code === 'LOCAL_GATEWAY_UNREACHABLE' ||
+        err?.statusCode === 0;
+      const prefix = isAuthorityError
+        ? 'Mode / Authority Error'
+        : isNetworkError
+          ? 'Connection Error'
+          : 'KOT / Printer Error';
+      setKotGuardError({
+        title: prefix,
+        message: msg || 'Kitchen printer is unavailable. Please check kitchen printer connection and retry.'
+      });
     } finally {
       setIsDispatchingFromGuard(false);
     }
@@ -793,10 +812,11 @@ export function POSScreen({ activeDraft = null, onClearActiveDraft = null }) {
               </div>
             )}
 
-            {/* Error state if dispatch fails or kitchen printer offline */}
+            {/* Error state if dispatch fails (authority, network, KOT, or printer error) */}
             {kotGuardError && (
               <div className="kot-guard-error-banner" role="alert">
-                <strong>Kitchen Printer Offline / Error:</strong> {kotGuardError}
+                <strong>{typeof kotGuardError === 'object' ? kotGuardError.title : 'KOT Error'}:</strong>{' '}
+                {typeof kotGuardError === 'object' ? kotGuardError.message : kotGuardError}
               </div>
             )}
 

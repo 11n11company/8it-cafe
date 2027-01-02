@@ -325,7 +325,7 @@ function createSyncRouter(options = {}) {
           authorityMode: cfg.authority_mode || null,
           latestConfigVersion: Number(cfg.config_version || 0),
           failoverLeaseEnabled: Boolean(cfg.failover_lease_enabled),
-          failoverLeaseSeconds: Number(cfg.failover_lease_seconds || 180),
+          failoverLeaseSeconds: Number(cfg.failover_lease_seconds || 20),
           cloudWriterLeaseUntil: cfg.cloud_writer_lease_until || null,
           latestReplicaSeq: Number(replicaRes.rows[0]?.latest_replica_seq || 0),
           pendingAdminCommandCount: Number(cmdRes.rows[0]?.pending_count || 0),
@@ -548,6 +548,25 @@ function createSyncRouter(options = {}) {
       const { ackReplicaDelta } = require('../services/replica-delta.service');
       const data = await ackReplicaDelta(
         { gateway: req.gateway, lastReplicaSeq: Number(req.body?.lastReplicaSeq ?? req.body?.lastAppliedSeq ?? 0) },
+        dbPool
+      );
+      res.json({ success: true, data });
+    } catch (err) {
+      handleHybridError(res, err, next);
+    }
+  });
+
+  // Gateway-authenticated immediate acknowledged handover to LOCAL_FAILOVER
+  router.post('/failover-local', requireGatewayAuth, async (req, res, next) => {
+    try {
+      const { transitionToLocalFailover } = require('../services/hybrid-gateway.service');
+      const data = await transitionToLocalFailover(
+        {
+          companyId: req.gateway.companyId,
+          outletId: req.gateway.outletId,
+          actorUserId: null,
+          reason: req.body?.reason || 'Acknowledged gateway local handover'
+        },
         dbPool
       );
       res.json({ success: true, data });

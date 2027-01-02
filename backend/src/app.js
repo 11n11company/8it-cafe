@@ -106,7 +106,11 @@ function createApp(options = {}) {
       // Allow requests with no origin (like mobile apps, curl, local print agent, or automated tests)
       if (!origin) return callback(null, true);
 
-      const isAllowed = allowedOrigins.some((allowed) => {
+      const isLocalGatewayOrigin =
+        /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin) ||
+        /^https:\/\/(192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(:\d+)?$/i.test(origin);
+
+      const isAllowed = isLocalGatewayOrigin || allowedOrigins.some((allowed) => {
         if (allowed === '*') {
           return config.NODE_ENV !== 'production';
         }

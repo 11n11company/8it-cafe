@@ -266,4 +266,22 @@ describe('Seamless Hybrid POS Security, Local-First Routing & Session Continuity
     assert.equal(router.shouldRouteToLocalGateway('/tables'), true);
     assert.equal(router.shouldRouteToLocalGateway('/invoices'), true);
   });
+
+  it('routes bundled same-origin WebView operational requests to Railway during CLOUD_PRIMARY and to local Ktor during LOCAL_FAILOVER', async () => {
+    globalThis.window.__8IT_GATEWAY_RUNTIME__ = {
+      sameOrigin: true,
+      mode: 'LOCAL_GATEWAY',
+      cloudBaseUrl: 'https://8it-cafe-production.up.railway.app',
+      authorityMode: 'CLOUD_PRIMARY'
+    };
+    router.emitGatewayStatus({ authorityMode: 'CLOUD_PRIMARY', cloudReachable: true });
+    assert.equal(router.shouldRouteToLocalGateway('/kot/parcel'), false);
+    assert.equal(router.shouldRouteToLocalGateway('/billing/checkout'), false);
+    assert.equal(router.shouldRouteToLocalGateway('/gateway/diagnostics'), true);
+
+    router.emitGatewayStatus({ authorityMode: 'LOCAL_FAILOVER', cloudReachable: false });
+    assert.equal(router.shouldRouteToLocalGateway('/kot/parcel'), true);
+    assert.equal(router.shouldRouteToLocalGateway('/billing/checkout'), true);
+    delete globalThis.window.__8IT_GATEWAY_RUNTIME__;
+  });
 });

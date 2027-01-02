@@ -60,7 +60,8 @@ class GatewayKtorServer(
     var cloudSessionVerifier: ((cloudBaseUrl: String, token: String) -> JSONObject?)? = null,
     var cloudLoginVerifier: ((cloudBaseUrl: String, username: String, password: String, companyId: String?) -> CloudLoginResult)? = null,
     var backupDirProvider: (() -> java.io.File)? = null,
-    var backupKeyProvider: (() -> ByteArray)? = null
+    var backupKeyProvider: (() -> ByteArray)? = null,
+    var cloudCredentialsProvider: (() -> GatewayCloudCredentials?)? = null
 ) {
     private var engine: ApplicationEngine? = null
     private val wsSessions = CopyOnWriteArrayList<DefaultWebSocketSession>()
@@ -289,30 +290,97 @@ class GatewayKtorServer(
                 post("/api/v1/gateway/failover-local") {
                     withAuthed(call) { user ->
                         AndroidPosSupport.requireRole(user, setOf("ADMIN", "CASHIER"))
-                        val check = AndroidPosSupport.evaluateLeaseFailover(
-                            driver,
-                            lastUncertainHeartbeatSentMs = AndroidSyncWorker.lastUncertainHeartbeatSentMs,
-                            failoverLeaseSeconds = AndroidSyncWorker.lastKnownFailoverLeaseSeconds
-                        )
-                        if (!check.allowed) {
-                            throw GatewaySecurityException(
-                                "FAILOVER_WAIT_REQUIRED",
-                                409,
-                                "Safety lease active (${check.reason}). Wait ${check.remainingWaitSeconds}s."
+                        val nowIso = java.time.Instant.now().toString()
+                        val creds = cloudCredentialsProvider?.invoke()
+                        var handoverResp: JSONObject? = null
+                        if (creds != null) {
+                            runCatching {
+                                driver.exec(
+                                    "UPDATE gateway_state SET authority_transition_state = 'PREPARING_LOCAL', updated_at = ? WHERE id = 1",
+                                    arrayOf(nowIso)
+                                )
+                                val client = AndroidCloudSyncClient()
+                                // Pull any final cloud delta before fencing cloud writes
+                                runCatching {
+                                    val gwSeq = ((driver.query("SELECT last_replica_seq FROM gateway_state WHERE id = 1").firstOrNull()?.get("last_replica_seq") as? Number)?.toLong()) ?: 0L
+                                    val delta = client.fetchReplicaDelta(creds, gwSeq, 100)
+                                    val changes = delta.optJSONArray("changes") ?: JSONArray()
+                                    if (changes.length() > 0) {
+                                        CloudBootstrapImporter(driver).applyReplicaDeltas(creds.companyId, creds.outletId, changes)
+                                    }
+                                }
+                                handoverResp = client.failoverLocalViaGateway(creds, "MANUAL_LOCAL_HANDOVER")
+                            }
+                        }
+
+                        if (handoverResp != null) {
+                            val cloudGen = handoverResp!!.optLong("active_authority_generation", handoverResp!!.optLong("authorityGeneration", 1L))
+                            driver.inImmediateTransaction {
+                                driver.exec(
+                                    """
+                                    UPDATE gateway_state SET
+                                        authority_mode = 'LOCAL_FAILOVER',
+                                        authority_generation = MAX(authority_generation, ?),
+                                        manual_local_mode = 1,
+                                        authority_transition_state = 'IDLE',
+                                        last_authority_error = NULL,
+                                        updated_at = ?
+                                    WHERE id = 1
+                                    """.trimIndent(),
+                                    arrayOf(cloudGen, java.time.Instant.now().toString())
+                                )
+                            }
+                            publishCommittedEvent(user.companyId, "authority.changed", JSONObject().apply {
+                                put("authorityMode", "LOCAL_FAILOVER")
+                                put("manualLocalMode", true)
+                                put("reason", "ACKNOWLEDGED_CLOUD_HANDOVER")
+                            })
+                            JSONObject().apply {
+                                put("activated", true)
+                                put("reason", "ACKNOWLEDGED_CLOUD_HANDOVER")
+                                put("authorityMode", "LOCAL_FAILOVER")
+                                put("manualLocalMode", true)
+                            }
+                        } else {
+                            val check = AndroidPosSupport.evaluateLeaseFailover(
+                                driver,
+                                lastUncertainHeartbeatSentMs = AndroidSyncWorker.lastUncertainHeartbeatSentMs,
+                                failoverLeaseSeconds = AndroidSyncWorker.lastKnownFailoverLeaseSeconds
                             )
-                        }
-                        val (activated, reason) = AndroidPosSupport.activateLocalFailoverIfLeaseExpired(
-                            driver,
-                            lastUncertainHeartbeatSentMs = AndroidSyncWorker.lastUncertainHeartbeatSentMs,
-                            failoverLeaseSeconds = AndroidSyncWorker.lastKnownFailoverLeaseSeconds
-                        )
-                        if (!activated) {
-                            throw GatewaySecurityException("FAILOVER_DENIED", 409, "Local failover denied: $reason")
-                        }
-                        JSONObject().apply {
-                            put("activated", true)
-                            put("reason", reason)
-                            put("authorityMode", "LOCAL_FAILOVER")
+                            if (!check.allowed) {
+                                driver.exec(
+                                    "UPDATE gateway_state SET authority_transition_state = 'PREPARING_LOCAL', last_authority_error = ?, updated_at = ? WHERE id = 1",
+                                    arrayOf(check.reason, java.time.Instant.now().toString())
+                                )
+                                throw GatewaySecurityException(
+                                    "FAILOVER_WAIT_REQUIRED",
+                                    409,
+                                    "Safety lease active (${check.reason}). Wait ${check.remainingWaitSeconds}s."
+                                )
+                            }
+                            val (activated, reason) = AndroidPosSupport.activateLocalFailoverIfLeaseExpired(
+                                driver,
+                                lastUncertainHeartbeatSentMs = AndroidSyncWorker.lastUncertainHeartbeatSentMs,
+                                failoverLeaseSeconds = AndroidSyncWorker.lastKnownFailoverLeaseSeconds
+                            )
+                            if (!activated) {
+                                throw GatewaySecurityException("FAILOVER_DENIED", 409, "Local failover denied: $reason")
+                            }
+                            driver.exec(
+                                "UPDATE gateway_state SET manual_local_mode = 1, authority_transition_state = 'IDLE', last_authority_error = NULL, updated_at = ? WHERE id = 1",
+                                arrayOf(java.time.Instant.now().toString())
+                            )
+                            publishCommittedEvent(user.companyId, "authority.changed", JSONObject().apply {
+                                put("authorityMode", "LOCAL_FAILOVER")
+                                put("manualLocalMode", true)
+                                put("reason", reason)
+                            })
+                            JSONObject().apply {
+                                put("activated", true)
+                                put("reason", reason)
+                                put("authorityMode", "LOCAL_FAILOVER")
+                                put("manualLocalMode", true)
+                            }
                         }
                     }
                 }
@@ -320,21 +388,53 @@ class GatewayKtorServer(
                 post("/api/v1/gateway/restore-online") {
                     withAuthed(call) { user ->
                         AndroidPosSupport.requireRole(user, setOf("ADMIN", "CASHIER"))
-                        GatewayForegroundService.triggerSyncNow()
-                        val gwRow = driver.query("SELECT authority_mode FROM gateway_state WHERE id = 1").firstOrNull()
+                        val nowIso = java.time.Instant.now().toString()
+                        driver.exec(
+                            "UPDATE gateway_state SET manual_local_mode = 0, authority_transition_state = 'SYNCHRONIZING', updated_at = ? WHERE id = 1",
+                            arrayOf(nowIso)
+                        )
                         val pending = ((driver.query("SELECT COUNT(*) AS c FROM sync_outbox WHERE status IN ('PENDING','RETRY_REQUIRED')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+                        val conflicts = ((driver.query("SELECT COUNT(*) AS c FROM sync_outbox WHERE status = 'CONFLICT'").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+                        val creds = cloudCredentialsProvider?.invoke()
+                        var restoredImmediately = false
+                        if (creds != null && pending == 0L && conflicts == 0L) {
+                            runCatching {
+                                val resp = AndroidCloudSyncClient().restoreCloudPrimaryViaGateway(creds, 0)
+                                val restoredMode = resp.optString("authority_mode", resp.optString("authorityMode", "CLOUD_PRIMARY"))
+                                val restoredGen = resp.optLong("active_authority_generation", resp.optLong("authorityGeneration", 1L))
+                                if (restoredMode == "CLOUD_PRIMARY") {
+                                    driver.exec(
+                                        "UPDATE gateway_state SET authority_mode = 'CLOUD_PRIMARY', authority_generation = MAX(authority_generation, ?), manual_local_mode = 0, authority_transition_state = 'IDLE', last_authority_error = NULL, updated_at = ? WHERE id = 1",
+                                        arrayOf(restoredGen, java.time.Instant.now().toString())
+                                    )
+                                    restoredImmediately = true
+                                    publishCommittedEvent(user.companyId, "authority.changed", JSONObject().apply {
+                                        put("authorityMode", "CLOUD_PRIMARY")
+                                        put("manualLocalMode", false)
+                                    })
+                                }
+                            }
+                        }
+                        if (!restoredImmediately) {
+                            GatewayForegroundService.triggerSyncNow()
+                        }
+                        val gwRow = driver.query("SELECT authority_mode FROM gateway_state WHERE id = 1").firstOrNull()
                         JSONObject().apply {
                             put("syncTriggered", true)
                             put("authorityMode", (gwRow?.get("authority_mode") as? String) ?: "CLOUD_PRIMARY")
                             put("pendingOutboxCount", pending)
+                            put("manualLocalMode", false)
                         }
                     }
                 }
 
                 get("/gateway-runtime.js") {
                     call.response.header(HttpHeaders.CacheControl, "no-store")
+                    val gwRow = driver.query("SELECT cloud_base_url, authority_mode FROM gateway_state WHERE id = 1").firstOrNull()
+                    val cloudBase = JSONObject.quote((gwRow?.get("cloud_base_url") as? String)?.trimEnd('/') ?: "")
+                    val authMode = JSONObject.quote((gwRow?.get("authority_mode") as? String) ?: "CLOUD_PRIMARY")
                     call.respondText(
-                        """window.__8IT_GATEWAY_RUNTIME__={sameOrigin:true,mode:"LOCAL_GATEWAY"};""",
+                        """window.__8IT_GATEWAY_RUNTIME__={sameOrigin:true,mode:"LOCAL_GATEWAY",cloudBaseUrl:$cloudBase,authorityMode:$authMode};""",
                         ContentType.Application.JavaScript
                     )
                 }
@@ -446,7 +546,7 @@ class GatewayKtorServer(
                         val invCount = ((driver.query("SELECT COUNT(*) AS c FROM invoices").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
                         val pendingPrints = ((driver.query("SELECT COUNT(*) AS c FROM print_jobs WHERE status IN ('PENDING','RETRY_WAIT','CLAIMED')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
                         val failedPrints = ((driver.query("SELECT COUNT(*) AS c FROM print_jobs WHERE status IN ('FAILED','UNCERTAIN')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
-                        val gwState = driver.query("SELECT authority_mode, last_replica_seq, failover_lease_enabled, cloud_writer_lease_until FROM gateway_state WHERE id = 1").firstOrNull()
+                        val gwState = driver.query("SELECT authority_mode, last_replica_seq, failover_lease_enabled, cloud_writer_lease_until, manual_local_mode, authority_transition_state, last_authority_error, cloud_base_url FROM gateway_state WHERE id = 1").firstOrNull()
                         val leaseCheck = AndroidPosSupport.evaluateLeaseFailover(
                             driver,
                             lastUncertainHeartbeatSentMs = AndroidSyncWorker.lastUncertainHeartbeatSentMs,
@@ -456,6 +556,11 @@ class GatewayKtorServer(
                             put("pendingOutbox", pending)
                             put("pendingSyncOperations", pending)
                             put("authorityMode", (gwState?.get("authority_mode") as? String) ?: "CLOUD_PRIMARY")
+                            put("manualLocalMode", ((gwState?.get("manual_local_mode") as? Number)?.toInt() ?: 0) != 0)
+                            put("authorityTransitionState", (gwState?.get("authority_transition_state") as? String) ?: "IDLE")
+                            put("lastAuthorityError", gwState?.get("last_authority_error") ?: JSONObject.NULL)
+                            put("cloudBaseUrl", gwState?.get("cloud_base_url") ?: JSONObject.NULL)
+                            put("failoverLeaseSeconds", AndroidSyncWorker.lastKnownFailoverLeaseSeconds)
                             put("lastReplicaSeq", (gwState?.get("last_replica_seq") as? Number)?.toLong() ?: 0L)
                             put("failoverLeaseEnabled", ((gwState?.get("failover_lease_enabled") as? Number)?.toInt() ?: 0) != 0)
                             put("cloudWriterLeaseUntil", gwState?.get("cloud_writer_lease_until") ?: JSONObject.NULL)

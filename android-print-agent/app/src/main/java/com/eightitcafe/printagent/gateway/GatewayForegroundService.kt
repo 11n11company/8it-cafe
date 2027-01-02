@@ -211,7 +211,8 @@ class GatewayForegroundService : Service() {
                 printBridge = bridge,
                 caCertificatePemProvider = { tls.certificatePem() },
                 backupDirProvider = { java.io.File(filesDir, "gateway_backups") },
-                backupKeyProvider = { getOrCreateBackupAesKey() }
+                backupKeyProvider = { getOrCreateBackupAesKey() },
+                cloudCredentialsProvider = { loadCloudCredentials(sqlDriver) }
             )
             ktor.start(wait = false)
 
@@ -291,9 +292,14 @@ class GatewayForegroundService : Service() {
                         }
                         if (res.cloudReachable && res.transientError == null) {
                             val connectedKeepaliveMs = if (AndroidSyncWorker.lastKnownFailoverLeaseEnabled) {
-                                (AndroidSyncWorker.lastKnownFailoverLeaseSeconds * 1000L / 2L).coerceIn(10_000L, 300_000L)
+                                (AndroidSyncWorker.lastKnownFailoverLeaseSeconds * 1000L / 4L).coerceIn(5_000L, 15_000L)
                             } else {
                                 300_000L
+                            }
+                            if (res.authorityMode == "CLOUD_PRIMARY") {
+                                ktor.publishCommittedEvent(creds.companyId, "authority.changed", org.json.JSONObject().apply {
+                                    put("authorityMode", "CLOUD_PRIMARY")
+                                })
                             }
                             if (res.hadWork || res.pushedCount > 0 || res.attachmentsUploaded > 0) {
                                 consecutiveIdleCycles = 0
@@ -301,14 +307,40 @@ class GatewayForegroundService : Service() {
                             } else {
                                 consecutiveIdleCycles++
                                 backoffMs = when {
-                                    isCloudWsConnected -> connectedKeepaliveMs // WS-first: keepalive or half-lease renewal
+                                    isCloudWsConnected -> connectedKeepaliveMs // WS-first: keepalive or quarter-lease renewal
                                     consecutiveIdleCycles >= 3 -> 120_000L
                                     else -> 60_000L
                                 }
                             }
                         } else {
                             consecutiveIdleCycles = 0
-                            backoffMs = (backoffMs * 2).coerceAtMost(300_000L)
+                            var leaseWaitMs: Long? = null
+                            if (!res.cloudReachable) {
+                                val leaseCheck = AndroidPosSupport.evaluateLeaseFailover(
+                                    sqlDriver,
+                                    lastUncertainHeartbeatSentMs = AndroidSyncWorker.lastUncertainHeartbeatSentMs,
+                                    failoverLeaseSeconds = AndroidSyncWorker.lastKnownFailoverLeaseSeconds
+                                )
+                                if (leaseCheck.allowed) {
+                                    val (activated, reason) = AndroidPosSupport.activateLocalFailoverIfLeaseExpired(
+                                        sqlDriver,
+                                        lastUncertainHeartbeatSentMs = AndroidSyncWorker.lastUncertainHeartbeatSentMs,
+                                        failoverLeaseSeconds = AndroidSyncWorker.lastKnownFailoverLeaseSeconds
+                                    )
+                                    if (activated) {
+                                        lastSyncSummary = "Offline · Local Mode active ($reason)"
+                                        ktor.publishCommittedEvent(creds.companyId, "authority.changed", org.json.JSONObject().apply {
+                                            put("authorityMode", "LOCAL_FAILOVER")
+                                            put("reason", reason)
+                                        })
+                                        leaseWaitMs = 5_000L
+                                    }
+                                } else if (leaseCheck.remainingWaitSeconds > 0L) {
+                                    lastSyncSummary = "Switching to Local Mode (${leaseCheck.remainingWaitSeconds}s)"
+                                    leaseWaitMs = (leaseCheck.remainingWaitSeconds * 1000L).coerceIn(1_000L, 4_000L)
+                                }
+                            }
+                            backoffMs = leaseWaitMs ?: (backoffMs * 2).coerceAtMost(300_000L)
                         }
                     } catch (e: Exception) {
                         consecutiveIdleCycles = 0

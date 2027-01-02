@@ -164,6 +164,13 @@ class AndroidCloudSyncClient(
         return postGatewayJson("${creds.cloudBaseUrl.trimEnd('/')}/api/v1/sync/restore-cloud", body, creds)
     }
 
+    fun failoverLocalViaGateway(creds: GatewayCloudCredentials, reason: String = "MANUAL_LOCAL_HANDOVER"): JSONObject {
+        val body = JSONObject().apply {
+            put("reason", reason)
+        }
+        return postGatewayJson("${creds.cloudBaseUrl.trimEnd('/')}/api/v1/sync/failover-local", body, creds)
+    }
+
     fun uploadAttachment(
         creds: GatewayCloudCredentials,
         expenseId: String,

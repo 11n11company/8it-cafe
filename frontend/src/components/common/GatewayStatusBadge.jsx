@@ -108,11 +108,19 @@ export function GatewayStatusBadge() {
     };
   }, [hasGateway, isRealtimeConnected, poll]);
 
+  const prevWaitSecRef = useRef(0);
   useEffect(() => {
-    if (waitSec <= 0) return undefined;
-    const t = setTimeout(() => setWaitSec((s) => Math.max(0, s - 1)), 1000);
-    return () => clearTimeout(t);
-  }, [waitSec]);
+    const prev = prevWaitSecRef.current;
+    prevWaitSecRef.current = waitSec;
+    if (waitSec > 0) {
+      const t = setTimeout(() => setWaitSec((s) => Math.max(0, s - 1)), 1000);
+      return () => clearTimeout(t);
+    }
+    if (prev > 0 && waitSec === 0) {
+      poll();
+    }
+    return undefined;
+  }, [waitSec, poll]);
 
   useEffect(() => {
     if (!menuOpen || typeof window === 'undefined') return undefined;
@@ -154,14 +162,14 @@ export function GatewayStatusBadge() {
       : mode === 'RECOVERY_REQUIRED'
         ? { text: `Recovery Required${pending > 0 ? ` (${pending})` : ''}`, bg: '#FDECEC', color: '#DC2626', border: '#F5C2C2' }
         : waitSec > 0 && !cloudOk && mode === 'CLOUD_PRIMARY'
-          ? { text: `Preparing Local Mode (${waitSec}s)`, bg: '#FFF4E0', color: '#92400E', border: '#F3D9A6' }
+          ? { text: `Switching to Local (${waitSec}s)`, bg: '#FFF4E0', color: '#92400E', border: '#F3D9A6' }
           : isLocalActive
-            ? { text: `Offline · Local Mode${pending > 0 ? ` (${pending})` : ''}`, bg: '#E5F3E9', color: '#1D342E', border: '#2C4C3F' }
+            ? { text: `Local Mode${pending > 0 ? ` (${pending})` : ''}`, bg: '#E5F3E9', color: '#1D342E', border: '#2C4C3F' }
             : pending > 0
               ? { text: `Synchronizing (${pending})`, bg: '#E5F3E9', color: '#2C4C3F', border: '#B8DEC4' }
               : !cloudOk
                 ? { text: 'Internet Disconnected', bg: '#FFF4E0', color: '#92400E', border: '#F3D9A6' }
-                : { text: 'Online · Cloud Primary', bg: '#E5F3E9', color: '#125C32', border: '#B8DEC4' };
+                : { text: 'Online', bg: '#E5F3E9', color: '#125C32', border: '#B8DEC4' };
 
   const handleSwitchLocal = async () => {
     if (!canSwitchMode) return;
