@@ -343,5 +343,44 @@ describe('Online-First with Local Offline Backup — PostgreSQL Integration & Fa
     });
     assert.equal(autoRestore.status, 200, JSON.stringify(autoRestore.json));
     assert.equal(autoRestore.json.data.authority_mode, 'CLOUD_PRIMARY');
+
+    // Verify 20-second lease configuration (Migration 067) never retroactively shortens an active longer lease
+    const lease120 = await apiJson('PATCH', `/api/v1/hybrid/outlets/${outletId}/failover-lease`, {
+      token: adminToken,
+      body: { enabled: true, leaseSeconds: 120 }
+    });
+    assert.equal(lease120.status, 200, JSON.stringify(lease120.json));
+    const until120 = new Date(lease120.json.data.cloud_writer_lease_until).getTime();
+
+    const lease20 = await apiJson('PATCH', `/api/v1/hybrid/outlets/${outletId}/failover-lease`, {
+      token: adminToken,
+      body: { enabled: true, leaseSeconds: 20 }
+    });
+    assert.equal(lease20.status, 200, JSON.stringify(lease20.json));
+    assert.equal(Number(lease20.json.data.failover_lease_seconds), 20);
+    const until20 = new Date(lease20.json.data.cloud_writer_lease_until).getTime();
+    assert.ok(until20 >= until120, 'Shortening leaseSeconds to 20 must not retroactively shorten active lease deadline');
+
+    // Verify gateway-authenticated acknowledged Cloud-to-Local handover (POST /api/v1/sync/failover-local)
+    const gwFailover = await apiJson('POST', '/api/v1/sync/failover-local', {
+      headers: gwHeaders,
+      body: { reason: 'ACKNOWLEDGED_HANDOVER_TEST' }
+    });
+    assert.equal(gwFailover.status, 200, JSON.stringify(gwFailover.json));
+    assert.equal(gwFailover.json.data.authority_mode, 'LOCAL_FAILOVER');
+
+    const blockedCloud = await apiJson('POST', `/api/v1/tables/${tableId}/open`, {
+      token: waiterToken,
+      body: { billingGroupId, customerName: 'Blocked During Handover' }
+    });
+    assert.equal(blockedCloud.status, 409);
+    assert.equal(blockedCloud.json.error.code, 'HYBRID_LOCAL_AUTHORITY_ACTIVE');
+
+    const gwRestore = await apiJson('POST', '/api/v1/sync/restore-cloud', {
+      headers: gwHeaders,
+      body: { pendingOutboxCount: 0 }
+    });
+    assert.equal(gwRestore.status, 200, JSON.stringify(gwRestore.json));
+    assert.equal(gwRestore.json.data.authority_mode, 'CLOUD_PRIMARY');
   });
 });
