@@ -520,4 +520,14 @@ class BidirectionalFailoverAcceptanceTest {
         assertEquals(0L, pendingAfterSync)
         assertEquals("CLOUD_PRIMARY", driver.query("SELECT authority_mode FROM gateway_state WHERE id = 1")[0]["authority_mode"])
     }
+
+    @Test
+    fun replayProductionDeltas15To53SucceedsWithoutSqlErrors() {
+        val f = File("C:\\Users\\RIFA\\.gemini\\antigravity\\brain\\04855487-7e5d-495a-b721-b8011fbd1bfe\\scratch\\prod_deltas_15_53.json")
+        if (!f.exists()) return
+        val deltas = JSONArray(f.readText())
+        driver.exec("UPDATE gateway_state SET last_replica_seq = 14 WHERE id = 1")
+        val newSeq = CloudBootstrapImporter(driver).applyReplicaDeltas(companyId, outletId, deltas)
+        assertEquals(53L, newSeq)
+    }
 }

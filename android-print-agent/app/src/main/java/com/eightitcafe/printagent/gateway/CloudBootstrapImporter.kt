@@ -427,10 +427,13 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
                                 val locId = optNullableString(m, "location_id") ?: continue
                                 val qtyAfter = m.optString("balance_after", "")
                                 if (qtyAfter.isNotBlank()) {
-                                    driver.exec(
-                                        "UPDATE stock_balances SET quantity_on_hand = ?, updated_at = ? WHERE company_id = ? AND inventory_item_id = ? AND location_id = ?",
-                                        arrayOf(qtyAfter, nowIso, companyId, itemId, locId)
-                                    )
+                                    val onHandMillis = runCatching { BigDecimal(qtyAfter).multiply(BigDecimal(1000)).toLong() }.getOrNull()
+                                    if (onHandMillis != null) {
+                                        driver.exec(
+                                            "UPDATE stock_balances SET quantity_on_hand_millis = ?, updated_at = ? WHERE company_id = ? AND inventory_item_id = ? AND location_id = ?",
+                                            arrayOf(onHandMillis, nowIso, companyId, itemId, locId)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -443,10 +446,13 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
                             val locId = optNullableString(m, "location_id")
                             val effectiveBal = balAfter.ifBlank { m.optString("balance_after", "") }
                             if (!itemId.isNullOrBlank() && !locId.isNullOrBlank() && effectiveBal.isNotBlank()) {
-                                driver.exec(
-                                    "UPDATE stock_balances SET quantity_on_hand = ?, updated_at = ? WHERE company_id = ? AND inventory_item_id = ? AND location_id = ?",
-                                    arrayOf(effectiveBal, nowIso, companyId, itemId, locId)
-                                )
+                                val onHandMillis = runCatching { BigDecimal(effectiveBal).multiply(BigDecimal(1000)).toLong() }.getOrNull()
+                                if (onHandMillis != null) {
+                                    driver.exec(
+                                        "UPDATE stock_balances SET quantity_on_hand_millis = ?, updated_at = ? WHERE company_id = ? AND inventory_item_id = ? AND location_id = ?",
+                                        arrayOf(onHandMillis, nowIso, companyId, itemId, locId)
+                                    )
+                                }
                             }
                         }
                     }

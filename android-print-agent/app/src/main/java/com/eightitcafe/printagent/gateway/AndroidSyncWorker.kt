@@ -713,6 +713,7 @@ class AndroidSyncWorker(
         val remoteReplicaSeq = if (heartbeatData.has("latestReplicaSeq")) heartbeatData.optLong("latestReplicaSeq", -1L) else -1L
         val shouldPullReplica = pendingOutboxRemaining == 0 &&
             (remoteReplicaSeq < 0L || remoteReplicaSeq > lastReplicaSeq)
+        var replicaError: String? = null
         if (shouldPullReplica) {
             try {
                 while (true) {
@@ -729,8 +730,8 @@ class AndroidSyncWorker(
                     }
                     if (!deltaResp.optBoolean("hasMore", false)) break
                 }
-            } catch (_: Exception) {
-                // Replica delta pull failures retry cleanly on next cycle from lastReplicaSeq
+            } catch (e: Exception) {
+                replicaError = "Replica delta error: ${e.message}"
             }
         }
 
@@ -757,7 +758,8 @@ class AndroidSyncWorker(
             configVersion = configVersion,
             authorityMode = localAuthorityMode,
             failoverLeaseActive = failoverLeaseActive,
-            hadWork = pushedCount > 0 || attachmentsUploaded > 0 || configChanged || executedCommandCount > 0 || replicaAppliedCount > 0
+            hadWork = pushedCount > 0 || attachmentsUploaded > 0 || configChanged || executedCommandCount > 0 || replicaAppliedCount > 0,
+            transientError = replicaError
         )
     }
 
