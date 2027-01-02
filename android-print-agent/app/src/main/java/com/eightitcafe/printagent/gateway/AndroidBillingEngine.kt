@@ -1030,35 +1030,59 @@ class AndroidBillingEngine(
     }
 
     fun listInvoices(companyId: String, limit: Int = 50, offset: Int = 0, status: String? = null, fromIso: String? = null, toIso: String? = null): JSONArray {
-        val where = StringBuilder("WHERE company_id = ?")
+        val where = StringBuilder("WHERE i.company_id = ?")
         val args = mutableListOf<Any?>(companyId)
         if (!status.isNullOrBlank()) {
-            where.append(" AND payment_status = ?")
+            where.append(" AND i.payment_status = ?")
             args.add(status)
         }
         if (!fromIso.isNullOrBlank()) {
-            where.append(" AND created_at >= ?")
+            where.append(" AND i.created_at >= ?")
             args.add(fromIso)
         }
         if (!toIso.isNullOrBlank()) {
-            where.append(" AND created_at <= ?")
+            where.append(" AND i.created_at <= ?")
             args.add(toIso)
         }
         args.add(limit)
         args.add(offset)
         val rows = driver.query(
-            "SELECT * FROM invoices $where ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            """
+            SELECT i.*, u.full_name AS cashier_full_name, u.username AS cashier_username,
+                   (SELECT GROUP_CONCAT(DISTINCT p.payment_method) FROM payments p WHERE p.invoice_id = i.id AND p.status IN ('CAPTURED', 'SUCCESS')) AS payment_methods,
+                   (SELECT COALESCE(SUM(ii.quantity), 0) FROM invoice_items ii WHERE ii.invoice_id = i.id) AS item_count,
+                   (SELECT k.parcel_order_number FROM kots k WHERE k.invoice_id = i.id AND k.parcel_order_number IS NOT NULL ORDER BY k.created_at DESC LIMIT 1) AS kot_parcel_ref
+            FROM invoices i
+            LEFT JOIN staff_offline_auth u ON u.user_id = i.cashier_id
+            $where
+            ORDER BY i.created_at DESC LIMIT ? OFFSET ?
+            """.trimIndent(),
             args.toTypedArray()
         )
         return JSONArray().apply {
             for (r in rows) {
+                val totalStr = AndroidPosSupport.formatPaise((r["grand_total_paise"] as Number).toLong())
+                val cashierName = (r["cashier_full_name"] as? String)?.ifBlank { null }
+                    ?: (r["cashier_username"] as? String)?.ifBlank { null }
+                    ?: "Cashier"
+                val parcelRef = (r["parcel_order_number"] as? String)?.ifBlank { null }
+                    ?: (r["kot_parcel_ref"] as? String)?.ifBlank { null }
+                val payMethod = (r["payment_methods"] as? String)?.ifBlank { null }
                 put(JSONObject().apply {
                     put("id", r["id"])
                     put("invoice_number", r["invoice_number"])
-                    put("grand_total", AndroidPosSupport.formatPaise((r["grand_total_paise"] as Number).toLong()))
+                    put("grand_total", totalStr)
+                    put("total_amount", totalStr)
                     put("payment_status", r["payment_status"])
                     put("order_type", r["order_type"])
                     put("customer_name", r["customer_name"])
+                    put("parcel_reference", parcelRef ?: JSONObject.NULL)
+                    put("parcel_order_number", parcelRef ?: JSONObject.NULL)
+                    put("cashier_name_snapshot", cashierName)
+                    put("created_by_name", cashierName)
+                    put("cashier_name", cashierName)
+                    put("payment_method", payMethod ?: JSONObject.NULL)
+                    put("item_count", (r["item_count"] as? Number)?.toInt() ?: 0)
                     put("created_at", r["created_at"])
                 })
             }
