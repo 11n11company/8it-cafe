@@ -1,0 +1,1530 @@
+
+> cafe-cloud-pos@0.1.0 backend:test:integration
+> node --test --test-concurrency=1 backend/tests/auth.integration.test.js backend/tests/gst-credit-note.integration.test.js backend/tests/partial-refund-concurrency.integration.test.js backend/tests/cafe-operating-day.integration.test.js backend/tests/reports.integration.test.js backend/tests/audit-immutability-migration-035.test.js backend/tests/advanced-payment-management.integration.test.js backend/tests/inventory.integration.test.js backend/tests/checkout-outbox-and-kot-concurrency.integration.test.js backend/tests/change-payment-mode.integration.test.js backend/tests/payment-sync.integration.test.js backend/tests/table.integration.test.js backend/tests/parcel-kot.integration.test.js backend/tests/parcel-kot-payment-guard.integration.test.js backend/tests/incremental-kot.integration.test.js backend/tests/admin-device-registration.integration.test.js backend/tests/printer-operations-and-kot-controls.integration.test.js backend/tests/print-agent.integration.test.js backend/tests/print-agent-security.integration.test.js backend/tests/print-reliability-and-deduplication.integration.test.js backend/tests/security-audit-and-recovery.integration.test.js backend/tests/item-code.integration.test.js backend/tests/invoice-delete.integration.test.js backend/tests/permanent-invoice-delete.integration.test.js backend/tests/customer-name-invoice.integration.test.js backend/tests/invoice-edit.integration.test.js backend/tests/financial-retention.integration.test.js backend/tests/phase3_3.integration.test.js backend/tests/phase3_4.integration.test.js backend/tests/phase3_5.integration.test.js backend/tests/phase3_6.integration.test.js backend/tests/phase3_7.integration.test.js backend/tests/realtime-ws.integration.test.js backend/tests/print-queue-stress.integration.test.js backend/tests/advanced-table-management.integration.test.js backend/tests/hybrid-pos-phase2.integration.test.js backend/tests/hybrid-pos-phase3.integration.test.js backend/tests/hybrid-pos-phase4.integration.test.js backend/tests/hybrid-pos-phase5.integration.test.js backend/tests/hybrid-pos-phase6.integration.test.js
+
+▶ Admin Device Registration & Printer Access Management Tests
+  ✔ 1.1 Admin provisions CASHIER_TABLET with dual capabilities (KITCHEN_KOT + COUNTER_RECEIPT) (113.5749ms)
+  ✔ 1.2 Admin provisions WAITER_TABLET restricted to KITCHEN_KOT only (22.9754ms)
+  ✔ 1.3 Rejects registration with invalid device type (8.2527ms)
+  ✔ 2.1 Waiter tablet agent cannot claim jobs targeting COUNTER_RECEIPT printer (403 Forbidden) (21.8429ms)
+  ✔ 2.2 Waiter tablet agent polling queue skips customer receipt jobs automatically (71.8743ms)
+  ✔ 3.1 Waiter staff account is forbidden from requesting receipt print jobs (403) (17.9311ms)
+  ✔ 4.1 Multiple waiter tablets submit KOTs concurrently; SKIP LOCKED guarantees 1:1 claim (97.3674ms)
+  ✔ 5.1 Credential rotation preserves deviceType and issues a new valid key (26.9257ms)
+  ✔ 5.2 Revoked device cannot exchange credentials for tokens (22.7705ms)
+  ✔ 6.1 Agent from Company A cannot authenticate under Company B (13.4766ms)
+  ✔ 7.1 Existing agent AGT-KIT-001 defaults to CASHIER_TABLET with dual capabilities (2.9106ms)
+  ✔ 8.1 Agent heartbeat records timestamp, updates IP and normalizes IPv4-mapped IPv6 (33.391ms)
+  ✔ 9.1 Admin can permanently delete a provisioned agent (57.8187ms)
+  ✔ 9.2 Cashier cannot delete a provisioned agent (403 Forbidden) (16.3038ms)
+✔ Admin Device Registration & Printer Access Management Tests (879.2354ms)
+▶ Phase 5 — Advanced Payment Management Integration Tests
+  ✔ 1. Settles multi-brand invoice atomically across Cash, UPI, and Card split tenders (282.9873ms)
+  ✔ 2. Rejects split checkout when sum of tenders does not equal invoice grand total (50.96ms)
+  ✔ 3. Rejects cash tender when tendered_amount is less than payment amount (40.533ms)
+  ✔ 4. Correctly manages interim partial payments, outstanding balances, and final settlement (135.6617ms)
+  ✔ 5. Protects against duplicate payments via idempotency key (72.9653ms)
+  ✔ 6. Enforces refund role checks, reasons, allocations, and prevents duplicate refunds (133.7351ms)
+  ✔ 7. Opens cashier shift, aggregates collections, and reconciles cash drawer with variance (203.1897ms)
+  ✔ 8. Produces consolidated and brand-attributed payment reports for 8itcafe and Seris Hub (57.5117ms)
+✔ Phase 5 — Advanced Payment Management Integration Tests (1293.1592ms)
+▶ Advanced Table Management & Consolidated Billing Integration Tests
+  ✔ 1. Merges 2 vacant tables, extends with a 3rd, releases an unused table, and settles via Cashier (349.446ms)
+  ✔ 2. Transfers an occupied session with QR authorization & preserves independent multi-group sessions (339.2763ms)
+  ✔ 3. Merges occupied sessions (with confirmation), blocks Waiter consolidated checkout, and settles combined bill into ONE invoice (349.3507ms)
+  ✔ 4. Reconfigures a merged group atomically while preserving orders, KOTs, and rejecting unsafe removals (274.1723ms)
+  ✔ 5. Protects against PAYMENT_PENDING, settled sessions, failed checkout & unsafe concurrent retries (423.4373ms)
+  ✔ 6. Preserves transferred QR customer access, isolates vacated table QR, queues TABLE TRANSFER notice, and emits WS events (201.694ms)
+  ✔ 7. Reconciles inventory consumption, historical COGS, and financial reports across transfer + consolidated checkout (369.3997ms)
+✔ Advanced Table Management & Consolidated Billing Integration Tests (2732.903ms)
+Rolling back migration: 035_harden_audit_log_immutability.down.sql...
+✗ Error rolling back 035_harden_audit_log_immutability.down.sql: error: Migration 035 is forward-only: reverting would re-introduce audit log tampering vulnerability in production. Create a forward migration to alter trigger behavior.
+Rolling back migration: 036_fix_audit_immutability_trigger_return.down.sql...
+✗ Error rolling back 036_fix_audit_immutability_trigger_return.down.sql: error: Migration 036 is forward-only: reverting would restore defective trigger return behavior. Create a forward migration to alter trigger behavior.
+▶ Migration 030, 035 & 036 Audit Immutability Verification
+  ▶ 1. Source Contract: Trigger Binding & Function Retention
+    ✔ Migration 030 creates trg_audit_logs_immutable bound to fn_audit_logs_immutable() (1.809ms)
+    ✔ Migration 035 replaces fn_audit_logs_immutable() without altering trigger binding (0.8509ms)
+    ✔ Migration 036 uses CREATE OR REPLACE FUNCTION fn_audit_logs_immutable() (0.9066ms)
+    ✔ Migration 036 returns NEW on UPDATE and OLD on DELETE when bypass is allowed (0.6254ms)
+    ✔ Migration 036 retains the exact dedicated-test-database restriction (0.7206ms)
+    ✔ Migration 036 does not contain embedded transaction commands (runner owns transactions) (0.3504ms)
+    ✔ Migration 035 and 036 DOWN migrations are forward-only and raise exceptions (2.028ms)
+  ✔ 1. Source Contract: Trigger Binding & Function Retention (8.2613ms)
+  ▶ 2. Logic Matrix: Dedicated Test Database Immutability & Return Values
+    ✔ UPDATE bypass returns NEW when setting is "on" and database is "cafe_cloud_pos_test" (0.3154ms)
+    ✔ DELETE bypass returns OLD when setting is "on" and database is "cafe_cloud_pos_test" (0.1717ms)
+    ✔ UPDATE bypass returns NEW when setting is "on" and database is exactly "test" (0.198ms)
+    ✔ DELETE bypass returns OLD when setting is "on" and database is exactly "test" (0.1477ms)
+    ✔ UPDATE bypass returns NEW when setting is "on" and database is "cafe_test" (0.0958ms)
+    ✔ prohibits bypass in development database "cafe_cloud_pos" for both UPDATE and DELETE (0.5691ms)
+    ✔ prohibits bypass in "cafe_test_production" (contains "test" but does not end in _test) (0.0966ms)
+    ✔ prohibits bypass in "contest_database" (contains "test" substring) (0.09ms)
+    ✔ prohibits bypass in "postgres" or "production" (0.0752ms)
+    ✔ prohibits bypass when setting is "off" for both UPDATE and DELETE (0.1172ms)
+    ✔ prohibits bypass when setting is unset (null/undefined/"") in a test database (0.0626ms)
+  ✔ 2. Logic Matrix: Dedicated Test Database Immutability & Return Values (2.3807ms)
+  ▶ 3. Mocked Rollback Lifecycle: Migration 035 & 036 DOWN Exception & Abort
+    ✔ Migration 035 DOWN raises forward-only exception, triggers ROLLBACK, and preserves schema_migrations (1.7722ms)
+    ✔ Migration 036 DOWN raises forward-only exception, triggers ROLLBACK, and preserves schema_migrations (1.9365ms)
+  ✔ 3. Mocked Rollback Lifecycle: Migration 035 & 036 DOWN Exception & Abort (3.8452ms)
+  ▶ 4. Dedicated Test Database Live Integration (Guarded by test-db-guard)
+    ✔ Live DB: UPDATE persists NEW description, DELETE removes row, and unset/off settings block operations (75.0863ms)
+  ✔ 4. Dedicated Test Database Live Integration (Guarded by test-db-guard) (75.3795ms)
+✔ Migration 030, 035 & 036 Audit Immutability Verification (90.4367ms)
+▶ Phase 3.2 Real PostgreSQL Authentication Integration Test
+  ✔ 1. Authenticates valid credentials and returns access token from real PostgreSQL (265.7722ms)
+  ✔ 2. Rejects invalid password with generic 401 error envelope (233.8719ms)
+  ✔ 3. GET /api/v1/auth/me returns hydrated user and company profile from PostgreSQL (13.3147ms)
+  ✔ 4. POST /api/v1/auth/logout revokes the token (15.3841ms)
+  ✔ 5. Rejects the revoked JWT on subsequent requests with TOKEN_REVOKED (5.0435ms)
+  ✔ 6. Confirms token hash exists in real revoked_tokens PostgreSQL table (1.4538ms)
+  ✔ 7. Never exposes password_hash, pin_hash, or token hashes in API payloads (234.2793ms)
+✔ Phase 3.2 Real PostgreSQL Authentication Integration Test (1187.9218ms)
+▶ Phase 3.1 — Full Cafe Operating-Day Master Acceptance Test
+  ✔ 1. Store Manager logs in and verifies authentication and permissions (119.2028ms)
+  ✔ 2. Enforces multi-tenant isolation and role permission boundaries (169.8216ms)
+  ✔ 3. Cashier 1 logs in and opens shift with ₹500.00 cash float (139.05ms)
+  ✔ 4. Waiter seats Table 1 and creates multi-brand order (Cafe Company & Brownie Shop) (107.6943ms)
+  ✔ 5. Waiter dispatches KOT Batch 1 containing only kitchen items (60.1734ms)
+  ✔ 6. Print agent claims, handles retry on transmission error, and completes KOT job (144.5823ms)
+  ✔ 7. Waiter adds items to Table 1; KOT Batch 2 dispatches only newly added items (98.5429ms)
+  ✔ 8. Cashier creates parcel order, enforces KOT guard, and completes checkout (251.2855ms)
+  ✔ 9. Cashier settles Table 1 using split payment (₹400 Cash + ₹600 UPI) and releases table (189.2036ms)
+  ✔ 10. Cashier 1 switches to Cashier 2 using PIN; Cashier 2 opens shift (95.0175ms)
+  ✔ 11. Processes authorized refund for retail item and records required stock return (63.496ms)
+  ✔ 12. Sells retail inventory items, triggers low-stock threshold, and verifies report (101.9217ms)
+  ✔ 13. Cashier 2 closes shift; reconciles expected vs actual cash with zero variance (26.9537ms)
+  ✔ 14. Generates EOD reports; verifies mathematical reconciliation across all domains (78.14ms)
+✔ Phase 3.1 — Full Cafe Operating-Day Master Acceptance Test (1955.0117ms)
+▶ Cashier Change Payment Mode (Cash Only) Integration Tests
+  ✔ 1. Cashier can successfully change a CASH invoice to UPI with transaction reference (58.7307ms)
+  ✔ 2. Cashier can successfully change a CASH invoice to CARD with last4 and auth reference (106.8584ms)
+  ✔ 3. Attempting to change payment mode of a non-cash (CARD) invoice is rejected (400 ONLY_CASH_MODE_CHANGE_ALLOWED) (13.0126ms)
+  ✔ 4. Attempting to change payment mode of a split invoice containing non-cash is rejected (400 ONLY_CASH_MODE_CHANGE_ALLOWED) (13.2693ms)
+  ✔ 5. Attempting to change payment mode on a draft invoice is rejected (400 INVOICE_NOT_PAID) (10.9792ms)
+  ✔ 6. Invalid target payment method is rejected with 400 INVALID_PAYMENT_METHOD (67.3631ms)
+  ✔ 7. Waiter role cannot change payment mode (403 Forbidden) (8.0688ms)
+  ✔ 8. Admin can safely change payment mode on cash-only invoice and audit trail is logged (101.6028ms)
+✔ Cashier Change Payment Mode (Cash Only) Integration Tests (980.3542ms)
+▶ Phase 6 Priority 3 — Findings 9 and 10 Integration Tests
+  ✔ 1. Successful checkout when receipt-job insertion fails: financial transaction commits (224.6073ms)
+  ✔ 2. Receipt-job recovery after temporary printer / queue unavailability (22.372ms)
+  ✔ 3. No duplicate invoice or payment on checkout retry (idempotency preserved) (14.6695ms)
+  ✔ 4. Receipt reprint after initial printer failure: watermark and audit history (25.6855ms)
+  ✔ 5. Multiple simultaneous checkout operations execute without deadlock or duplicate charges (227.611ms)
+  ✔ 6. Concurrent KOT creation: 10 simultaneous parcel KOTs receive strictly unique sequential numbers (580.1368ms)
+  ✔ 7. Unique KOT numbering across dine-in and parcel orders with company tenant isolation (148.0367ms)
+  ✔ 8. Correct reprint numbering and audit history (-R1, -R2, retaining original identity) (67.3512ms)
+✔ Phase 6 Priority 3 — Findings 9 and 10 Integration Tests (1618.9078ms)
+▶ Customer Name on Complete Payment & Invoice Integration Tests
+  ✔ 1 & 2: saves customer name snapshot with invoice and includes in receipt print job payload (184.7297ms)
+  ✔ 3: preserves customer name across split tender payment checkout (65.6966ms)
+  ✔ 4: retains original customer name when changing payment mode of a CASH invoice (121.6641ms)
+  ✔ 5: allows empty or whitespace customer name and saves as null without error (64.0738ms)
+  ✔ 6: reprinted receipt retains the original customer name (92.3978ms)
+  ✔ 7: preserves customer name for dine-in invoices settled via table checkout (208.6007ms)
+  ✔ 8: lists customer_name and supports searching invoices by customer name (12.7875ms)
+✔ Customer Name on Complete Payment & Invoice Integration Tests (1116.1923ms)
+▶ Phase 2 Real PostgreSQL Integration: Financial Retention Foundation
+  ✔ Section 1: rejects unapproved deleteInvoice classifications and stays fail-closed outside test/explicit enablement (1.8664ms)
+  ✔ Section 3: verifies Migration 041 tables, views, XOR constraints, tenant FKs, and immutability triggers (154.5734ms)
+  ✔ Section 4: rolls back archiveGenuineInvoiceTx atomically on mid-transaction failure (60.4407ms)
+  ✔ Section 5: preserves 100% financial reporting parity before and after operational removal (235.701ms)
+  ✔ Section 6: supports refunds, GST credit notes, webhooks, and historical lookup on retained invoices (188.6861ms)
+  ✔ Section 7: verifies concurrent invoice numbering, non-reuse, and concurrent retention + refund (97.5396ms)
+✔ Phase 2 Real PostgreSQL Integration: Financial Retention Foundation (792.3077ms)
+▶ Phase 3.4 — Indian GST Credit Note Workflow Integration Tests
+  ✔ 1. Issues full statutory GST Credit Note linked to original invoice and refund voucher (186.8895ms)
+  ✔ 2. Supports multiple partial returns on an item; achieves exact zero-drift reconciliation (156.2062ms)
+  ✔ 3. Reverses mixed GST rate invoice (5% and 18%) independently and accurately (91.3319ms)
+  ✔ 4. Reverses interstate supply output tax exclusively via IGST without CGST/SGST (76.7744ms)
+  ✔ 5. Idempotency key prevents duplicate credit notes on retry and rejects payload mismatch (97.3458ms)
+  ✔ 6. Concurrent credit note requests serialize via row locks; over-crediting is impossible (101.2445ms)
+  ✔ 7. Rejects unauthorized roles (Cashier, Waiter, Anonymous) with 403 / 401 (107.7053ms)
+  ✔ 8. Reconciles tax reporting (/api/v1/reports/tax-summary) with separate Outward, Credit Note, and Net totals (21.9398ms)
+✔ Phase 3.4 — Indian GST Credit Note Workflow Integration Tests (1244.2903ms)
+▶ Phase 2 — Hybrid Gateway Registry, Fencing, Outbox & Sync Integration Tests
+  ✔ 1. Existing outlets default to cloud-only mode (43.1772ms)
+  ✔ 2. Independent outlet hybrid configuration (Outlet A2 stays CLOUD_ONLY while Outlet A1 configures) (68.6655ms)
+  ✔ 3. Authorized gateway enrollment issues immutable gateway UUID and revocable credential (59.5107ms)
+  ✔ 4. Unauthorized enrollment rejection (invalid, consumed, and expired tokens) (7.6254ms)
+  ✔ 5. Cross-company gateway rejection (5.0121ms)
+  ✔ 6. Cross-outlet operation rejection (4.5998ms)
+  ✔ 9. Prevention of two active write authorities on the same outlet (28.8303ms)
+  ✔ 10. Atomic business transaction and outbox insertion (15.8447ms)
+  ✔ 11. Transaction rollback without orphaned outbox records (8.2535ms)
+  ✔ 12 & 14 & 15. Duplicate operation submission, lost acknowledgement, and safe retry without duplication (46.8115ms)
+  ✔ 13. Same operation ID with conflicting payload rejection & conflict recording (28.8404ms)
+  ✔ 16. Out-of-order operation handling rejects gap without advancing checkpoint (13.8503ms)
+  ✔ 17. Missing dependency handling rejects operation and preserves checkpoint (12.8643ms)
+  ✔ 18. Transaction-group atomicity rolls back entire group if second op fails (18.6176ms)
+  ✔ 19. Gateway restart and pending queue recovery resumes from lowest unacknowledged seq (7.2558ms)
+  ✔ 20 & 21. Configuration version synchronization & stale configuration rejection (40.7992ms)
+  ✔ 22 & 23. Invalid payload rejection & unsupported operation type rejection (11.6212ms)
+  ✔ 25. Print-job ownership protection preserves UNCERTAIN local status and blocks cloud agent claim (29.4641ms)
+  ✔ 7 & 8. Controlled gateway replacement fences stale authority generation & rejects revoked gateway (38.7556ms)
+  ✔ 24. Synchronization conflict preservation & reconciliation endpoint without exposing payloads (17.2268ms)
+  ✔ 26 & 27. Offline staff auth expiry, revocation sync, and permanent invoice deletion disabled check (486.3575ms)
+  ✔ 28. Database migrations 058 and 059 tables, indexes, and constraints are applied cleanly on PostgreSQL (1.6675ms)
+✔ Phase 2 — Hybrid Gateway Registry, Fencing, Outbox & Sync Integration Tests (1161.6266ms)
+▶ Phase 3 — Local Gateway, Provisioning, Split-Brain Guard & Outage Sync Tests
+  ✔ 1. Runtime mode guard blocks LOCAL_GATEWAY from connecting to Railway/cloud PostgreSQL (0.9165ms)
+  ✔ 2. Gateway enrollment + scoped offline staff issuance + provisioning snapshot & incomplete checksum rejection (461.3305ms)
+  ✔ 3. Controlled authority activation (PROVISIONING -> HYBRID_ACTIVE) & cloud split-brain rejection (40.1787ms)
+  ✔ 4. Local invoice numbering generates collision-free gateway-prefixed references (29.5726ms)
+  ✔ 5. Deliberate cloud outage: local frontend, diagnostics, offline login & local WS stay operational (301.1719ms)
+  ✔ 6. Cloud reconnection: gateway sync worker automatically pushes outbox & acknowledges (64.1385ms)
+✔ Phase 3 — Local Gateway, Provisioning, Split-Brain Guard & Outage Sync Tests (1156.1619ms)
+▶ Phase 4 — Offline Waiter, Cashier, Combined Billing, Local Printing & Cloud Sync Acceptance
+  ✔ Step A: Online enroll, provision, activate HYBRID_ACTIVE & register local print agent (1531.5212ms)
+  ✔ Step B: Cloud outage -> Waiter orders, KOTs, transfer notice, combined bill, cash checkout & local receipt printing (1473.9879ms)
+  ✔ Step C: Local gateway restart mid-outage preserves invoice, payments, print jobs & pending outbox (994.7444ms)
+  ✔ Step D: Cloud reconnect -> Automatic INVOICE_BUNDLE_SYNC reconciles exact invoice without reprinting (5130.8523ms)
+✔ Phase 4 — Offline Waiter, Cashier, Combined Billing, Local Printing & Cloud Sync Acceptance (9606.6952ms)
+▶ Phase 5 — Complete Inventory, COGS, Expense, Shift & Print Sync Acceptance
+  ✔ Executes offline inventory, 10-coffee COGS sale, wastage, ₹1000/₹400 expense, shift close & exact cloud reconciliation (182.1308ms)
+✔ Phase 5 — Complete Inventory, COGS, Expense, Shift & Print Sync Acceptance (897.7546ms)
+▶ Phase 6 — Hybrid POS Sync Integrity, Attachment Recovery, Concurrency & Outage Readiness
+  ✔ 1. Prevents double stock deduction even if same movement arrives via STOCK_MOVEMENT_SYNC and INVOICE_BUNDLE_SYNC (44.7901ms)
+  ✔ 2. Rejects missing location_id / recipe_id / KOT dependencies with 409 MISSING_DEPENDENCY instead of silent fallback (25.3664ms)
+  ✔ 3. Private expense attachment offline capture -> gateway restart -> cloud upload with SHA-256 verification -> tenant-isolated download (212.2676ms)
+[PHASE 6 PERF] 50-op sync batch: 338ms | Node RSS: 110 MB
+  ✔ 4. Enforces offline PIN expiry, split-brain cloud write blocking, and measures sync throughput (593.189ms)
+  ✔ 5. Blocks gateway enrollment, activation, and sync push when ENABLE_HYBRID_ACTIVATION=false (21.1134ms)
+✔ Phase 6 — Hybrid POS Sync Integrity, Attachment Recovery, Concurrency & Outage Readiness (1114.8292ms)
+▶ Incremental Table KOT & Additional Order Printing
+  ✔ 1. Initial order sends all kitchen items (Batch 1) (209.2977ms)
+  ✔ 2. Reopening without changes sends no new KOT (itemCount: 0) (48.97ms)
+  ✔ 3. Adding a new product sends only that product (Batch 2) (70.3272ms)
+  ✔ 4. Increasing an existing item quantity sends only the difference (Batch 3) (100.3247ms)
+  ✔ 5. Multiple additional orders produce separate KOT batches with is_additional = true (1.4268ms)
+  ✖ 6. Retail-only additions do not create KOTs or print jobs (80.7559ms)
+  ✔ 7. Duplicate confirmation does not create duplicate KOTs (26.5789ms)
+  ✔ 8. Network retry with same idempotency key returns existing result without resending (119.1883ms)
+  ✔ 9. Concurrent confirmations do not duplicate quantities (82.3124ms)
+  ✔ 10. Failed KOT creation does not mark quantities as sent (7.4111ms)
+  ✔ 11. Reprinting an old KOT does not change sent quantities (40.8787ms)
+  ✔ 12. Quantity reduction creates a correction/cancellation ticket (51.4323ms)
+  ✔ 13. Cashier receives complete updated order and correct bill (27.7545ms)
+  ✔ 14. Dine-in table status and payment workflow remain unchanged (165.8491ms)
+✖ Incremental Table KOT & Additional Order Printing (1371.067ms)
+▶ Inventory & Stock Management Integration Tests
+  ▶ 1. Inventory RBAC & Tenant Isolation
+    ✔ 1.1 Cashier is rejected with HTTP 403 when trying to view inventory items (48.5276ms)
+    ✔ 1.2 Cashier is rejected with HTTP 403 when attempting stock adjustments (43.0079ms)
+    ✔ 1.3 Store Manager successfully accesses inventory items (24.7008ms)
+    ✔ 1.4 Tenant isolation: Store Manager A cannot view Company B items (16.2025ms)
+  ✔ 1. Inventory RBAC & Tenant Isolation (133.4256ms)
+  ▶ 2. Item Management, Opening Stock & Costing
+    ✔ 2.1 Admin creates raw material item with initial opening stock (39.5056ms)
+    ✔ 2.2 Rejects duplicate SKU under same company with HTTP 409 (13.1541ms)
+    ✔ 2.3 Creates ingredient item and sets opening stock separately (36.7723ms)
+    ✔ 2.4 Creates packaged retail inventory item (22.6717ms)
+    ✔ 2.5 Deactivates and reactivates inventory item (28.5466ms)
+  ✔ 2. Item Management, Opening Stock & Costing (141.2694ms)
+  ▶ 3. Stock Receipts, Adjustments & Moving Average Costing
+    ✔ 3.1 Receives purchase stock and updates moving average cost (19.1294ms)
+    ✔ 3.2 Records manual stock decrease adjustment (22.4384ms)
+    ✔ 3.3 Records spoilage and wastage with audit ledger entry (28.0743ms)
+  ✔ 3. Stock Receipts, Adjustments & Moving Average Costing (69.9476ms)
+  ▶ 4. Physical Stock Counts & Discrepancy Reconciliation
+    ✔ 4.1 Starts a new physical stock count session with system snapshots (23.0257ms)
+    ✔ 4.2 Updates counted quantity on a stock count line (simulating discrepancy) (11.0739ms)
+    ✔ 4.3 Reconciles count session and posts adjusting stock movements (18.9342ms)
+  ✔ 4. Physical Stock Counts & Discrepancy Reconciliation (53.3804ms)
+  ▶ 5. Recipes (BOM) & Product Inventory Mappings
+    ✔ 5.1 Creates recipe with multiple ingredient components for Classic Brownie (27.5712ms)
+    ✔ 5.2 Fetches recipe with component availability and estimated cost (9.6224ms)
+    ✔ 5.3 Updates recipe creating version 2 while preserving historical version 1 (28.7499ms)
+    ✔ 5.4 Maps retail packaged product to inventory item (15.4093ms)
+  ✔ 5. Recipes (BOM) & Product Inventory Mappings (81.7366ms)
+  ▶ 6. POS Checkout Sales Consumption & Atomic Rollback
+    ✔ 6.1 Checkout automatically deducts stock for packaged products and recipe ingredients (128.497ms)
+    ✔ 6.2 Idempotent checkout replay does not deduct stock a second time (78.8804ms)
+    ✔ 6.3 Insufficient stock causes complete checkout transaction rollback (43.463ms)
+    ✔ 6.4 Invoice refund does NOT automatically restore stock (121.4482ms)
+  ✔ 6. POS Checkout Sales Consumption & Atomic Rollback (372.6539ms)
+  ▶ 7. Inventory Valuation, Alerts & Reports
+    ✔ 7.1 Current stock report returns all active items with valuation (9.963ms)
+    ✔ 7.2 Low stock report identifies items at or below reorder level (21.8353ms)
+    ✔ 7.3 Inventory valuation report uses documented Moving Average Cost method (8.2965ms)
+    ✔ 7.4 Brand-wise inventory report breaks down usage and stock by brand (8.7124ms)
+    ✔ 7.5 Consolidated company inventory report aggregates valuation, alerts, and brand breakdown (13.7983ms)
+  ✔ 7. Inventory Valuation, Alerts & Reports (62.9703ms)
+  ▶ 8. Migration 018 Safety & Rollback Guard
+    ✔ 8.1 Down script unconditionally blocks rollback to protect stock ledger (SQLSTATE 55000) (3.2647ms)
+    ✔ 8.2 Stock movement ledger trigger blocks manual UPDATE or DELETE (2.14ms)
+  ✔ 8. Migration 018 Safety & Rollback Guard (5.6203ms)
+✔ Inventory & Stock Management Integration Tests (1235.9295ms)
+▶ Invoice Soft Deletion & Financial Audit Preservation Tests
+  ▶ 1. Role Authorization Enforcement
+    ✔ CASHIER cannot delete an invoice (403 Forbidden) (11.1755ms)
+    ✔ WAITER cannot delete an invoice (403 Forbidden) (10.685ms)
+    ✔ Unauthenticated request is rejected (401 Unauthorized) (4.097ms)
+  ✔ 1. Role Authorization Enforcement (26.6928ms)
+  ▶ 2. Validation & Business Logic Guards
+    ✔ Rejects deletion without reason (400 DELETE_REASON_REQUIRED) (9.8652ms)
+    ✔ Rejects deletion of non-existent invoice (404 INVOICE_NOT_FOUND) (15.5726ms)
+  ✔ 2. Validation & Business Logic Guards (25.7273ms)
+  ▶ 3. Successful Admin Permanent Operational Deletion & Audit Trail
+    ✔ Admin successfully permanently deletes operational invoice while retaining financial records (62.5387ms)
+    ✔ Prevents duplicate deletion of already permanently deleted invoice (409 INVOICE_ALREADY_PERMANENTLY_DELETED) (12.7598ms)
+    ✔ Preserves immutable audit log record in audit_logs table (2.7634ms)
+  ✔ 3. Successful Admin Permanent Operational Deletion & Audit Trail (78.4478ms)
+  ▶ 4. Financial Data & Historical Records Preservation
+    ✔ Payment records in payments table remain untouched, SUCCESS, and linked to retained record (2.2176ms)
+    ✔ Invoice line items and GST tax snapshots remain preserved in retained_financial_items (1.9969ms)
+    ✔ Retained invoice can still be fetched for receipt reprint and audit review (26.0259ms)
+  ✔ 4. Financial Data & Historical Records Preservation (30.5293ms)
+  ▶ 5. Reports Parity & Genuine Revenue Preservation
+    ✔ Reports preserve genuine retained sales alongside active operational invoices (64.6223ms)
+  ✔ 5. Reports Parity & Genuine Revenue Preservation (64.8075ms)
+  ▶ 6. Authorized Restoration / Historical Soft-Delete Compatibility
+    ✔ CASHIER cannot restore a deleted invoice (403 Forbidden) (11.9209ms)
+    ✔ Permanently deleted invoice cannot be restored (400 PERMANENTLY_DELETED_CANNOT_RESTORE) (13.0703ms)
+    ✔ Admin successfully restores a historical soft-deleted invoice (26.0558ms)
+    ✔ Attempting to restore an active invoice returns 400 INVOICE_NOT_DELETED (11.2921ms)
+  ✔ 6. Authorized Restoration / Historical Soft-Delete Compatibility (62.7031ms)
+✔ Invoice Soft Deletion & Financial Audit Preservation Tests (847.4196ms)
+▶ Admin-Only Invoice Editing Integration Tests
+  ✔ 1. Admin can fetch and open invoice for editing via GET /api/v1/billing/invoices/:id (16.1589ms)
+  ✔ 2. Admin can save allowed non-financial change on paid invoice (customer_name, notes, parcel_order_number) (48.4748ms)
+  ✔ 3. Financial changes directly attempted on a PAID invoice are rejected (400 FINANCIAL_EDIT_NOT_PERMITTED) (13.1638ms)
+  ✔ 4. Admin can save permitted financial changes on a PENDING invoice (recalculating items, gross, GST, grand total) (38.5488ms)
+  ✔ 5. Cashier direct API edit request returns 403 Forbidden (12.5445ms)
+  ✔ 6. Waiter direct API edit request returns 403 Forbidden (9.2859ms)
+  ✔ 7. Store Manager direct API edit request returns 403 Forbidden (8.5036ms)
+  ✔ 8. Cross-company invoice edit request is rejected with 404 INVOICE_NOT_FOUND (10.9862ms)
+  ✔ 9. Audit record INVOICE_UPDATED created with oldValues, newValues, and edit_reason (2.3242ms)
+  ✔ 10. Concurrency conflicts rejected with 409 CONCURRENT_MODIFICATION (13.3471ms)
+  ✔ 11. Existing receipt printing remains functional on edited invoice (23.0491ms)
+  ✔ 12. Existing KOT printing remains unaffected and functional (11.1609ms)
+  ✔ 13. Existing refund / credit-note workflow remains functional on edited invoice (62.5492ms)
+✔ Admin-Only Invoice Editing Integration Tests (785.4288ms)
+▶ Manually Assigned Item Code Integration Tests
+  ✔ 1. Admin manually creates a product with custom item_code (returns 201 with item_code and sku) (79.8273ms)
+  ✔ 2. Reject creation when item_code is whitespace-only (returns 400 VALIDATION_FAILED) (25.9268ms)
+  ✔ 3. Reject duplicate item_code within the same brand (returns 409 ITEM_CODE_ALREADY_EXISTS) (18.8882ms)
+  ✔ 4. Reject duplicate item_code across different brands in the same company (returns 409 ITEM_CODE_ALREADY_EXISTS) (15.169ms)
+  ✔ 5. Case-insensitive item code uniqueness enforcement (esp-101 vs ESP-101 returns 409) (13.1833ms)
+  ✔ 6. Admin safely updates an existing product item_code (returns 200 with updated code) (18.2312ms)
+  ✔ 7. Admin editing item_code to another product code is rejected with 409 (26.5768ms)
+  ✔ 8. Searching products by exact item_code returns matching product as primary result (28.7141ms)
+  ✔ 9. Waiter table ordering: add product identified by item_code to table session (87.1494ms)
+  ✔ 10. Inactive product with item code is hidden from cashier/waiter catalog and rejected from table orders (49.1703ms)
+✔ Manually Assigned Item Code Integration Tests (687.293ms)
+▶ 8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integration Tests
+  ✔ 1. Parcel payment with no KOT sent is blocked with 400 KOT_DISPATCH_REQUIRED (107.4751ms)
+  ✔ 2. Retail-only products that are not kitchen-eligible do NOT prevent payment (111.8743ms)
+  ✔ 3. Successful KOT dispatch followed by payment allows checkout to complete cleanly (124.3793ms)
+[2026-12-30T12:32:45.904Z] [ERROR] HTTP 5xx response {
+  method: 'POST',
+  path: '/parcel',
+  statusCode: 503,
+  durationMs: 23,
+  requestId: 'req_11a9d7dd',
+  userId: '4caa6ea7-9c6a-42b2-9c32-1dfd248d8787',
+  companyId: '59b9cd81-78d9-4e1d-8842-390543e6a1dd'
+}
+  ✔ 4. Printer offline / unavailable rejects KOT with 503 and keeps payment blocked (54.5147ms)
+  ✔ 5. Printer restored retry allows KOT and subsequent payment completion (110.9194ms)
+  ✔ 6. Partially dispatched parcel order sends only remaining unsent delta quantities (174.0704ms)
+  ✔ 7. Duplicate KOT submission and retries prevent duplicate tickets (itemCount: 0) (57.155ms)
+  ✔ 8. Backend payment bypass prevention: direct checkout of draft invoice without KOT is rejected (134.1936ms)
+  ✔ 9. Verification endpoint POST /api/v1/kot/parcel/verify-dispatch accurately reflects dispatch status (61.2046ms)
+  ✔ 10. Kitchen printer offline (no agent heartbeat): KOT queue accepts ticket, returns queueAccepted: true, printerOnline: false, and allows payment (115.2062ms)
+  ✔ 11. Kitchen printer online (agent heartbeated within 60s): KOT queue dispatches cleanly with printerOnline: true (82.7572ms)
+  ✔ 12. Agent temporarily disconnected & reconnects: pending jobs accumulate safely and are claimed upon reconnect (100.2755ms)
+  ✔ 13. Repeated clicks and deduplication: repeated Send to KOT on fully dispatched parcel order returns delta 0, alreadySent: true (53.1479ms)
+  ✔ 14. Partial KOT dispatch: adding an item to an already sent parcel order dispatches only the delta and batches correctly (72.5886ms)
+✔ 8it Cafe POS — Prevent Parcel Payment Without KOT Dispatch Integration Tests (1669.6402ms)
+▶ Separate Dine-In and Parcel KOT Workflows Acceptance Tests
+  ✔ 1. Waiter seats Table 1 and adds mixed-brand kitchen items (138.7896ms)
+  ✖ 2. Waiter sends DINE-IN KOT for Table 1 (includes Table 1, waiter name, order_type = DINE_IN) (68.6837ms)
+  ✔ 3. Waiter cannot process payment directly (RBAC security guard) (9.4822ms)
+  ✔ 4. Cashier creates a PARCEL KOT for counter order without a dining table (55.5375ms)
+  ✖ 5. Retail-only orders reject empty KOT with NO_KITCHEN_ITEMS error (60.072ms)
+  ✔ 6. Additional KOT batches only dispatch newly added/pending items (deduplication) (72.1691ms)
+  ✔ 7. Cashier completes payment independently of KOT printing and generates invoice (114.7592ms)
+  ✔ 8. Cashier settles Dine-In Table 1 invoice (order_type = DINE_IN, table number retained) (150.8209ms)
+  ✔ 9. Admin reports distinguish Dine-In sales vs Parcel sales (83.2292ms)
+  ✔ 10. Brand-wise reporting continues working for both 8itcafe and Seri's Hub (100.1346ms)
+✖ Separate Dine-In and Parcel KOT Workflows Acceptance Tests (962.8752ms)
+▶ Phase 3.3 — Partial Refund & Concurrency Verification
+  ✔ 1. Creates a paid invoice of ₹300.00 (3 items) (158.0138ms)
+  ✔ 2. Processes first partial refund (₹100.00 of ₹300.00); invoice remains PAID (40.4838ms)
+  ✔ 3. Processes second partial refund (₹100.00 of ₹300.00); invoice remains PAID (30.3947ms)
+  ✔ 4. Rejects refund exceeding remaining balance with 400 REFUND_EXCEEDS_BALANCE (17.242ms)
+  ✔ 5. Full refund of remaining ₹100.00 transitions invoice to REFUNDED (34.9768ms)
+  ✔ 6. Additional refund attempt on fully REFUNDED invoice is rejected with 400 INVOICE_NOT_PAID (15.5568ms)
+  ✔ 7. Idempotency key prevents duplicate processing and returns cached response (103.4373ms)
+  ✔ 8. Idempotency key payload mismatch returns 409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH (41.1111ms)
+  ✔ 9. Unauthorized roles (CASHIER, WAITER, Anonymous) are rejected (85.2385ms)
+  ✔ 10. Concurrent refund attempts serialize via row locking; over-refunding is impossible (105.347ms)
+  ✔ 11. Invariant check: Inventory stock balance is NOT restocked on refund (1.8819ms)
+✔ Phase 3.3 — Partial Refund & Concurrency Verification (1040.3534ms)
+▶ Complete Payment Synchronization Acceptance Scenarios
+  ✔ 1. Complete a parcel payment. Admin dashboard sales increase. (297.8576ms)
+  ✔ 2. Complete a parcel payment. Cashier sees the invoice under Completed Orders. (22.759ms)
+  ✔ 3. Complete a dine-in payment for Table 1. Table 1 becomes AVAILABLE. (208.6817ms)
+  ✔ 4. Waiter can immediately start a new session on Table 1. (20.1245ms)
+  ✔ 5. A failed payment does not release the table. (88.8542ms)
+  ✔ 6. A duplicate checkout request does not double-count sales. (268.4167ms)
+  ✔ 7. Receipt printing failure does not undo payment. (64.3501ms)
+  ✔ 8. Parcel checkout never changes dining table status. (124.1888ms)
+  ✔ 9. Brand-wise reports remain separate. (98.7573ms)
+  ✔ 10. Consolidated company reports include both brands. (161.551ms)
+✔ Complete Payment Synchronization Acceptance Scenarios (1570.446ms)
+▶ Phase 3 Real PostgreSQL Integration: Safe Transactional Permanent Invoice Deletion
+  ✔ permanently deletes eligible PENDING invoice and preserves audit log & sequence non-reuse (148.122ms)
+  ✔ Scenario A: deletes accidental PAID invoice, reverses unprepared stock, and refuses reversal when prepared KOT exists (136.2292ms)
+  ✔ Scenario B: deletes genuine PAID invoice operationally while retaining financial, payment, refund, credit-note, parcel, table, and print consistency (360.4406ms)
+  ✔ rejects unauthorized, cross-company, invalid classification, missing confirmation, and duplicate requests (116.6927ms)
+  ✔ rolls back completely on forced mid-transaction failure and handles concurrent webhook + deletion safely (82.6275ms)
+  ✖ protects verified UPI/Card payments, enforces validation, preserves audit immutability, concurrent refund/CN, shift summary, and legacy soft-delete restore (35.991ms)
+  ✔ reproduces and permits permanent deletion of a finalized PAID invoice for a real non-test company while blocking ad-hoc item deletes (218.2437ms)
+  ✔ preserves issued invoice numbers on deletion, prevents retained-number reuse even without invoice_sequences, and isolates UUID lookups during collision (211.3997ms)
+✖ Phase 3 Real PostgreSQL Integration: Safe Transactional Permanent Invoice Deletion (1395.8069ms)
+▶ Phase 3.3 — Company, Brand, User & Role Management Integration Tests
+  ▶ Company Management APIs
+    ✔ 1.1 GET /api/v1/company returns company profile for authenticated admin (28.2851ms)
+    ✔ 1.2 GET /api/v1/company rejects unauthorized users without company:read (9.5361ms)
+    ✔ 1.3 PATCH /api/v1/company updates mutable fields and derives PAN from GSTIN (31.9386ms)
+    ✔ 1.4 PATCH /api/v1/company rejects invalid GSTIN format (10.7151ms)
+    ✔ 1.5 PATCH /api/v1/company rejects GSTIN state code mismatch (11.9726ms)
+    ✔ 1.6 PATCH /api/v1/company rejects duplicate GSTIN across companies with HTTP 409 (12.9018ms)
+  ✔ Company Management APIs (106.3978ms)
+  ▶ Brand Management APIs
+    ✔ 2.1 POST /api/v1/brands creates a brand with audit logging (21.042ms)
+    ✔ 2.2 POST /api/v1/brands rejects duplicate brand code or name within same company (28.1829ms)
+    ✔ 2.3 GET /api/v1/brands lists brands scoped to company (16.5484ms)
+    ✔ 2.4 PATCH /api/v1/brands/:id/status soft-deactivates and reactivates a brand (64.6377ms)
+  ✔ Brand Management APIs (131.13ms)
+  ▶ User Management APIs & Token Versioning
+    ✔ 3.1 POST /api/v1/users creates a user with safe DTO (no password_hash or token_version) (245.1067ms)
+    ✔ 3.2 POST /api/v1/users rejects cross-tenant role ID assignment (14.9554ms)
+    ✔ 3.3 POST /api/v1/users/:id/reset-password increments token_version and invalidates prior JWT (251.1753ms)
+  ✔ User Management APIs & Token Versioning (511.5567ms)
+  ▶ Last Active Administrator Safeguards
+    ✔ 4.1 Self-deactivation attempt returns HTTP 400 CANNOT_DEACTIVATE_SELF (7.8928ms)
+    ✔ 4.1b Self-demotion prevention: Admin attempts to demote own account when multiple active admins exist returns HTTP 400 CANNOT_DEMOTE_SELF (22.2759ms)
+    ✔ 4.2 Three-admin scenario: concurrent deactivation of Admin B and Admin C by Admin A succeeds (44.6756ms)
+    ✔ 4.3 Sole-administrator protection: authorized non-self actor attempting deactivation returns HTTP 409 LAST_ADMIN_PROTECTED (24.194ms)
+    ✔ 4.4 Sole-administrator protection: authorized non-self actor attempting demotion of sole active admin returns HTTP 409 LAST_ADMIN_PROTECTED (22.4921ms)
+    ✔ 4.5 Deterministic concurrent admin deactivation: exactly one succeeds, competing request returns HTTP 409 (35.103ms)
+    ✔ 4.6 Deterministic concurrent admin role demotion: exactly one succeeds, competing request returns HTTP 409 (40.9744ms)
+  ✔ Last Active Administrator Safeguards (198.4149ms)
+  ▶ Role APIs & Cross-Tenant Boundaries
+    ✖ 5.1 GET /api/v1/roles returns global system roles + tenant custom roles with permissions array (13.25ms)
+    ✔ 5.2 Cross-tenant boundary: User from Company A cannot read or mutate Company B brands (22.1492ms)
+    ✔ 5.3 Cross-tenant boundary: User from Company A cannot update Company B users (12.9796ms)
+    ✔ 5.4 Transactional audit log failure rolls back mutation completely (7.3873ms)
+  ✖ Role APIs & Cross-Tenant Boundaries (60.141ms)
+  ▶ Migration 013 — Permission Separation & Authorization Tests
+    ✔ 6.1 Global ADMIN can perform sensitive operations (list roles, reassign role, reset password) (260.3288ms)
+    ✔ 6.2 STORE_MANAGER is forbidden from sensitive operations (missing user:manage_roles, user:reset_password) (22.7644ms)
+    ✔ 6.3 CASHIER is forbidden from sensitive operations (23.4088ms)
+    ✔ 6.4 Ordinary profile update continues to work with user:update (17.9543ms)
+    ✔ 6.5 Migration 013 DOWN rollback simulation in isolated client preserves reference data (5.8903ms)
+  ✔ Migration 013 — Permission Separation & Authorization Tests (330.8198ms)
+✖ Phase 3.3 — Company, Brand, User & Role Management Integration Tests (1569.5926ms)
+▶ Phase 3.4 — Cashier PIN Authentication & Quick Switching Tests
+  ▶ 1. PIN Setup (POST /api/v1/auth/pin/setup)
+    ✔ 1.1 Allows initial setup for user with pin_hash IS NULL (495.0835ms)
+    ✔ 1.2 Rejects malformed PINs with invalid length or non-ASCII characters (44.8348ms)
+    ✔ 1.3 Rejects duplicate setup when PIN is already configured (14.3396ms)
+  ✔ 1. PIN Setup (POST /api/v1/auth/pin/setup) (555.1642ms)
+  ▶ 2. PIN Change (POST /api/v1/auth/pin/change)
+    ✔ 2.1 Successfully changes PIN when given correct currentPin (1402.9762ms)
+    ✔ 2.2 Rejects PIN change with incorrect currentPin (238.9932ms)
+    ✔ 2.3 Rejects identical current and new PIN (8.9652ms)
+    ✔ 2.4 Rejects malformed current or new PIN (8.7777ms)
+  ✔ 2. PIN Change (POST /api/v1/auth/pin/change) (1660.2947ms)
+  ▶ 3. Quick Cashier Switching (POST /api/v1/auth/switch-cashier)
+    ✖ 3.1 Cashier A successfully switches into Cashier B (242.6817ms)
+    ✔ 3.2 Store Manager successfully switches into a Cashier (241.2834ms)
+    ✔ 3.3 Admin successfully switches into a Cashier (255.576ms)
+    ✖ 3.4 Privilege Escalation Prevention: Cashier switching to ADMIN is rejected with HTTP 403 (7.7859ms)
+    ✖ 3.5 Privilege Escalation Prevention: Cashier switching to STORE_MANAGER is rejected with HTTP 403 (5.8429ms)
+    ✖ 3.6 Cross-tenant switching is rejected with 404 (5.9216ms)
+    ✖ 3.7 Switching to inactive user is rejected with 401 (5.7809ms)
+    ✖ 3.8 Switching to user without configured PIN is rejected with 400 (7.9245ms)
+    ✖ 3.9 Invalid UUID or malformed PIN is rejected with HTTP 400 (9.1685ms)
+  ✖ 3. Quick Cashier Switching (POST /api/v1/auth/switch-cashier) (782.9293ms)
+  ▶ 4. Persistent Lockout & Brute-Force Protections
+    ✖ 4.1 Exactly 4 failed attempts increment counter without locking account (4.7804ms)
+    ✖ 4.2 5th consecutive failure triggers 15-minute persistent lockout with HTTP 423 (5.6017ms)
+    ✖ 4.3 Subsequent attempts during active lockout are blocked immediately before bcrypt (5.0579ms)
+    ✖ 4.4 Expired lockout permits subsequent valid attempt and resets failure counter (7.0839ms)
+    ✖ 4.5 Successful verification resets failure counter after partial failures (11.9364ms)
+  ✖ 4. Persistent Lockout & Brute-Force Protections (266.7371ms)
+  ▶ 5. Administrator PIN Reset & Audit Logging
+    ✔ 5.1 Global ADMIN can reset a cashier PIN and clear lockout state (467.6665ms)
+    ✔ 5.2 Global ADMIN can clear a PIN (setting it to NULL) and clear lockout state (18.3964ms)
+    ✔ 5.3 STORE_MANAGER and CASHIER are forbidden from resetting user PIN (14.0752ms)
+    ✔ 5.4 Cross-company admin PIN reset is rejected with 404 (233.3218ms)
+    ✔ 5.5 Audit logs identify operations without logging plaintext PINs or bcrypt hashes (3.6393ms)
+    ✔ 5.6 Migration 014 DOWN rollback simulation in isolated client transaction (31.0266ms)
+  ✔ 5. Administrator PIN Reset & Audit Logging (995.4829ms)
+✖ Phase 3.4 — Cashier PIN Authentication & Quick Switching Tests (5132.9911ms)
+▶ Phase 3.5 — Product & Category Management Integration Tests
+  ▶ 1. Category Management
+    ✔ 1.1 Global ADMIN can create a category under Brand A1 (47.5226ms)
+    ✔ 1.2 STORE_MANAGER can create a category under Brand A2 (20.8322ms)
+    ✔ 1.3 CASHIER cannot create a category (403 FORBIDDEN) (9.2797ms)
+    ✔ 1.4 CASHIER can list active categories (200 OK) (12.5776ms)
+    ✔ 1.5 Duplicate category name is rejected case-insensitively within same brand (12.3457ms)
+    ✔ 1.6 Same category name is allowed in another brand under same company (16.5653ms)
+    ✔ 1.7 Cross-company category creation and read are rejected (404/403) (21.0146ms)
+    ✔ 1.8 STORE_MANAGER can update category name and description (16.5025ms)
+    ✔ 1.9 Category brand reassignment is rejected with 400 (10.9843ms)
+    ✔ 1.10 Cannot deactivate category when it has active products (32.1318ms)
+  ✔ 1. Category Management (201.1404ms)
+  ▶ 2. Product Management & Concurrency-Safe SKU Generation
+    ✔ 2.1 ADMIN can create a product and receives auto-generated SKU (PRD-XXXXXXXX) (33.653ms)
+    ✔ 2.2 Client-provided SKU is strictly rejected (400 CLIENT_SKU_NOT_ALLOWED) (7.6403ms)
+    ✔ 2.3 STORE_MANAGER can create a product (16.4674ms)
+    ✔ 2.4 CASHIER cannot create a product (403 FORBIDDEN) (6.9873ms)
+    ✔ 2.5 Concurrency-safe SKU generation creates unique, monotonically increasing SKUs (52.8691ms)
+    ✔ 2.6 Product updates preserve generated SKU; attempt to modify SKU is rejected (400 SKU_IMMUTABLE) (7.6272ms)
+    ✔ 2.7 Product brand change attempt is rejected (400 BRAND_CHANGE_NOT_PERMITTED) (10.3175ms)
+    ✔ 2.8 Reject category from a different brand (400 CATEGORY_BRAND_MISMATCH) (10.5042ms)
+    ✔ 2.9 Price validation rejects negative and invalid decimal values (15.7922ms)
+    ✔ 2.10 Image URL validation rejects unsafe protocols (javascript:, data:) (15.3929ms)
+    ✔ 2.11 Product search, filtering, and pagination work accurately (12.6038ms)
+    ✔ 2.12 Product deactivation works and soft-filters from active listing (38.2691ms)
+  ✔ 2. Product Management & Concurrency-Safe SKU Generation (228.9744ms)
+  ▶ 3. Financial & Invoice Snapshot Immutability
+    ✔ 3.1 Product price, name, and classification updates DO NOT alter existing invoice snapshots (16.1408ms)
+    ✔ 3.2 Hard deletion of product referenced by an invoice is prevented by ON DELETE RESTRICT (2.2875ms)
+  ✔ 3. Financial & Invoice Snapshot Immutability (33.931ms)
+  ▶ 4. Migration 015 Downgrade Fidelity
+    ✔ 4.1 Reverting Migration 015 in an isolated transaction removes added columns and unmaps STORE_MANAGER (25.5423ms)
+  ✔ 4. Migration 015 Downgrade Fidelity (25.7646ms)
+  ▶ 5. RBAC Enforcement & Cashier Inactive Isolation
+    ✔ 5.1 CASHIER cannot retrieve inactive products using includeInactive=true (11.2699ms)
+    ✔ 5.2 CASHIER cannot retrieve inactive products using include_inactive=true (10.6332ms)
+    ✔ 5.3 CASHIER cannot retrieve inactive categories using either parameter (17.8204ms)
+    ✔ 5.4 CASHIER receives 404 for an inactive product detail request (8.9017ms)
+    ✔ 5.5 CASHIER receives 404 for an inactive category detail request (8.834ms)
+    ✔ 5.6 ADMIN can retrieve inactive products and categories (38.9284ms)
+    ✔ 5.7 STORE_MANAGER can retrieve inactive products and categories (32.8458ms)
+    ✔ 5.8 CASHIER can still retrieve active products and categories (32.908ms)
+  ✔ 5. RBAC Enforcement & Cashier Inactive Isolation (260.7652ms)
+✔ Phase 3.5 — Product & Category Management Integration Tests (928.347ms)
+▶ Phase 3.6 — Tax & GST Management Integration Tests
+  ▶ 1. Tax Rate Decimal Input Contract & Parity Validation
+    ✔ 1.1 Rejects JavaScript numeric value with 400 INVALID_TYPE (53.4282ms)
+    ✔ 1.2 Rejects negative decimal string with 400 INVALID_FORMAT (14.7048ms)
+    ✔ 1.3 Rejects malformed strings with 400 INVALID_FORMAT (35.1556ms)
+    ✔ 1.4 Rejects rate with more than 2 decimal places with 400 INVALID_FORMAT (8.5563ms)
+    ✔ 1.5 Rejects rate exceeding NUMERIC(5,2) max (999.99%) with 400 RATE_OUT_OF_RANGE (8.1896ms)
+    ✔ 1.6 Rejects odd-hundredths rates (5.01%, 0.05%, 18.03%) with 400 INVALID_TAX_RATE_SPLIT (23.802ms)
+    ✔ 1.7 Accepts valid even-hundredths rate (5.02%) and derives exact halves (31.0993ms)
+  ✔ 1. Tax Rate Decimal Input Contract & Parity Validation (176.2097ms)
+  ▶ 2. Duplicate Prevention & Unique Constraints
+    ✔ 2.1 Rejects duplicate case-insensitive name with 409 DUPLICATE_TAX_RATE_NAME (9.8179ms)
+    ✔ 2.2 Rejects duplicate trimmed name with whitespace with 409 DUPLICATE_TAX_RATE_NAME (9.3809ms)
+    ✔ 2.3 Rejects duplicate (company_id, rate_percentage, cess_rate) with 409 DUPLICATE_TAX_RATE_PERCENTAGE (9.7363ms)
+    ✔ 2.4 Allows identical tax rate name under different company (22.2115ms)
+  ✔ 2. Duplicate Prevention & Unique Constraints (51.602ms)
+  ▶ 3. Immutability, Updates & Soft Deactivation
+    ✔ 3.1 Rejects modification of rate_percentage on PATCH with 400 TAX_RATE_IMMUTABLE (8.5198ms)
+    ✔ 3.2 Rejects modification of cess_rate on PATCH with 400 TAX_RATE_IMMUTABLE (8.0129ms)
+    ✔ 3.3 Allows updating name and description (14.1329ms)
+    ✔ 3.4 Allows soft deactivation via PATCH /status (isActive: false) (25.4051ms)
+  ✔ 3. Immutability, Updates & Soft Deactivation (56.4585ms)
+  ▶ 4. RBAC Enforcement & Cashier Isolation
+    ✔ 4.1 STORE_MANAGER can create and update tax rates (24.9283ms)
+    ✔ 4.2 CASHIER is forbidden from creating tax rates (403 FORBIDDEN) (6.4152ms)
+    ✔ 4.3 CASHIER is forbidden from updating tax rates (403 FORBIDDEN) (6.6783ms)
+    ✔ 4.4 CASHIER listing tax rates receives active rates only (8.7983ms)
+    ✔ 4.5 CASHIER supplying includeInactive=true still receives active rates only (6.9148ms)
+    ✔ 4.6 CASHIER receives 404 for an inactive tax rate detail request (7.4934ms)
+    ✔ 4.7 ADMIN and STORE_MANAGER can view inactive tax rates with includeInactive=true (14.873ms)
+    ✔ 4.8 Cross-company tax rate request returns 404 (8.3117ms)
+  ✔ 4. RBAC Enforcement & Cashier Isolation (85.0767ms)
+  ▶ 5. Server-Authoritative Tax Preview API
+    ✔ 5.1 Rejects OVER_THE_COUNTER and unsupported supply classifications (9.4232ms)
+    ✔ 5.2 Rejects discount fields at root level (7.1499ms)
+    ✔ 5.3 Rejects discount fields inside items (6.4338ms)
+    ✔ 5.4 Rejects destinationStateCode for counter transaction (DINE_IN) (7.7659ms)
+    ✔ 5.5 Rejects INTERSTATE_DELIVERY without destinationStateCode (7.1163ms)
+    ✔ 5.6 Rejects cross-company product with 404 PRODUCT_NOT_FOUND (10.0804ms)
+    ✔ 5.7 Rejects inactive product with 400 PRODUCT_INACTIVE (9.665ms)
+    ✔ 5.8 Rejects product pointing to inactive tax rate with 400 TAX_RATE_INACTIVE (8.766ms)
+    ✔ 5.9 Calculates 5% inclusive intra-state (TAKEAWAY) with Rule 35 and 1 paisa residual (8.7022ms)
+    ✔ 5.10 Calculates 5% inclusive inter-state (INTERSTATE_DELIVERY to TN "33") (8.5754ms)
+    ✔ 5.11 Calculates multi-item mixed basket with inclusive, exclusive, and cess products (10.5475ms)
+  ✔ 5. Server-Authoritative Tax Preview API (94.9808ms)
+  ▶ 6. Migration 016 UP & DOWN Reversibility & Guard Safety (Isolated Schema)
+    ✔ 6.1 Simulates Migration 016 UP and verifies constraint and index enforcement (155.0799ms)
+    ✔ 6.2 Historical data loss guard aborts Migration 016 DOWN when non-default data is present (111.4719ms)
+    ✔ 6.3 Preflight diagnostic failure when existing row violates split consistency (100.1902ms)
+  ✔ 6. Migration 016 UP & DOWN Reversibility & Guard Safety (Isolated Schema) (367.1353ms)
+✔ Phase 3.6 — Tax & GST Management Integration Tests (1036.9083ms)
+▶ Phase 3.7 — Billing & Invoice Management Integration Tests
+  ▶ 1. Cart Preview & Mixed-Brand Calculations
+    ✔ 1.1 Computes mixed-brand cart with inclusive (5%) and exclusive (18%) items (65.9702ms)
+    ✔ 1.2 Rejects cart containing cross-company product (404) (22.6009ms)
+    ✔ 1.3 Rejects cart with empty or negative quantities (13.1155ms)
+  ✔ 1. Cart Preview & Mixed-Brand Calculations (102.4652ms)
+  ▶ 2. Draft Invoices & Basket Corrections
+    ✔ 2.1 Creates draft invoice with status PENDING and historical snapshots (50.8391ms)
+    ✔ 2.2 Modifies draft invoice items while PENDING (34.3467ms)
+    ✔ 2.3 Tenant isolation: Cashier B cannot view or edit Company A draft invoice (23.6958ms)
+  ✔ 2. Draft Invoices & Basket Corrections (109.2687ms)
+  ▶ 3. Atomic POS Checkout & Tender Validation
+    ✔ 3.1 Rejects checkout without idempotency key header (400) (13.8303ms)
+    ✔ 3.2 Rejects underpayment (tender < grand_total) with HTTP 400 (16.0917ms)
+    ✔ 3.3 Rejects overpayment (tender > grand_total) with HTTP 400 (13.4604ms)
+    ✔ 3.4 Successfully settles invoice with split tenders (CASH with change + UPI) (70.0922ms)
+    ✔ 3.5 Idempotency: Replaying exact same request returns cached response (87.8313ms)
+    ✔ 3.6 Idempotency: Same key with conflicting payload returns HTTP 409 (89.9787ms)
+    ✔ 3.7 Prevents editing items of settled PAID invoice (400 / trigger block) (24.7535ms)
+  ✔ 3. Atomic POS Checkout & Tender Validation (352.6756ms)
+  ▶ 4. Invoice Voiding
+    ✔ 4.1 Cashier is forbidden from voiding an invoice (403) (22.5248ms)
+    ✔ 4.2 Rejects voiding without mandatory reason (400) (13.0315ms)
+    ✔ 4.3 Store Manager successfully voids PENDING invoice with audit record (21.9394ms)
+    ✔ 4.4 Rejects voiding already PAID invoice (must use refund instead) (14.6734ms)
+  ✔ 4. Invoice Voiding (246.0229ms)
+  ▶ 5. Refund Vouchers and Allocations
+    ✔ 5.1 Cashier is forbidden from processing refunds (403) (8.5571ms)
+    ✔ 5.2 Rejects refund exceeding unrefunded balance (400) (16.0652ms)
+    ✔ 5.3 Admin successfully issues refund, creates allocations and marks invoice REFUNDED (28.0238ms)
+    ✔ 5.4 Rejects subsequent refund on already refunded invoice (13.6501ms)
+  ✔ 5. Refund Vouchers and Allocations (134.9293ms)
+  ▶ 6. Payment Gateway Webhook Handling & Outbox Recovery
+    ✔ 6.1 Rejects webhook with invalid HMAC signature (401) (4.8724ms)
+    ✔ 6.2 Accepts webhook signed with rotated previous secret (Rotation Grace Period) (13.0672ms)
+    ✔ 6.3 Unknown payment reference is durably stored in gateway_orphan_captures (200 OK) (12.541ms)
+    ✔ 6.4 Replaying identical duplicate webhook returns 200 IDEMPOTENT_ACK (16.4219ms)
+    ✔ 6.5 Conflicting duplicate webhook event_id returns HTTP 409 Conflict (15.7603ms)
+  ✔ 6. Payment Gateway Webhook Handling & Outbox Recovery (63.0663ms)
+  ▶ 7. Migration 017 Safety & Rollback Guard
+    ✔ 7.1 Migration 017 down script unconditionally blocks rollback to protect financial ledger (2.8779ms)
+    ✔ 7.2 Schema inventory verifies statutory 38 GST state codes populated (1.2028ms)
+  ✔ 7. Migration 017 Safety & Rollback Guard (4.3136ms)
+✔ Phase 3.7 — Billing & Invoice Management Integration Tests (1462.8461ms)
+▶ Print agent security remediation (findings 1-3)
+  ✔ rejects unauthenticated agent registration without creating records (46.3677ms)
+  ✔ rejects agent registration by cashiers and waiters (26.2669ms)
+  ✔ unknown agent code cannot create an agent via the token endpoint (8.0409ms)
+  ✔ caller-supplied arbitrary company IDs cannot create agents (15.8529ms)
+  ✔ admin can provision an agent; credential is shown once and stored only as a hash (58.9838ms)
+  ✔ rejects invalid credentials for an existing agent (22.9766ms)
+  ✔ legacy self-registered agents are refused until an admin rotates their credential (23.6268ms)
+  ✔ cashier and waiter cannot modify printer configuration or send test prints (36.8349ms)
+  ✔ admin can modify printer configuration with validated input (22.2884ms)
+  ✔ ordinary user JWTs cannot claim, complete or fail print jobs (28.1359ms)
+  ✔ agent JWTs cannot access human administration routes (31.8ms)
+  ✔ revoked and outdated user JWTs are rejected on printer management routes (49.1088ms)
+  ✔ rejects wrong-company agent, printer and print-job access (155.6499ms)
+  ✔ expired agent token is refused and recovers through credential re-authentication (27.0917ms)
+  ✔ credential rotation and revocation invalidate outstanding agent tokens immediately (69.324ms)
+  ✔ repeated invalid credentials are throttled instead of retried forever (47.8659ms)
+  ✔ polling and credential exchange do not create or modify agent records (65.017ms)
+✔ Print agent security remediation (findings 1-3) (1038.6924ms)
+▶ Phase 6 — Android Wi-Fi Print Agent & ESC/POS Integration Tests
+  ✔ 1. Admin provisions print agent, agent exchanges credential for token (68.2034ms)
+  ✔ 2. Agent heartbeat tracks active health and updates telemetry (13.269ms)
+  ✔ 3. DINE-IN KOT queue claiming (SKIP LOCKED), ESC/POS wire transfer, and acknowledgement (218.996ms)
+  ✔ 4. PARCEL KOT queue claiming, transmission, and completion (139.4045ms)
+  ✔ 5. Cashier paid invoice checkout automatically enqueues customer receipt on CASHIER printer (193.8291ms)
+  ✔ 6. Socket failure triggers retry log and FAILED status after max attempts (90.1723ms)
+  ✔ 7. Direct test-print API dispatches test slip to target printer (85.0836ms)
+  ✔ 8. Concurrency safety: Two agents polling concurrently never claim the same job (51.9229ms)
+✔ Phase 6 — Android Wi-Fi Print Agent & ESC/POS Integration Tests (1216.3212ms)
+STRESS_SUMMARY: {"14":{"insertP95Ms":35.06,"firstDispatchMs":23.76,"totalDrainMs":256.16},"30":{"insertP95Ms":14.21,"firstDispatchMs":33.14,"totalDrainMs":519.98},"50":{"insertP95Ms":41.26,"firstDispatchMs":19.67,"totalDrainMs":819.2},"100":{"insertP95Ms":57.64,"firstDispatchMs":19.56,"totalDrainMs":1631.08}}
+▶ Phase C Print Queue Stress, Independence & Reliability Tests
+  ✔ drains 14, 30, 50, and 100 simultaneous KOT jobs continuously with zero lost/duplicate jobs (3381.2834ms)
+  ✔ keeps cashier receipts completely independent during a 100-KOT kitchen backlog (141.6213ms)
+  ✔ prevents multiple agents from concurrently claiming the same physical printer and handles lease expiry + uncertain writes (84.8523ms)
+  ✔ wakes connected Android agent over WebSocket and rejects revoked agent token (69.3414ms)
+  ✔ blocks concurrent claims across two printer records mapped to the same physical ip:port and across legacy vs role-filtered polls (106.9152ms)
+  ✖ rejects stale-worker completion after lease expiry and reclamation, and verifies parcel, additional, waiter KOT, and receipt printing (497.654ms)
+  ✖ wakes kitchen printer agent immediately (<1s) for parcel, waiter order, item reduction, and KOT cancellations (14.1379ms)
+✖ Phase C Print Queue Stress, Independence & Reliability Tests (4758.5678ms)
+▶ Phase 6 Priority 2 — Print Job Reliability and Duplicate Prevention
+  ✔ 1. Agent crashes after claiming a job: becomes eligible for recovery after lease expires (47.4731ms)
+  ✔ 2. Maximum attempts exhausted: job is auto-failed and does NOT remain CLAIMED forever (45.0204ms)
+  ✔ 3. Late completion cannot overwrite FAILED job (returns 409 CANNOT_COMPLETE_FAILED_JOB) (18.1352ms)
+  ✔ 4. Superseded claim token rejected with 409 CLAIM_SUPERSEDED (14.1439ms)
+  ✔ 5. Late failure cannot reopen COMPLETED job (returns 409 CANNOT_FAIL_COMPLETED_JOB) (21.4406ms)
+  ✔ 6. Acknowledgement retries without another physical print (92.5199ms)
+  ✔ 7. Concurrency isolation: Two agents polling concurrently never claim the same job (100.7845ms)
+  ✔ 8. Dynamic batch lease duration calculation and explicit lease renewal (49.4168ms)
+  ✔ 9. Printer reports paper-out via ESC/POS DLE EOT status query (8.5846ms)
+  ✔ 10. Printer reports cover-open via ESC/POS DLE EOT status query (4.0051ms)
+  ✔ 11. Printer does not support status queries: safely times out without unhandled exception (314.7041ms)
+  ✔ 12. Uncertain printing outcome is reported correctly (never converted to completed) (34.7034ms)
+  ✔ 13. Tenant isolation: Agent cannot access or acknowledge another company jobs (16.9391ms)
+✔ Phase 6 Priority 2 — Print Job Reliability and Duplicate Prevention (1147.4528ms)
+▶ Phase 6 Priority 4 — Printer Operations, KOT Controls & Receipt Accuracy
+  ✔ 1. Admin printer monitoring returns complete dashboard data and enforces authorization (119.6598ms)
+  ✔ 2. Agent online/offline status accurately reflects recent heartbeat window (70.1169ms)
+  ✔ 3. Failed and uncertain jobs can be manually retried and reset to PENDING (27.1708ms)
+  ✖ 4. KOT reprint preserves original order type, reference, batch, watermark, and audit (111.0992ms)
+  ✖ 5. Parcel top-up sends only delta items, avoids duplicates, and increments batch number (89.2187ms)
+  ✔ 6. Parcel KOT rejects cross-company invoice references (16.4793ms)
+  ✔ 7. KOT cancellation marks ticket cancelled, retains DB record, and queues cancellation ticket (63.2986ms)
+  ✔ 8. Enforces least-privilege permissions across cashier, waiter, and admin (22.7388ms)
+  ✔ 9. Multiple kitchen printer routing partitions items by category without duplication (62.2953ms)
+  ✔ 10. Safely falls back to default kitchen printer when assigned printer is offline (48.8134ms)
+  ✔ 11. Manual receipt reprint creates an audited duplicate job with watermark (167.2219ms)
+  ✔ 12. Blocks receipt printing for DRAFT and VOID invoices (29.352ms)
+  ✔ 13. GST receipt payload contains statutory legal name, GSTIN, and tax breakdown by rate (72.2135ms)
+  ✔ 14. ESC/POS engine wraps long item names and formats currency without corruption (0.5698ms)
+  ✔ 15. Dedicated test-print uses TEST_PRINT job type and diagnostic template without fake invoice (11.5623ms)
+  ✔ 16. Rejects invalid IPv4, URLs, SSRF metadata addresses, and invalid ports (26.4405ms)
+  ✔ 17. Production environment rejects plain HTTP endpoints for agent communications (0.4723ms)
+  ✔ 18. Enforces authorization, tenant isolation, and reachability reporting for test-connection (3030.4333ms)
+✖ Phase 6 Priority 4 — Printer Operations, KOT Controls & Receipt Accuracy (4316.392ms)
+▶ Phase A Real-Time WebSocket & PG LISTEN/NOTIFY Integration Tests
+  ✔ issues single-use connection ticket, authenticates WS, and rejects replay (26.947ms)
+  ✔ rejects expired connection ticket and unauthorized origin (20.2603ms)
+  ✔ supports Android Print Agent Bearer WS auth and enforces agent-only event filtering (46.3966ms)
+  ✔ enforces cross-tenant isolation, role filtering, and multi-instance PG LISTEN/NOTIFY fan-out (78.3039ms)
+  ✔ emits ZERO events when transaction rolls back and supports durable replay via /events (58.6239ms)
+  ✔ rejects revoked user sessions (token_version bump) and exposes ADMIN metrics (21.5489ms)
+  ✔ deduplicates duplicate/out-of-order seq, coalesces reports.invalidate, and measures memory per connection (1380.8252ms)
+  ✔ delivers out-of-order concurrent commits (Tx A seq 101 commits after Tx B seq 102) on live WS and replay (121.6633ms)
+[2026-12-30T12:33:31.990Z] [ERROR] HTTP 5xx response {
+  method: 'POST',
+  path: '/ticket',
+  statusCode: 503,
+  durationMs: 11,
+  requestId: 'req_a5277be4',
+  userId: 'eeb2263e-5acb-45a7-87bb-0fecfd9621b2',
+  companyId: '76f54f44-c292-4757-94ef-c5fbae90488a'
+}
+  ✔ rejects concurrent ticket replay attempts atomically and respects ENABLE_REALTIME_WS opt-in (52.8207ms)
+  ✔ triggers requiresFullResync when a delayed tx commits >200 sequences behind latest cursor (304.384ms)
+✔ Phase A Real-Time WebSocket & PG LISTEN/NOTIFY Integration Tests (2569.9198ms)
+▶ Dashboard & Business Reports Integration Tests
+  ▶ 1. RBAC, Authentication & Tenant Boundaries
+    ✔ 1.1 Cashier is rejected with HTTP 403 when attempting to access reports (39.9561ms)
+    ✔ 1.2 Unauthenticated request without JWT returns HTTP 401 (9.5188ms)
+    ✔ 1.3 Store Manager successfully accesses dashboard (83.0706ms)
+    ✔ 1.4 Tenant isolation: Manager B cannot view reports for Company A brand (HTTP 404) (8.5552ms)
+    ✔ 1.5 SQL injection attempt in brandId filter is rejected safely (5.0943ms)
+  ✔ 1. RBAC, Authentication & Tenant Boundaries (147.3514ms)
+  ▶ 2. Date Presets & Parameter Validation
+    ✔ 2.1 Resolves standard presets: today, yesterday, this_week, this_month, this_financial_year (68.6388ms)
+    ✔ 2.2 Valid custom date range returns 200 OK with correct boundaries (10.0291ms)
+    ✔ 2.3 Rejects custom date range where startDate > endDate with HTTP 400 (6.066ms)
+    ✔ 2.4 Rejects malformed date strings with HTTP 400 (6.7425ms)
+  ✔ 2. Date Presets & Parameter Validation (92.0035ms)
+  ▶ 3. Multi-Brand Line Allocation & Consolidated Reconciliation
+    ✔ 3.1 Brand-wise report calculates distinct totals for Cafe Company and Brownie Shop (11.8012ms)
+    ✔ 3.2 Filtering by Brand CC returns only Brand CC lines and excludes BS lines (13.2076ms)
+    ✔ 3.3 Filtering by Brand BS returns only Brand BS lines and excludes CC lines (14.1265ms)
+  ✔ 3. Multi-Brand Line Allocation & Consolidated Reconciliation (39.4749ms)
+  ▶ 4. VOIDED & REFUNDED Invoice Lifecycle Treatment
+    ✔ 4.1 VOIDED invoices are completely excluded from sales reports (11.1028ms)
+    ✔ 4.2 Refund report documents completed refund separately without double counting (11.5409ms)
+  ✔ 4. VOIDED & REFUNDED Invoice Lifecycle Treatment (22.9142ms)
+  ▶ 5. Payment Breakdown & Tax Slabs
+    ✔ 5.1 Payment-method report aggregates CASH, UPI, and CARD accurately (12.9884ms)
+    ✔ 5.2 Tax summary report groups by 5% and 18% GST rate slabs (19.3073ms)
+  ✔ 5. Payment Breakdown & Tax Slabs (32.7049ms)
+  ▶ 6. Segmented Reporting (Product, Category, Cashier, Hourly)
+    ✔ 6.1 Product-wise report returns historical snapshots with pagination (14.1706ms)
+    ✔ 6.2 Category-wise report groups sales by POS category (11.7232ms)
+    ✔ 6.3 Cashier-wise report tracks performance per cashier (13.0388ms)
+    ✔ 6.4 Hourly report returns 24 hour slots with invoice count and revenue (7.7784ms)
+  ✔ 6. Segmented Reporting (Product, Category, Cashier, Hourly) (47.0354ms)
+  ▶ 7. Inventory Valuation & Wastage Reporting
+    ✔ 7.1 Inventory report returns valuation based on moving average cost (11.1342ms)
+    ✔ 7.2 Wastage report lists adjustments and total financial loss (9.0898ms)
+  ✔ 7. Inventory Valuation & Wastage Reporting (20.4344ms)
+  ▶ 8. Empty Database Handling (Company B)
+    ✔ 8.1 Company with zero sales returns 200 OK with zeroed metrics (no crashes) (45.0627ms)
+  ✔ 8. Empty Database Handling (Company B) (45.2342ms)
+✔ Dashboard & Business Reports Integration Tests (774.1814ms)
+▶ Phase 13: Security, Audit Immutability & Disaster Recovery
+  ▶ 1. Audit Trail Isolation & RBAC
+    ✔ Tenant A Admin can query audit logs and sees only Tenant A records (52.2169ms)
+    ✔ Tenant B Admin sees only Tenant B records (16.101ms)
+    ✔ Cashier cannot access audit logs (HTTP 403 Forbidden) (11.1211ms)
+    ✔ Waiter cannot access audit logs (HTTP 403 Forbidden) (9.383ms)
+    ✔ Unauthenticated request is rejected with HTTP 401 Unauthorized (3.5221ms)
+  ✔ 1. Audit Trail Isolation & RBAC (93.3784ms)
+  ▶ 2. Cashier Summary IDOR Prevention
+    ✔ Cashier querying summary with arbitrary cashierId is strictly restricted to own data (19.8758ms)
+    ✔ Admin can explicitly query any cashier within the company (12.3631ms)
+  ✔ 2. Cashier Summary IDOR Prevention (32.5792ms)
+  ▶ 3. Database Trigger Immutability Enforcement (fn_audit_logs_immutable)
+    ✔ Direct SQL UPDATE on audit_logs raises an exception and is rolled back (5.397ms)
+    ✔ Direct SQL DELETE on audit_logs raises an exception and is rolled back (3.644ms)
+  ✔ 3. Database Trigger Immutability Enforcement (fn_audit_logs_immutable) (16.9342ms)
+  ▶ 4. PostgreSQL Custom Backup & Verification Engine
+    ✔ Non-admin cannot create backups (HTTP 403 Forbidden) (19.3629ms)
+[2026-12-30T12:33:35.658Z] [ERROR] PostgreSQL backup failed {
+  filename: 'backup_cafe_cloud_pos_20261230123335.dump',
+  error: 'spawn pg_dump ENOENT',
+  durationMs: 10
+}
+[2026-12-30T12:33:35.668Z] [ERROR] HTTP 5xx response {
+  method: 'POST',
+  path: '/create',
+  statusCode: 500,
+  durationMs: 25,
+  requestId: 'req_a63d2cda',
+  userId: '255d189d-6214-4c4a-8c8a-9d0f8a04a150',
+  companyId: '9166008d-1ad3-490d-bd8c-70a6aff4033e'
+}
+    ✖ Admin can trigger verified backup creation (POST /api/v1/backups/create) (30.3614ms)
+    ✖ GET /api/v1/backups returns backup list containing newly created backup (19.7383ms)
+    ✖ POST /api/v1/backups/verify/:filename verifies archive TOC integrity (0.5196ms)
+  ✖ 4. PostgreSQL Custom Backup & Verification Engine (70.3542ms)
+[2026-12-30T12:33:35.717Z] [ERROR] Isolated recovery test failed {
+  filename: 'backup_cafe_cloud_pos_20261225165615.dump',
+  error: 'spawn psql ENOENT',
+  durationMs: 2
+}
+[2026-12-30T12:33:35.721Z] [ERROR] HTTP 5xx response {
+  method: 'POST',
+  path: '/restore-test',
+  statusCode: 500,
+  durationMs: 12,
+  requestId: 'req_8e641082',
+  userId: '255d189d-6214-4c4a-8c8a-9d0f8a04a150',
+  companyId: '9166008d-1ad3-490d-bd8c-70a6aff4033e'
+}
+  ▶ 5. Isolated Disaster Recovery Test Restore Drill
+    ✖ POST /api/v1/backups/restore-test restores into cafe_cloud_pos_recovery without touching production (30.4789ms)
+  ✖ 5. Isolated Disaster Recovery Test Restore Drill (30.7982ms)
+✖ Phase 13: Security, Audit Immutability & Disaster Recovery (560.9742ms)
+▶ Restaurant Table Service & Multi-Role Ordering Integration Tests
+  ▶ 1. Table Floor Initialization & Status Query
+    ✔ 1.1 GET /api/v1/tables returns exactly 10 tables for Company A with AVAILABLE status (55.2371ms)
+    ✔ 1.2 GET /api/v1/tables/:id returns single table details with no active session (21.366ms)
+    ✔ 1.3 Tenant isolation: Waiter from Company B accessing Table A receives 404 (9.4202ms)
+  ✔ 1. Table Floor Initialization & Status Query (86.9825ms)
+  ▶ 2. Table Seating & Concurrency Controls
+    ✔ 2.1 Waiter opens Table 1 session with guest count and notes (39.8775ms)
+    ✔ 2.2 Table 1 status on GET /api/v1/tables reflects OCCUPIED and assigned waiter (27.0549ms)
+    ✔ 2.3 Attempting to seat guests at already occupied Table 1 throws 409 Conflict (13.6751ms)
+  ✔ 2. Table Seating & Concurrency Controls (81.0081ms)
+  ▶ 3. Waiter Multi-Brand Ordering & Item Operations
+    ✖ 3.1 Waiter adds products from both brands (8itcafe & Seris Hub) including retail and kitchen items (57.4337ms)
+    ✔ 3.2 Floor status reflects ORDER_PENDING with unsent kitchen items indicator (15.1857ms)
+    ✔ 3.3 Waiter updates item quantity with replaceQuantity (26.8703ms)
+    ✖ 3.4 Waiter deletes unsent retail item from table order (8.3744ms)
+  ✖ 3. Waiter Multi-Brand Ordering & Item Operations (108.4878ms)
+  ▶ 4. Multi-Batch Kitchen Order Ticket (KOT) Dispatch
+    ✖ 4.1 Waiter sends KOT Batch 1 containing only kitchen items (55.2936ms)
+    ✔ 4.2 Verify items dispatched in Batch 1 now have kotStatus SENT (16.2056ms)
+    ✔ 4.3 Deleting an item already dispatched to kitchen fails with 400 ITEM_ALREADY_SENT (34.4467ms)
+    ✔ 4.4 Waiter adds second batch of kitchen items (Sandwich) (28.6926ms)
+    ✔ 4.5 Waiter dispatches KOT Batch 2 - ONLY newly added Sandwich is included, preventing duplicate KOT (36.5374ms)
+    ✔ 4.6 Attempting to send KOT when no unsent kitchen items exist throws 400 NO_PENDING_KITCHEN_ITEMS (15.1821ms)
+    ✔ 4.7 GET /api/v1/tables/sessions/:id/kots returns complete KOT history for the session (12.0957ms)
+  ✖ 4. Multi-Batch Kitchen Order Ticket (KOT) Dispatch (199.1111ms)
+  ▶ 5. Customer Bill Request & Order Reopening
+    ✔ 5.1 Waiter requests bill when customer finishes dining (16.4482ms)
+    ✔ 5.2 Table floor reflects BILL_REQUESTED (alerting cashier) (16.1337ms)
+    ✔ 5.3 Adding items while in BILL_REQUESTED is disallowed (14.2081ms)
+    ✔ 5.4 Waiter reopens order when customer asks for extra items (26.0521ms)
+  ✔ 5. Customer Bill Request & Order Reopening (73.2233ms)
+  ▶ 6. Cashier Settlement, Stock Deduction & Table Release
+    ✖ 6.1 Cashier retrieves Table 1 order details and server tax preview (16.0609ms)
+    ✖ 6.2 Cashier settles Table 1 with Split Tender (Cash ₹300 + UPI ₹350) (66.61ms)
+    ✖ 6.3 Table 1 status on floor monitor returns to AVAILABLE immediately after checkout (14.3672ms)
+    ✖ 6.4 Attempting duplicate checkout on closed session is rejected with 400 SESSION_ALREADY_CLOSED (33.3237ms)
+    ✖ 6.5 Waiter can now seat new guests at Table 1 for next customer turn (13.3534ms)
+  ✖ 6. Cashier Settlement, Stock Deduction & Table Release (144.2451ms)
+  ▶ 7. Admin Table Management
+    ✔ 7.1 Non-admin (waiter) cannot add a table: 403 (10.4739ms)
+    ✔ 7.2 Admin adds Table 11 with a custom name (19.2257ms)
+    ✔ 7.3 Adding a duplicate table number is rejected with 409 TABLE_EXISTS (9.7663ms)
+    ✔ 7.4 Admin adds a table without a number: next free number is assigned (18.277ms)
+    ✔ 7.5 Invalid table number is rejected with 400 (8.4685ms)
+    ✔ 7.6 Removing a table with an open order is refused with 409 TABLE_IN_USE (9.8586ms)
+    ✔ 7.7 Non-admin cannot remove a table: 403 (7.9979ms)
+    ✔ 7.8 Admin removes Table 12; it no longer appears on the floor (25.332ms)
+    ✔ 7.9 Re-adding a removed table number restores it (19.9907ms)
+    ✔ 7.10 Removing an unknown or malformed table id returns 404 (8.1451ms)
+  ✔ 7. Admin Table Management (138.1793ms)
+  ▶ 8. Releasing Empty Table Sessions
+    ✔ 8.1 Waiter seats Table 11 then releases it without ordering: table returns to AVAILABLE (62.6018ms)
+    ✔ 8.2 Releasing the same session again is rejected with 400 SESSION_ALREADY_CLOSED (8.5074ms)
+    ✔ 8.3 Cashier can release an empty session (29.3495ms)
+    ✖ 8.4 A session with order items cannot be released (409 SESSION_NOT_EMPTY) (22.7538ms)
+    ✔ 8.5 Unknown or malformed session id returns 404 (8.2132ms)
+  ✖ 8. Releasing Empty Table Sessions (131.8227ms)
+✖ Restaurant Table Service & Multi-Role Ordering Integration Tests (1055.583ms)
+ℹ tests 587
+ℹ suites 108
+ℹ pass 553
+ℹ fail 34
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 106415.9349
+
+✖ failing tests:
+
+test at backend\tests\incremental-kot.integration.test.js:467:3
+✖ 6. Retail-only additions do not create KOTs or print jobs (80.7559ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  201 !== 400
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\incremental-kot.integration.test.js:497:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 201,
+    expected: 400,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\parcel-kot.integration.test.js:286:3
+✖ 2. Waiter sends DINE-IN KOT for Table 1 (includes Table 1, waiter name, order_type = DINE_IN) (68.6837ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  '1' !== 'Table 1'
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\parcel-kot.integration.test.js:316:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '1',
+    expected: 'Table 1',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\parcel-kot.integration.test.js:385:3
+✖ 5. Retail-only orders reject empty KOT with NO_KITCHEN_ITEMS error (60.072ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  201 !== 400
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\parcel-kot.integration.test.js:397:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 201,
+    expected: 400,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\permanent-invoice-delete.integration.test.js:554:3
+✖ protects verified UPI/Card payments, enforces validation, preserves audit immutability, concurrent refund/CN, shift summary, and legacy soft-delete restore (35.991ms)
+  AssertionError [ERR_ASSERTION]: Missing expected rejection.
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\permanent-invoice-delete.integration.test.js:561:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    operator: 'rejects',
+    diff: 'simple'
+  }
+
+test at backend\tests\phase3_3.integration.test.js:694:5
+✖ 5.1 GET /api/v1/roles returns global system roles + tenant custom roles with permissions array (13.25ms)
+  AssertionError [ERR_ASSERTION]: ADMIN must have all 24 permissions after Migration 013
+  
+  31 !== 24
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\phase3_3.integration.test.js:706:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1905:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 31,
+    expected: 24,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\phase3_4.integration.test.js:360:5
+✖ 3.1 Cashier A successfully switches into Cashier B (242.6817ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    [
+      'brand:read',
+      'order:create',
+      'order:read',
+      'order:update',
+      'product:read',
+  +   'orders:parcel_view',
+  +   'orders:parcel_reopen',
+  +   'orders:cancel_parcel',
+  +   'orders:cancel_items',
+  +   'orders:view_cancellation_history'
+    ]
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\phase3_4.integration.test.js:377:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1905:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [ 'brand:read', 'order:create', 'order:read', 'order:update', 'product:read', 'orders:parcel_view', 'orders:parcel_reopen', 'orders:cancel_parcel', 'orders:cancel_items', 'orders:view_cancellation_history' ],
+    expected: [ 'brand:read', 'order:create', 'order:read', 'order:update', 'product:read' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\phase3_4.integration.test.js:460:5
+✖ 3.4 Privilege Escalation Prevention: Cashier switching to ADMIN is rejected with HTTP 403 (7.7859ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  401 !== 403
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\phase3_4.integration.test.js:469:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 401,
+    expected: 403,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\phase3_4.integration.test.js:479:5
+✖ 3.5 Privilege Escalation Prevention: Cashier switching to STORE_MANAGER is rejected with HTTP 403 (5.8429ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  401 !== 403
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\phase3_4.integration.test.js:488:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 401,
+    expected: 403,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\phase3_4.integration.test.js:492:5
+✖ 3.6 Cross-tenant switching is rejected with 404 (5.9216ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  401 !== 404
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\phase3_4.integration.test.js:502:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 401,
+    expected: 404,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\phase3_4.integration.test.js:506:5
+✖ 3.7 Switching to inactive user is rejected with 401 (5.7809ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'TOKEN_REVOKED'
+  - 'INVALID_TARGET'
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\phase3_4.integration.test.js:516:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'TOKEN_REVOKED',
+    expected: 'INVALID_TARGET',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\phase3_4.integration.test.js:519:5
+✖ 3.8 Switching to user without configured PIN is rejected with 400 (7.9245ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  401 !== 400
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\phase3_4.integration.test.js:536:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 401,
+    expected: 400,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\phase3_4.integration.test.js:540:5
+✖ 3.9 Invalid UUID or malformed PIN is rejected with HTTP 400 (9.1685ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  401 !== 400
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\phase3_4.integration.test.js:548:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 401,
+    expected: 400,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\phase3_4.integration.test.js:578:5
+✖ 4.1 Exactly 4 failed attempts increment counter without locking account (4.7804ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'TOKEN_REVOKED'
+  - 'INVALID_PIN'
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\phase3_4.integration.test.js:586:16)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1905:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'TOKEN_REVOKED',
+    expected: 'INVALID_PIN',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\phase3_4.integration.test.js:595:5
+✖ 4.2 5th consecutive failure triggers 15-minute persistent lockout with HTTP 423 (5.6017ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  401 !== 423
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\phase3_4.integration.test.js:601:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 401,
+    expected: 423,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\phase3_4.integration.test.js:614:5
+✖ 4.3 Subsequent attempts during active lockout are blocked immediately before bcrypt (5.0579ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  401 !== 423
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\phase3_4.integration.test.js:621:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 401,
+    expected: 423,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\phase3_4.integration.test.js:625:5
+✖ 4.4 Expired lockout permits subsequent valid attempt and resets failure counter (7.0839ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  401 !== 200
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\phase3_4.integration.test.js:638:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 401,
+    expected: 200,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\phase3_4.integration.test.js:656:5
+✖ 4.5 Successful verification resets failure counter after partial failures (11.9364ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  0 !== 2
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\phase3_4.integration.test.js:668:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 2,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\print-queue-stress.integration.test.js:419:3
+✖ rejects stale-worker completion after lease expiry and reclamation, and verifies parcel, additional, waiter KOT, and receipt printing (497.654ms)
+  error: update or delete on table "restaurant_tables" violates foreign key constraint "table_billing_groups_table_id_fkey" on table "table_billing_groups"
+      at C:\Users\RIFA\OneDrive\Desktop\8it-cafe\node_modules\pg-pool\index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\print-queue-stress.integration.test.js:520:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    length: 385,
+    severity: 'ERROR',
+    code: '23503',
+    detail: 'Key (id)=(479a8d93-7831-4ca5-9d3b-209b1140c512) is still referenced from table "table_billing_groups".',
+    hint: undefined,
+    position: undefined,
+    internalPosition: undefined,
+    internalQuery: undefined,
+    where: undefined,
+    schema: 'public',
+    table: 'table_billing_groups',
+    column: undefined,
+    dataType: undefined,
+    constraint: 'table_billing_groups_table_id_fkey',
+    file: 'ri_triggers.c',
+    line: '2621',
+    routine: 'ri_ReportViolation'
+  }
+
+test at backend\tests\print-queue-stress.integration.test.js:531:3
+✖ wakes kitchen printer agent immediately (<1s) for parcel, waiter order, item reduction, and KOT cancellations (14.1379ms)
+  error: duplicate key value violates unique constraint "uq_brands_company_name"
+      at C:\Users\RIFA\OneDrive\Desktop\8it-cafe\node_modules\pg-pool\index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\print-queue-stress.integration.test.js:536:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    length: 263,
+    severity: 'ERROR',
+    code: '23505',
+    detail: 'Key (company_id, name)=(9b5ad4eb-427e-45ec-a665-b911380b78ea, 8itcafe) already exists.',
+    hint: undefined,
+    position: undefined,
+    internalPosition: undefined,
+    internalQuery: undefined,
+    where: undefined,
+    schema: 'public',
+    table: 'brands',
+    column: undefined,
+    dataType: undefined,
+    constraint: 'uq_brands_company_name',
+    file: 'nbtinsert.c',
+    line: '666',
+    routine: '_bt_check_unique'
+  }
+
+test at backend\tests\printer-operations-and-kot-controls.integration.test.js:409:3
+✖ 4. KOT reprint preserves original order type, reference, batch, watermark, and audit (111.0992ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'PCL-20261230-0001'
+  - 'PCL-REPRINT-TEST'
+         ^
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\printer-operations-and-kot-controls.integration.test.js:446:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'PCL-20261230-0001',
+    expected: 'PCL-REPRINT-TEST',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\printer-operations-and-kot-controls.integration.test.js:452:3
+✖ 5. Parcel top-up sends only delta items, avoids duplicates, and increments batch number (89.2187ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  1 !== 2
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\printer-operations-and-kot-controls.integration.test.js:481:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 2,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\security-audit-and-recovery.integration.test.js:275:5
+✖ Admin can trigger verified backup creation (POST /api/v1/backups/create) (30.3614ms)
+  AssertionError [ERR_ASSERTION]: {"success":false,"error":{"code":"BACKUP_FAILED","message":"spawn pg_dump ENOENT"},"meta":{"timestamp":"2026-12-30T12:33:35.648Z","requestId":"req_a63d2cda"}}
+  
+  500 !== 201
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\security-audit-and-recovery.integration.test.js:277:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 500,
+    expected: 201,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\security-audit-and-recovery.integration.test.js:287:5
+✖ GET /api/v1/backups returns backup list containing newly created backup (19.7383ms)
+  AssertionError [ERR_ASSERTION]: Expected undefined to be in backup list
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\security-audit-and-recovery.integration.test.js:294:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at backend\tests\security-audit-and-recovery.integration.test.js:298:5
+✖ POST /api/v1/backups/verify/:filename verifies archive TOC integrity (0.5196ms)
+  AssertionError [ERR_ASSERTION]: createdFilename must be defined
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\security-audit-and-recovery.integration.test.js:299:14)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Suite.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at backend\tests\security-audit-and-recovery.integration.test.js:315:5
+✖ POST /api/v1/backups/restore-test restores into cafe_cloud_pos_recovery without touching production (30.4789ms)
+  AssertionError [ERR_ASSERTION]: {"success":false,"error":{"code":"RESTORE_TEST_FAILED","message":"Isolated disaster recovery test failed: spawn psql ENOENT"},"meta":{"timestamp":"2026-12-30T12:33:35.714Z","requestId":"req_8e641082"}}
+  
+  500 !== 200
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\security-audit-and-recovery.integration.test.js:325:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1905:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 500,
+    expected: 200,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\table.integration.test.js:347:5
+✖ 3.1 Waiter adds products from both brands (8itcafe & Seris Hub) including retail and kitchen items (57.4337ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  true !== false
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\table.integration.test.js:371:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1905:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\table.integration.test.js:403:5
+✖ 3.4 Waiter deletes unsent retail item from table order (8.3744ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  400 !== 200
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\table.integration.test.js:409:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 400,
+    expected: 200,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\table.integration.test.js:421:5
+✖ 4.1 Waiter sends KOT Batch 1 containing only kitchen items (55.2936ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  3 !== 2
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\table.integration.test.js:434:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1905:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 3,
+    expected: 2,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\table.integration.test.js:573:5
+✖ 6.1 Cashier retrieves Table 1 order details and server tax preview (16.0609ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  4 !== 3
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\table.integration.test.js:581:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1905:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 4,
+    expected: 3,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\table.integration.test.js:586:5
+✖ 6.2 Cashier settles Table 1 with Split Tender (Cash ₹300 + UPI ₹350) (66.61ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  400 !== 200
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\table.integration.test.js:602:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 400,
+    expected: 200,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\table.integration.test.js:610:5
+✖ 6.3 Table 1 status on floor monitor returns to AVAILABLE immediately after checkout (14.3672ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'BILL_REQUESTED'
+  - 'AVAILABLE'
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\table.integration.test.js:616:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'BILL_REQUESTED',
+    expected: 'AVAILABLE',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\table.integration.test.js:620:5
+✖ 6.4 Attempting duplicate checkout on closed session is rejected with 400 SESSION_ALREADY_CLOSED (33.3237ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'CASH_TENDERED_AMOUNT_REQUIRED'
+  - 'SESSION_ALREADY_CLOSED'
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\table.integration.test.js:633:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'CASH_TENDERED_AMOUNT_REQUIRED',
+    expected: 'SESSION_ALREADY_CLOSED',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\table.integration.test.js:636:5
+✖ 6.5 Waiter can now seat new guests at Table 1 for next customer turn (13.3534ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  409 !== 201
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\table.integration.test.js:643:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 409,
+    expected: 201,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at backend\tests\table.integration.test.js:815:5
+✖ 8.4 A session with order items cannot be released (409 SESSION_NOT_EMPTY) (22.7538ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  400 !== 200
+  
+      at TestContext.<anonymous> (C:\Users\RIFA\OneDrive\Desktop\8it-cafe\backend\tests\table.integration.test.js:823:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 400,
+    expected: 200,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

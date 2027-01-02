@@ -164,7 +164,14 @@ export function GatewayStatusBadge() {
         : waitSec > 0 && !cloudOk && mode === 'CLOUD_PRIMARY'
           ? { text: `Switching to Local (${waitSec}s)`, bg: '#FFF4E0', color: '#92400E', border: '#F3D9A6' }
           : isLocalActive
-            ? { text: `Local Mode${pending > 0 ? ` (${pending})` : ''}`, bg: '#E5F3E9', color: '#1D342E', border: '#2C4C3F' }
+            ? {
+                text: cloudOk
+                  ? `Local Mode · Online Available${pending > 0 ? ` (${pending})` : ''}`
+                  : `Local Mode${pending > 0 ? ` (${pending})` : ''}`,
+                bg: '#E5F3E9',
+                color: '#1D342E',
+                border: '#2C4C3F'
+              }
             : pending > 0
               ? { text: `Synchronizing (${pending})`, bg: '#E5F3E9', color: '#2C4C3F', border: '#B8DEC4' }
               : !cloudOk

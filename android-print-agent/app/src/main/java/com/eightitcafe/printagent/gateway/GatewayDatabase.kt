@@ -1005,6 +1005,13 @@ object GatewayMigrations {
                 "ALTER TABLE gateway_state ADD COLUMN authority_transition_state TEXT NOT NULL DEFAULT 'IDLE'",
                 "ALTER TABLE gateway_state ADD COLUMN last_authority_error TEXT"
             )
+        ),
+        GatewayMigration(
+            version = 19,
+            name = "019_manual_pending_local_takeover",
+            statements = listOf(
+                "ALTER TABLE gateway_state ADD COLUMN pending_local_takeover INTEGER NOT NULL DEFAULT 0"
+            )
         )
     )
 

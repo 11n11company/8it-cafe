@@ -349,9 +349,10 @@ class GatewayKtorServer(
                             )
                             if (!check.allowed) {
                                 driver.exec(
-                                    "UPDATE gateway_state SET authority_transition_state = 'PREPARING_LOCAL', last_authority_error = ?, updated_at = ? WHERE id = 1",
+                                    "UPDATE gateway_state SET pending_local_takeover = 1, authority_transition_state = 'PREPARING_LOCAL', last_authority_error = ?, updated_at = ? WHERE id = 1",
                                     arrayOf(check.reason, java.time.Instant.now().toString())
                                 )
+                                GatewayForegroundService.triggerSyncNow()
                                 throw GatewaySecurityException(
                                     "FAILOVER_WAIT_REQUIRED",
                                     409,
@@ -367,7 +368,7 @@ class GatewayKtorServer(
                                 throw GatewaySecurityException("FAILOVER_DENIED", 409, "Local failover denied: $reason")
                             }
                             driver.exec(
-                                "UPDATE gateway_state SET manual_local_mode = 1, authority_transition_state = 'IDLE', last_authority_error = NULL, updated_at = ? WHERE id = 1",
+                                "UPDATE gateway_state SET manual_local_mode = 1, pending_local_takeover = 0, authority_transition_state = 'IDLE', last_authority_error = NULL, updated_at = ? WHERE id = 1",
                                 arrayOf(java.time.Instant.now().toString())
                             )
                             publishCommittedEvent(user.companyId, "authority.changed", JSONObject().apply {
@@ -546,7 +547,7 @@ class GatewayKtorServer(
                         val invCount = ((driver.query("SELECT COUNT(*) AS c FROM invoices").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
                         val pendingPrints = ((driver.query("SELECT COUNT(*) AS c FROM print_jobs WHERE status IN ('PENDING','RETRY_WAIT','CLAIMED')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
                         val failedPrints = ((driver.query("SELECT COUNT(*) AS c FROM print_jobs WHERE status IN ('FAILED','UNCERTAIN')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
-                        val gwState = driver.query("SELECT authority_mode, last_replica_seq, failover_lease_enabled, cloud_writer_lease_until, manual_local_mode, authority_transition_state, last_authority_error, cloud_base_url FROM gateway_state WHERE id = 1").firstOrNull()
+                        val gwState = driver.query("SELECT authority_mode, last_replica_seq, failover_lease_enabled, cloud_writer_lease_until, manual_local_mode, pending_local_takeover, authority_transition_state, last_authority_error, cloud_base_url FROM gateway_state WHERE id = 1").firstOrNull()
                         val leaseCheck = AndroidPosSupport.evaluateLeaseFailover(
                             driver,
                             lastUncertainHeartbeatSentMs = AndroidSyncWorker.lastUncertainHeartbeatSentMs,
@@ -557,6 +558,7 @@ class GatewayKtorServer(
                             put("pendingSyncOperations", pending)
                             put("authorityMode", (gwState?.get("authority_mode") as? String) ?: "CLOUD_PRIMARY")
                             put("manualLocalMode", ((gwState?.get("manual_local_mode") as? Number)?.toInt() ?: 0) != 0)
+                            put("pendingLocalTakeover", ((gwState?.get("pending_local_takeover") as? Number)?.toInt() ?: 0) != 0)
                             put("authorityTransitionState", (gwState?.get("authority_transition_state") as? String) ?: "IDLE")
                             put("lastAuthorityError", gwState?.get("last_authority_error") ?: JSONObject.NULL)
                             put("cloudBaseUrl", gwState?.get("cloud_base_url") ?: JSONObject.NULL)
@@ -816,10 +818,12 @@ class GatewayKtorServer(
                         val limit = (call.request.queryParameters["limit"]?.toIntOrNull() ?: 50).coerceIn(1, 200)
                         val page = (call.request.queryParameters["page"]?.toIntOrNull() ?: 1).coerceAtLeast(1)
                         val status = call.request.queryParameters["status"]
-                        val from = call.request.queryParameters["from"]
-                        val to = call.request.queryParameters["to"]
+                        val rawFrom = call.request.queryParameters["from"] ?: call.request.queryParameters["startDate"]
+                        val rawTo = call.request.queryParameters["to"] ?: call.request.queryParameters["endDate"]
+                        val preset = call.request.queryParameters["preset"] ?: call.request.queryParameters["datePreset"]
+                        val (fromIso, toIso) = resolveIstDateRange(rawFrom, rawTo, preset)
                         val offset = (page - 1) * limit
-                        val invoices = billingEngine.listInvoices(user.companyId, limit, offset, status, from, to)
+                        val invoices = billingEngine.listInvoices(user.companyId, limit, offset, status, fromIso, toIso)
                         JSONObject().apply {
                             put("data", invoices)
                             put("pagination", JSONObject().apply {
@@ -1186,7 +1190,15 @@ class GatewayKtorServer(
                     withAuthed(call) { JSONObject().apply { put("verified", true) } }
                 }
                 get("/api/v1/parcel-orders") {
-                    withAuthed(call) { user -> tableAndKotEngine.listParcelOrders(user.companyId) }
+                    withAuthed(call) { user ->
+                        val status = call.request.queryParameters["status"]
+                        val preset = call.request.queryParameters["preset"] ?: call.request.queryParameters["datePreset"]
+                        val rawFrom = call.request.queryParameters["startDate"] ?: call.request.queryParameters["from"]
+                        val rawTo = call.request.queryParameters["endDate"] ?: call.request.queryParameters["to"]
+                        val search = call.request.queryParameters["search"]
+                        val (fromIso, toIso) = resolveIstDateRange(rawFrom, rawTo, preset)
+                        tableAndKotEngine.listParcelOrders(user.companyId, status = status, fromIso = fromIso, toIso = toIso, search = search)
+                    }
                 }
                 post("/api/v1/tables/sessions/{id}/cancel") {
                     withAuthed(call) { user ->
@@ -2830,6 +2842,30 @@ class GatewayKtorServer(
     }
 
     fun activeWsCount(): Int = wsSessions.size
+
+    private fun resolveIstDateRange(rawFrom: String?, rawTo: String?, preset: String?): Pair<String?, String?> {
+        val ist = java.time.ZoneId.of("Asia/Kolkata")
+        fun boundStart(s: String): String {
+            return if (s.length == 10 && s[4] == '-' && s[7] == '-') {
+                java.time.LocalDate.parse(s).atStartOfDay(ist).toInstant().toString()
+            } else s
+        }
+        fun boundEnd(s: String): String {
+            return if (s.length == 10 && s[4] == '-' && s[7] == '-') {
+                java.time.LocalDate.parse(s).plusDays(1).atStartOfDay(ist).minusNanos(1_000_000L).toInstant().toString()
+            } else s
+        }
+        val p = preset?.trim()?.lowercase()
+        if (p == "today") {
+            val today = java.time.LocalDate.now(ist)
+            return today.atStartOfDay(ist).toInstant().toString() to today.plusDays(1).atStartOfDay(ist).minusNanos(1_000_000L).toInstant().toString()
+        }
+        if (p == "yesterday") {
+            val y = java.time.LocalDate.now(ist).minusDays(1)
+            return y.atStartOfDay(ist).toInstant().toString() to y.plusDays(1).atStartOfDay(ist).minusNanos(1_000_000L).toInstant().toString()
+        }
+        return rawFrom?.takeIf { it.isNotBlank() }?.let(::boundStart) to rawTo?.takeIf { it.isNotBlank() }?.let(::boundEnd)
+    }
 
     fun stop() {
         engine?.stop(500, 1500)

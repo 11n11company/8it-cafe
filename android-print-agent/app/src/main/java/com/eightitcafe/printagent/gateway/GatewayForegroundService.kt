@@ -118,6 +118,19 @@ class GatewayForegroundService : Service() {
                 }
             }
         }
+
+        fun getOrCreateBackupAesKey(context: Context): ByteArray {
+            val sp = context.getSharedPreferences("gateway_secrets", Context.MODE_PRIVATE)
+            val enc = sp.getString("backup_aes256_b64_enc", null)
+            val existing = CredentialVault.decrypt(enc)
+            if (!existing.isNullOrEmpty()) {
+                return java.util.Base64.getDecoder().decode(existing)
+            }
+            val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            val b64 = java.util.Base64.getEncoder().encodeToString(raw)
+            sp.edit().putString("backup_aes256_b64_enc", CredentialVault.encrypt(b64)).apply()
+            return raw
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -329,28 +342,39 @@ class GatewayForegroundService : Service() {
                             consecutiveIdleCycles = 0
                             var leaseWaitMs: Long? = null
                             if (!res.cloudReachable) {
-                                val leaseCheck = AndroidPosSupport.evaluateLeaseFailover(
-                                    sqlDriver,
-                                    lastUncertainHeartbeatSentMs = AndroidSyncWorker.lastUncertainHeartbeatSentMs,
-                                    failoverLeaseSeconds = AndroidSyncWorker.lastKnownFailoverLeaseSeconds
-                                )
-                                if (leaseCheck.allowed) {
-                                    val (activated, reason) = AndroidPosSupport.activateLocalFailoverIfLeaseExpired(
+                                val gwFlags = sqlDriver.query("SELECT pending_local_takeover FROM gateway_state WHERE id = 1").firstOrNull()
+                                val pendingTakeover = ((gwFlags?.get("pending_local_takeover") as? Number)?.toInt() ?: 0) != 0
+                                if (pendingTakeover) {
+                                    val leaseCheck = AndroidPosSupport.evaluateLeaseFailover(
                                         sqlDriver,
                                         lastUncertainHeartbeatSentMs = AndroidSyncWorker.lastUncertainHeartbeatSentMs,
                                         failoverLeaseSeconds = AndroidSyncWorker.lastKnownFailoverLeaseSeconds
                                     )
-                                    if (activated) {
-                                        lastSyncSummary = "Offline · Local Mode active ($reason)"
-                                        ktor.publishCommittedEvent(creds.companyId, "authority.changed", org.json.JSONObject().apply {
-                                            put("authorityMode", "LOCAL_FAILOVER")
-                                            put("reason", reason)
-                                        })
-                                        leaseWaitMs = 5_000L
+                                    if (leaseCheck.allowed) {
+                                        val (activated, reason) = AndroidPosSupport.activateLocalFailoverIfLeaseExpired(
+                                            sqlDriver,
+                                            lastUncertainHeartbeatSentMs = AndroidSyncWorker.lastUncertainHeartbeatSentMs,
+                                            failoverLeaseSeconds = AndroidSyncWorker.lastKnownFailoverLeaseSeconds
+                                        )
+                                        if (activated) {
+                                            sqlDriver.exec(
+                                                "UPDATE gateway_state SET manual_local_mode = 1, pending_local_takeover = 0, authority_transition_state = 'IDLE', last_authority_error = NULL, updated_at = ? WHERE id = 1",
+                                                arrayOf(java.time.Instant.now().toString())
+                                            )
+                                            lastSyncSummary = "Local Mode active ($reason)"
+                                            ktor.publishCommittedEvent(creds.companyId, "authority.changed", org.json.JSONObject().apply {
+                                                put("authorityMode", "LOCAL_FAILOVER")
+                                                put("manualLocalMode", true)
+                                                put("reason", reason)
+                                            })
+                                            leaseWaitMs = 5_000L
+                                        }
+                                    } else if (leaseCheck.remainingWaitSeconds > 0L) {
+                                        lastSyncSummary = "Switching to Local Mode (${leaseCheck.remainingWaitSeconds}s)"
+                                        leaseWaitMs = (leaseCheck.remainingWaitSeconds * 1000L).coerceIn(1_000L, 2_000L)
                                     }
-                                } else if (leaseCheck.remainingWaitSeconds > 0L) {
-                                    lastSyncSummary = "Switching to Local Mode (${leaseCheck.remainingWaitSeconds}s)"
-                                    leaseWaitMs = (leaseCheck.remainingWaitSeconds * 1000L).coerceIn(1_000L, 4_000L)
+                                } else {
+                                    lastSyncSummary = "Internet Disconnected (Online Mode retained)"
                                 }
                             }
                             backoffMs = leaseWaitMs ?: (backoffMs * 2).coerceAtMost(300_000L)
@@ -374,6 +398,19 @@ class GatewayForegroundService : Service() {
                     syncWakeup.receive()
                 }
             }
+        }
+
+        fun getOrCreateBackupAesKey(context: Context): ByteArray {
+            val sp = context.getSharedPreferences("gateway_secrets", Context.MODE_PRIVATE)
+            val enc = sp.getString("backup_aes256_b64_enc", null)
+            val existing = CredentialVault.decrypt(enc)
+            if (!existing.isNullOrEmpty()) {
+                return java.util.Base64.getDecoder().decode(existing)
+            }
+            val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            val b64 = java.util.Base64.getEncoder().encodeToString(raw)
+            sp.edit().putString("backup_aes256_b64_enc", CredentialVault.encrypt(b64)).apply()
+            return raw
         }
     }
 
@@ -443,18 +480,7 @@ class GatewayForegroundService : Service() {
         return hex.toByteArray(Charsets.UTF_8)
     }
 
-    private fun getOrCreateBackupAesKey(): ByteArray {
-        val sp = getSharedPreferences("gateway_secrets", Context.MODE_PRIVATE)
-        val enc = sp.getString("backup_aes256_b64_enc", null)
-        val existing = CredentialVault.decrypt(enc)
-        if (!existing.isNullOrEmpty()) {
-            return java.util.Base64.getDecoder().decode(existing)
-        }
-        val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        val b64 = java.util.Base64.getEncoder().encodeToString(raw)
-        sp.edit().putString("backup_aes256_b64_enc", CredentialVault.encrypt(b64)).apply()
-        return raw
-    }
+    private fun getOrCreateBackupAesKey(): ByteArray = getOrCreateBackupAesKey(this)
 
     private fun startBackupLoop(sqlDriver: AndroidGatewaySqlDriver) {
         backupJob?.cancel()

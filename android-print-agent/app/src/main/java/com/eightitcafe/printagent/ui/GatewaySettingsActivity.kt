@@ -132,9 +132,13 @@ class GatewaySettingsActivity : AppCompatActivity() {
                             failoverLeaseSeconds = AndroidSyncWorker.lastKnownFailoverLeaseSeconds
                         )
                         if (!check.allowed) {
+                            driver.exec(
+                                "UPDATE gateway_state SET pending_local_takeover = 1, authority_transition_state = 'PREPARING_LOCAL', last_authority_error = ?, updated_at = ? WHERE id = 1",
+                                arrayOf(check.reason, Instant.now().toString())
+                            )
+                            GatewayForegroundService.triggerSyncNow()
                             toastMsg = if (check.remainingWaitSeconds > 0L) {
-                                val errSuffix = if (!handoverErr.isNullOrBlank()) " [$handoverErr]" else ""
-                                "Preparing Local Mode: wait ${check.remainingWaitSeconds}s for cloud safety lease (${check.reason}).$errSuffix"
+                                "Switching to Local Mode in ${check.remainingWaitSeconds}s (safety lease active — will complete automatically)."
                             } else {
                                 "Local Mode unavailable: ${check.reason}."
                             }
@@ -146,7 +150,7 @@ class GatewaySettingsActivity : AppCompatActivity() {
                             )
                             if (activated) {
                                 driver.exec(
-                                    "UPDATE gateway_state SET manual_local_mode = 1, authority_transition_state = 'IDLE', last_authority_error = NULL, updated_at = ? WHERE id = 1",
+                                    "UPDATE gateway_state SET manual_local_mode = 1, pending_local_takeover = 0, authority_transition_state = 'IDLE', last_authority_error = NULL, updated_at = ? WHERE id = 1",
                                     arrayOf(Instant.now().toString())
                                 )
                                 if (!GatewayForegroundService.isRunning) {
@@ -249,12 +253,13 @@ class GatewaySettingsActivity : AppCompatActivity() {
             try {
                 val driver = AndroidGatewaySqlDriver(this)
                 GatewayMigrations.migrateUp(driver)
-                val key = MessageDigest.getInstance("SHA-256").digest("8it-local-backup-key".toByteArray())
+                val key = GatewayForegroundService.getOrCreateBackupAesKey(this)
                 val mgr = GatewayBackupManager(driver, key)
-                val outDir = File(filesDir, "gateway-backups")
+                val outDir = File(filesDir, "gateway_backups")
                 val res = mgr.createEncryptedBackup(outDir)
+                mgr.verifyBackup(res.backupFile, res.manifestFile)
                 driver.close()
-                Toast.makeText(this, "Backup saved (${res.invoiceCount} invoices)", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Encrypted backup verified (${res.invoiceCount} invoices)", Toast.LENGTH_LONG).show()
                 findViewById<Button>(R.id.btnOpenProvisioningWizard).setOnClickListener {
             startActivity(Intent(this, ProvisioningWizardActivity::class.java))
         }

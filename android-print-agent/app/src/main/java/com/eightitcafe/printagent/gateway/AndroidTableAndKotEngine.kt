@@ -1151,15 +1151,93 @@ class AndroidTableAndKotEngine(
         }
     }
 
-    fun listParcelOrders(companyId: String, limit: Int = 50): JSONArray {
-        val rows = driver.query("SELECT * FROM invoices WHERE company_id = ? AND order_type = 'PARCEL' ORDER BY created_at DESC LIMIT ?", arrayOf(companyId, limit))
+    fun listParcelOrders(
+        companyId: String,
+        limit: Int = 50,
+        status: String? = null,
+        fromIso: String? = null,
+        toIso: String? = null,
+        search: String? = null
+    ): JSONArray {
+        val where = StringBuilder("WHERE i.company_id = ? AND i.order_type = 'PARCEL'")
+        val args = mutableListOf<Any?>(companyId)
+        if (!status.isNullOrBlank() && status.uppercase() != "ALL") {
+            where.append(" AND i.payment_status = ?")
+            args.add(status.uppercase())
+        }
+        if (!fromIso.isNullOrBlank()) {
+            where.append(" AND i.created_at >= ?")
+            args.add(fromIso)
+        }
+        if (!toIso.isNullOrBlank()) {
+            where.append(" AND i.created_at <= ?")
+            args.add(toIso)
+        }
+        if (!search.isNullOrBlank()) {
+            val q = "%${search.trim().lowercase()}%"
+            where.append(" AND (LOWER(COALESCE(i.parcel_order_number, '')) LIKE ? OR LOWER(COALESCE(i.invoice_number, '')) LIKE ? OR LOWER(COALESCE(i.customer_name, '')) LIKE ?)")
+            args.add(q); args.add(q); args.add(q)
+        }
+        args.add(limit)
+        val rows = driver.query(
+            """
+            SELECT i.*, u.full_name AS cashier_full_name, u.username AS cashier_username,
+                   (SELECT k.parcel_order_number FROM kots k WHERE k.invoice_id = i.id AND k.parcel_order_number IS NOT NULL ORDER BY k.created_at DESC LIMIT 1) AS kot_parcel_ref,
+                   (SELECT COUNT(*) FROM kots k WHERE k.invoice_id = i.id) AS kot_count
+            FROM invoices i
+            LEFT JOIN staff_offline_auth u ON u.user_id = i.cashier_id
+            $where
+            ORDER BY i.created_at DESC LIMIT ?
+            """.trimIndent(),
+            args.toTypedArray()
+        )
         return JSONArray().apply {
             for (r in rows) {
+                val invId = r["id"] as String
+                val itemRows = driver.query(
+                    "SELECT id, product_id, item_name_snapshot, quantity, unit_price_paise, total_paise FROM invoice_items WHERE invoice_id = ?",
+                    arrayOf(invId)
+                )
+                val itemsArr = JSONArray()
+                var totalQty = 0
+                for (ir in itemRows) {
+                    val qty = (ir["quantity"] as Number).toInt()
+                    totalQty += qty
+                    itemsArr.put(JSONObject().apply {
+                        put("id", ir["id"])
+                        put("product_id", ir["product_id"])
+                        put("item_name_snapshot", ir["item_name_snapshot"])
+                        put("quantity", qty)
+                        put("unit_price", AndroidPosSupport.formatPaise((ir["unit_price_paise"] as Number).toLong()))
+                        put("line_total", AndroidPosSupport.formatPaise((ir["total_paise"] as Number).toLong()))
+                        put("kot_status", "SENT")
+                    })
+                }
+                val totalStr = AndroidPosSupport.formatPaise((r["grand_total_paise"] as Number).toLong())
+                val parcelRef = (r["parcel_order_number"] as? String)?.ifBlank { null }
+                    ?: (r["kot_parcel_ref"] as? String)?.ifBlank { null }
+                    ?: (r["invoice_number"] as? String)
+                val cashierName = (r["cashier_full_name"] as? String)?.ifBlank { null }
+                    ?: (r["cashier_username"] as? String)?.ifBlank { null }
+                    ?: "Cashier"
+                val kotCount = (r["kot_count"] as? Number)?.toInt() ?: 0
+                val kotStatus = if (kotCount > 0) "SENT" else "PENDING"
                 put(JSONObject().apply {
-                    put("id", r["id"])
+                    put("id", invId)
+                    put("invoice_id", invId)
                     put("invoice_number", r["invoice_number"])
-                    put("grand_total", AndroidPosSupport.formatPaise((r["grand_total_paise"] as Number).toLong()))
+                    put("parcel_order_number", parcelRef)
+                    put("parcel_reference", parcelRef)
+                    put("grand_total", totalStr)
+                    put("total_amount", totalStr)
                     put("payment_status", r["payment_status"])
+                    put("status", r["payment_status"])
+                    put("kot_status", kotStatus)
+                    put("cashier_name_snapshot", cashierName)
+                    put("cashier_name", cashierName)
+                    put("customer_name", r["customer_name"] ?: JSONObject.NULL)
+                    put("item_count", totalQty)
+                    put("items", itemsArr)
                     put("created_at", r["created_at"])
                 })
             }

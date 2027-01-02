@@ -1,0 +1,9 @@
+Finding ID,Severity,Module,File & Line,Root Cause,Impact,Status
+BUG-01,P1,Production Lease Config,outlet_hybrid_configs.failover_lease_seconds,Production lease still set to 420s instead of 20s (Migration 067 applied),Automatic WAN outage takeover takes ~7 min instead of 20-30s,Open (Awaiting maintenance transition)
+BUG-02,P1,Physical WAN Acceptance,Physical Tablet / Router,Router WAN disconnect + offline waiter/printing + recovery not yet run on hardware,Unproven physical outage timing on live hardware,Open (NOT TESTED)
+BUG-03,P2,Dead Code / Prototype,GatewayServerPrototype.kt,Early prototype Ktor server still in main source set,Minor maintenance clutter,Open (Category A)
+BUG-04,P2,Dead UI Components,AuditLogAdmin.jsx / BackupRecoveryAdmin.jsx,Unreferenced admin components,Dead frontend files,Open (Category A)
+BUG-05,P2,Legacy Node Gateway,backend/src/gateway/*.js,Superseded Node local gateway still tied to phase 3-6 integration tests,Maintains obsolete Node gateway code,Open (Category C)
+BUG-06,P2,Duplicate Report Logic,backend/src/services/report-calculations.js,Only referenced by unit test while reports.service.js implements queries,Risk of logic drift,Open (Category B)
+BUG-07,P2,Android Backup Key,GatewaySettingsActivity.kt:122,One-click backup uses static fallback key string unless passphrase provided,Lower local backup key strength without passphrase,Open (Security P2)
+BUG-08,P3,Print Jobs Table,print_jobs (84 FAILED historical rows),Historical failed jobs retained in PostgreSQL,Minor table bloat,Open (Archive policy)
