@@ -731,7 +731,9 @@ class AndroidSyncWorker(
                     if (!deltaResp.optBoolean("hasMore", false)) break
                 }
             } catch (e: Exception) {
-                replicaError = "Replica delta error: ${e.message}"
+                if (e !is CloudSyncHttpException || e.statusCode != 404) {
+                    replicaError = "Replica delta error: ${e.message}"
+                }
             }
         }
 
