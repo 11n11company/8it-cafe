@@ -107,11 +107,16 @@ class GatewayForegroundService : Service() {
         }
 
         fun broadcastAuthorityChanged(companyId: String, authorityMode: String, manualLocalMode: Boolean, reason: String) {
-            instanceServer?.publishCommittedEvent(companyId, "authority.changed", org.json.JSONObject().apply {
-                put("authorityMode", authorityMode)
-                put("manualLocalMode", manualLocalMode)
-                put("reason", reason)
-            })
+            val srv = instanceServer ?: return
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                runCatching {
+                    srv.publishCommittedEvent(companyId, "authority.changed", org.json.JSONObject().apply {
+                        put("authorityMode", authorityMode)
+                        put("manualLocalMode", manualLocalMode)
+                        put("reason", reason)
+                    })
+                }
+            }
         }
     }
 
