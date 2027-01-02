@@ -5,6 +5,7 @@
 
 import {
   emitGatewayStatus,
+  getCloudBaseUrlFromRuntime,
   getLocalGatewayToken,
   getPairedLocalGatewayUrl,
   ingestGatewayPairingFromUrl,
@@ -493,9 +494,11 @@ async function waitForRelayedGatewayCommand(commandData, authHeaders) {
 async function request(endpoint, options = {}) {
   const useLocal = !options.forceCloud && shouldRouteToLocalGateway(endpoint);
   const pairedOrigin = getPairedLocalGatewayUrl();
+  const runtimeCloudOrigin = isSameOriginGateway() ? getCloudBaseUrlFromRuntime() : '';
+  const cloudBase = runtimeCloudOrigin ? `${runtimeCloudOrigin}/api/v1` : API_BASE;
   const base = useLocal
     ? (isSameOriginGateway() ? API_BASE : `${pairedOrigin}/api/v1`)
-    : API_BASE;
+    : cloudBase;
   const url = `${base}${endpoint}`;
   const isFormDataBody = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const headers = {
@@ -503,7 +506,7 @@ async function request(endpoint, options = {}) {
     ...(options.headers || {})
   };
 
-  const token = (useLocal && !isSameOriginGateway())
+  const token = useLocal
     ? (getLocalGatewayToken() || getToken())
     : getToken();
   const hasAuthHeader = Object.keys(headers).some(k => k.toLowerCase() === 'authorization');

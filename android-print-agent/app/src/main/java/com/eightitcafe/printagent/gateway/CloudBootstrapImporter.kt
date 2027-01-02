@@ -193,6 +193,14 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
             return false
         }
 
+        val localMode = (row["authority_mode"] as? String) ?: "CLOUD_PRIMARY"
+        // Never overwrite an active LOCAL_FAILOVER back to CLOUD_PRIMARY at the same or older generation;
+        // recovery must go through outbox sync + restoreCloudPrimaryViaGateway.
+        val effectiveMode = if (localMode == "LOCAL_FAILOVER" && cloudMode == "CLOUD_PRIMARY" && cloudGen <= localGen) {
+            localMode
+        } else {
+            cloudMode
+        }
         val nextGen = if (cloudGen > localGen) cloudGen else localGen
         val hasLeaseFlag = pullData.has("failoverLeaseEnabled")
         val leaseEnabledInt = if (pullData.optBoolean("failoverLeaseEnabled", false)) 1 else 0
@@ -207,7 +215,7 @@ class CloudBootstrapImporter(private val driver: GatewaySqlDriver) {
                 updated_at = ?
             WHERE id = 1
             """.trimIndent(),
-            arrayOf(cloudMode, nextGen, if (hasLeaseFlag) 1 else 0, leaseEnabledInt, leaseUntil, nowIso)
+            arrayOf(effectiveMode, nextGen, if (hasLeaseFlag) 1 else 0, leaseEnabledInt, leaseUntil, nowIso)
         )
         return true
     }

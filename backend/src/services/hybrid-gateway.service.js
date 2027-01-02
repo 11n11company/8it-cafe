@@ -1038,13 +1038,17 @@ async function configureFailoverLease({ companyId, outletId, enabled, leaseSecon
   assertUuid(companyId, 'companyId');
   assertUuid(outletId, 'outletId');
   const safeSec = Math.min(Math.max(Number(leaseSeconds || 180), 20), 900);
+  // Never retroactively shorten an already-issued active cloud_writer_lease_until
   await dbPool.query(
     `UPDATE outlet_hybrid_configs
      SET failover_lease_enabled = $3,
          failover_lease_seconds = $4,
          cloud_writer_lease_until = CASE
            WHEN $3 = TRUE AND authority_mode = 'CLOUD_PRIMARY'
-           THEN clock_timestamp() + make_interval(secs => $4::int)
+           THEN GREATEST(
+             COALESCE(cloud_writer_lease_until, clock_timestamp()),
+             clock_timestamp() + make_interval(secs => $4::int)
+           )
            ELSE NULL
          END,
          updated_at = clock_timestamp()

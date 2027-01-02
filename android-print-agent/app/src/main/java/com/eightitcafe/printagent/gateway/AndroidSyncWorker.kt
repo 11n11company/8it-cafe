@@ -39,10 +39,11 @@ class AndroidSyncWorker(
     private val importer = CloudBootstrapImporter(driver)
 
     suspend fun syncOnce(creds: GatewayCloudCredentials): SyncCycleResult {
-        val gwRow = driver.query("SELECT authority_mode, authority_generation, config_version, last_replica_seq, failover_lease_enabled FROM gateway_state WHERE id = 1").firstOrNull()
+        val gwRow = driver.query("SELECT authority_mode, authority_generation, config_version, last_replica_seq, failover_lease_enabled, manual_local_mode FROM gateway_state WHERE id = 1").firstOrNull()
             ?: return SyncCycleResult(cloudReachable = true, transientError = "GATEWAY_NOT_PROVISIONED")
 
         var localAuthorityMode = (gwRow["authority_mode"] as? String) ?: "PROVISIONING"
+        val manualLocalMode = ((gwRow["manual_local_mode"] as? Number)?.toInt() ?: 0) != 0
         val authorityGeneration = (gwRow["authority_generation"] as Number).toLong()
         var configVersion = (gwRow["config_version"] as Number).toLong()
         var lastReplicaSeq = (gwRow["last_replica_seq"] as? Number)?.toLong() ?: 0L
@@ -691,15 +692,16 @@ class AndroidSyncWorker(
         ).firstOrNull()?.get("cnt") as? Number)?.toInt() ?: 0
 
         // Automatic online recovery: once all offline outbox items are pushed & acknowledged with zero conflicts,
-        // automatically restore CLOUD_PRIMARY on Railway and local SQLite.
-        if (localAuthorityMode == "LOCAL_FAILOVER" && pendingOutboxRemaining == 0 && conflictOutboxRemaining == 0) {
+        // automatically restore CLOUD_PRIMARY on Railway and local SQLite — UNLESS the operator explicitly
+        // selected manual Local Mode (manual_local_mode = 1).
+        if (localAuthorityMode == "LOCAL_FAILOVER" && !manualLocalMode && pendingOutboxRemaining == 0 && conflictOutboxRemaining == 0) {
             try {
                 val restoreResp = cloudClient.restoreCloudPrimaryViaGateway(creds, 0)
                 val restoredMode = restoreResp.optString("authority_mode", restoreResp.optString("authorityMode", "CLOUD_PRIMARY"))
                 val restoredGen = restoreResp.optLong("active_authority_generation", restoreResp.optLong("authorityGeneration", authorityGeneration))
                 if (restoredMode == "CLOUD_PRIMARY") {
                     driver.exec(
-                        "UPDATE gateway_state SET authority_mode = 'CLOUD_PRIMARY', authority_generation = MAX(authority_generation, ?), updated_at = ? WHERE id = 1",
+                        "UPDATE gateway_state SET authority_mode = 'CLOUD_PRIMARY', authority_generation = MAX(authority_generation, ?), manual_local_mode = 0, authority_transition_state = 'IDLE', last_authority_error = NULL, updated_at = ? WHERE id = 1",
                         arrayOf(restoredGen, Instant.now().toString())
                     )
                     localAuthorityMode = "CLOUD_PRIMARY"

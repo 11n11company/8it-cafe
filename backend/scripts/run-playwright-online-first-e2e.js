@@ -183,10 +183,9 @@ async function main() {
       await page.screenshot({ path: path.join(shotsDir, '03-waiter-tables.png') });
       await page.locator('.table-card').first().click();
       await page.waitForTimeout(300);
-      const groupBtn = page.getByText(/Table 1A/i).first();
-      if (await groupBtn.isVisible().catch(() => false)) {
-        await groupBtn.click();
-      }
+      const groupBtn = page.locator('.cafe-modal-backdrop, .ui-modal-overlay').getByText(/Table 1A\b/i).first();
+      await groupBtn.waitFor({ state: 'visible', timeout: 5000 });
+      await groupBtn.click();
       await page.waitForTimeout(300);
       await page.getByText('Cold Coffee').first().click();
       const plusBtn = page.getByRole('button', { name: '+' }).first();

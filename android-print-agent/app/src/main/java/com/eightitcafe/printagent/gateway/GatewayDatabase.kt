@@ -996,6 +996,15 @@ object GatewayMigrations {
                 "ALTER TABLE gateway_state ADD COLUMN cloud_writer_lease_until TEXT",
                 "ALTER TABLE gateway_state ADD COLUMN clock_offset_ms INTEGER NOT NULL DEFAULT 0"
             )
+        ),
+        GatewayMigration(
+            version = 18,
+            name = "018_bidirectional_failover_state",
+            statements = listOf(
+                "ALTER TABLE gateway_state ADD COLUMN manual_local_mode INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE gateway_state ADD COLUMN authority_transition_state TEXT NOT NULL DEFAULT 'IDLE'",
+                "ALTER TABLE gateway_state ADD COLUMN last_authority_error TEXT"
+            )
         )
     )
 

@@ -57,6 +57,13 @@ export function isSameOriginGateway() {
   return typeof window !== 'undefined' && window.__8IT_GATEWAY_RUNTIME__?.sameOrigin === true;
 }
 
+export function getCloudBaseUrlFromRuntime() {
+  if (typeof window === 'undefined') return '';
+  const raw = window.__8IT_GATEWAY_RUNTIME__?.cloudBaseUrl;
+  if (!raw || typeof raw !== 'string') return '';
+  return raw.trim().replace(/\/+$/, '');
+}
+
 export function normalizeGatewayOrigin(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
@@ -307,13 +314,23 @@ export function isOperationalGatewayEndpoint(endpoint) {
 }
 
 export function shouldRouteToLocalGateway(endpoint) {
-  if (isSameOriginGateway()) return true;
-  const verified = getVerifiedGatewayConfig();
-  if (!verified?.origin) return false;
-  // Gateway control & diagnostics endpoints always target the paired local Android gateway
-  if (endpoint && typeof endpoint === 'string' && endpoint.startsWith('/gateway/')) {
+  // Gateway control & diagnostics endpoints always target the local Android gateway
+  if (endpoint && typeof endpoint === 'string' && (endpoint.startsWith('/gateway/') || endpoint === '/auth/session-exchange')) {
     return true;
   }
+  if (isSameOriginGateway()) {
+    const cloudBase = getCloudBaseUrlFromRuntime();
+    const runtimeAuth = typeof window !== 'undefined' ? window.__8IT_GATEWAY_RUNTIME__?.authorityMode : null;
+    const effectiveAuthority = state.authorityMode || runtimeAuth || 'CLOUD_PRIMARY';
+    // When bundled WebView has a configured cloudBaseUrl and outlet is CLOUD_PRIMARY with cloud reachable,
+    // route operational requests directly to Railway (Online-First).
+    if (cloudBase && effectiveAuthority === 'CLOUD_PRIMARY' && state.cloudReachable !== false) {
+      return false;
+    }
+    return true;
+  }
+  const verified = getVerifiedGatewayConfig();
+  if (!verified?.origin) return false;
   const effectiveAuthority = state.authorityMode || verified.authorityMode || 'HYBRID_ACTIVE';
   // Online-first: when CLOUD_PRIMARY and cloud is reachable, route operational writes
   // directly to Railway PostgreSQL without relaying through the tablet.
@@ -357,7 +374,24 @@ export async function probeLocalGatewayHealth(timeoutMs = 1800) {
  * ever replicating cloud password hashes.
  */
 export async function syncLocalGatewaySession(cloudToken, optionalLocalSecret, userCompanyId, hybridGatewayHint = null) {
-  if (isSameOriginGateway()) return null;
+  if (isSameOriginGateway()) {
+    const cloudBase = getCloudBaseUrlFromRuntime();
+    if (!cloudBase || !cloudToken) return null;
+    try {
+      const res = await fetch('/api/v1/auth/session-exchange', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cloudToken}` },
+        body: JSON.stringify({ cloudToken, ...(optionalLocalSecret ? { localSecret: optionalLocalSecret } : {}) })
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      const localToken = json?.data?.token;
+      if (localToken) setLocalGatewayToken(localToken);
+      return json?.data || null;
+    } catch {
+      return null;
+    }
+  }
   let verified = getVerifiedGatewayConfig();
   if (!verified) {
     const pending = getPendingGatewayCandidate();
