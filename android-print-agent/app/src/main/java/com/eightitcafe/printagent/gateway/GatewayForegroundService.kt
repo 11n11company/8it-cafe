@@ -105,6 +105,14 @@ class GatewayForegroundService : Service() {
         fun triggerSyncNow() {
             syncWakeup.trySend(Unit)
         }
+
+        fun broadcastAuthorityChanged(companyId: String, authorityMode: String, manualLocalMode: Boolean, reason: String) {
+            instanceServer?.publishCommittedEvent(companyId, "authority.changed", org.json.JSONObject().apply {
+                put("authorityMode", authorityMode)
+                put("manualLocalMode", manualLocalMode)
+                put("reason", reason)
+            })
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

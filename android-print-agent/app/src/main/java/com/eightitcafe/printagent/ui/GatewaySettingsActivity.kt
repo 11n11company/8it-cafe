@@ -1,5 +1,6 @@
 package com.eightitcafe.printagent.ui
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -14,15 +15,24 @@ import androidx.appcompat.app.AppCompatActivity
 import com.eightitcafe.printagent.R
 import com.eightitcafe.printagent.data.AppPreferences
 import com.eightitcafe.printagent.data.SQLitePrintJobStore
+import com.eightitcafe.printagent.gateway.AndroidCloudSyncClient
 import com.eightitcafe.printagent.gateway.AndroidGatewaySqlDriver
+import com.eightitcafe.printagent.gateway.AndroidPosSupport
+import com.eightitcafe.printagent.gateway.AndroidSyncWorker
+import com.eightitcafe.printagent.gateway.CloudBootstrapImporter
 import com.eightitcafe.printagent.gateway.GatewayBackupManager
+import com.eightitcafe.printagent.gateway.GatewayCloudCredentials
 import com.eightitcafe.printagent.gateway.GatewayForegroundService
 import com.eightitcafe.printagent.gateway.GatewayKtorServer
 import com.eightitcafe.printagent.gateway.GatewayMigrations
+import com.eightitcafe.printagent.security.CredentialVault
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
+import java.time.Instant
 
 /**
  * Dual-mode Hybrid POS Gateway setup wizard, QR discovery, diagnostics, and encrypted backup UI.
@@ -55,52 +65,168 @@ class GatewaySettingsActivity : AppCompatActivity() {
             startActivity(Intent(this, PosWebViewActivity::class.java))
         }
 
-        findViewById<Button>(R.id.btnSwitchLocalMode).setOnClickListener {
-            val driver = AndroidGatewaySqlDriver(this)
-            try {
-                GatewayMigrations.migrateUp(driver)
-                val check = com.eightitcafe.printagent.gateway.AndroidPosSupport.evaluateLeaseFailover(
-                    driver,
-                    lastUncertainHeartbeatSentMs = com.eightitcafe.printagent.gateway.AndroidSyncWorker.lastUncertainHeartbeatSentMs,
-                    failoverLeaseSeconds = com.eightitcafe.printagent.gateway.AndroidSyncWorker.lastKnownFailoverLeaseSeconds
-                )
-                if (!check.allowed) {
-                    val waitMsg = if (check.remainingWaitSeconds > 0L) {
-                        "Preparing Local Mode: wait ${check.remainingWaitSeconds}s for cloud safety lease (${check.reason})."
-                    } else {
-                        "Local Mode unavailable: ${check.reason}."
-                    }
-                    Toast.makeText(this, waitMsg, Toast.LENGTH_LONG).show()
-                    refreshStatus()
-                    return@setOnClickListener
-                }
-                val (activated, reason) = com.eightitcafe.printagent.gateway.AndroidPosSupport.activateLocalFailoverIfLeaseExpired(
-                    driver,
-                    lastUncertainHeartbeatSentMs = com.eightitcafe.printagent.gateway.AndroidSyncWorker.lastUncertainHeartbeatSentMs,
-                    failoverLeaseSeconds = com.eightitcafe.printagent.gateway.AndroidSyncWorker.lastKnownFailoverLeaseSeconds
-                )
-                if (activated) {
-                    if (!GatewayForegroundService.isRunning) {
-                        val intent = Intent(this, GatewayForegroundService::class.java).apply {
-                            action = GatewayForegroundService.ACTION_START
+        val btnSwitchLocal = findViewById<Button>(R.id.btnSwitchLocalMode)
+        btnSwitchLocal.setOnClickListener {
+            btnSwitchLocal.isEnabled = false
+            Toast.makeText(this, "Preparing Local Mode (coordinating handover)...", Toast.LENGTH_SHORT).show()
+            Thread {
+                val driver = AndroidGatewaySqlDriver(this)
+                var toastMsg = ""
+                var shouldOpenPos = false
+                try {
+                    GatewayMigrations.migrateUp(driver)
+                    val creds = loadGatewayCredentials(driver)
+                    var handoverResp: JSONObject? = null
+                    var handoverErr: String? = null
+                    if (creds != null) {
+                        runCatching {
+                            driver.exec(
+                                "UPDATE gateway_state SET authority_transition_state = 'PREPARING_LOCAL', updated_at = ? WHERE id = 1",
+                                arrayOf(Instant.now().toString())
+                            )
+                            val client = AndroidCloudSyncClient()
+                            runCatching {
+                                val gwSeq = ((driver.query("SELECT last_replica_seq FROM gateway_state WHERE id = 1").firstOrNull()?.get("last_replica_seq") as? Number)?.toLong()) ?: 0L
+                                val delta = client.fetchReplicaDelta(creds, gwSeq, 100)
+                                val changes = delta.optJSONArray("changes") ?: JSONArray()
+                                if (changes.length() > 0) {
+                                    CloudBootstrapImporter(driver).applyReplicaDeltas(creds.companyId, creds.outletId, changes)
+                                }
+                            }
+                            handoverResp = client.failoverLocalViaGateway(creds, "MANUAL_LOCAL_HANDOVER")
+                        }.onFailure { e ->
+                            handoverErr = e.message
                         }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
                     }
-                    Toast.makeText(this, "Offline · Local Mode active ($reason)", Toast.LENGTH_SHORT).show()
-                    refreshStatus()
-                    startActivity(Intent(this, PosWebViewActivity::class.java))
-                } else {
-                    Toast.makeText(this, "Local Mode denied: $reason", Toast.LENGTH_LONG).show()
+
+                    if (handoverResp != null && creds != null) {
+                        val cloudGen = handoverResp!!.optLong("active_authority_generation", handoverResp!!.optLong("authorityGeneration", 1L))
+                        driver.inImmediateTransaction {
+                            driver.exec(
+                                """
+                                UPDATE gateway_state SET
+                                    authority_mode = 'LOCAL_FAILOVER',
+                                    authority_generation = MAX(authority_generation, ?),
+                                    manual_local_mode = 1,
+                                    authority_transition_state = 'IDLE',
+                                    last_authority_error = NULL,
+                                    updated_at = ?
+                                WHERE id = 1
+                                """.trimIndent(),
+                                arrayOf(cloudGen, Instant.now().toString())
+                            )
+                        }
+                        if (!GatewayForegroundService.isRunning) {
+                            val intent = Intent(this, GatewayForegroundService::class.java).apply {
+                                action = GatewayForegroundService.ACTION_START
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+                        }
+                        GatewayForegroundService.broadcastAuthorityChanged(creds.companyId, "LOCAL_FAILOVER", true, "ACKNOWLEDGED_CLOUD_HANDOVER")
+                        toastMsg = "Local Mode active (acknowledged handover)"
+                        shouldOpenPos = true
+                    } else {
+                        val check = AndroidPosSupport.evaluateLeaseFailover(
+                            driver,
+                            lastUncertainHeartbeatSentMs = AndroidSyncWorker.lastUncertainHeartbeatSentMs,
+                            failoverLeaseSeconds = AndroidSyncWorker.lastKnownFailoverLeaseSeconds
+                        )
+                        if (!check.allowed) {
+                            toastMsg = if (check.remainingWaitSeconds > 0L) {
+                                val errSuffix = if (!handoverErr.isNullOrBlank()) " [$handoverErr]" else ""
+                                "Preparing Local Mode: wait ${check.remainingWaitSeconds}s for cloud safety lease (${check.reason}).$errSuffix"
+                            } else {
+                                "Local Mode unavailable: ${check.reason}."
+                            }
+                        } else {
+                            val (activated, reason) = AndroidPosSupport.activateLocalFailoverIfLeaseExpired(
+                                driver,
+                                lastUncertainHeartbeatSentMs = AndroidSyncWorker.lastUncertainHeartbeatSentMs,
+                                failoverLeaseSeconds = AndroidSyncWorker.lastKnownFailoverLeaseSeconds
+                            )
+                            if (activated) {
+                                driver.exec(
+                                    "UPDATE gateway_state SET manual_local_mode = 1, authority_transition_state = 'IDLE', last_authority_error = NULL, updated_at = ? WHERE id = 1",
+                                    arrayOf(Instant.now().toString())
+                                )
+                                if (!GatewayForegroundService.isRunning) {
+                                    val intent = Intent(this, GatewayForegroundService::class.java).apply {
+                                        action = GatewayForegroundService.ACTION_START
+                                    }
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+                                }
+                                if (creds != null) {
+                                    GatewayForegroundService.broadcastAuthorityChanged(creds.companyId, "LOCAL_FAILOVER", true, reason)
+                                }
+                                toastMsg = "Local Mode active ($reason)"
+                                shouldOpenPos = true
+                            } else {
+                                toastMsg = "Local Mode denied: $reason"
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    toastMsg = "Local Mode switch failed: ${e.message}"
+                } finally {
+                    driver.close()
                 }
-            } finally {
-                driver.close()
-            }
+                runOnUiThread {
+                    btnSwitchLocal.isEnabled = true
+                    if (toastMsg.isNotBlank()) Toast.makeText(this, toastMsg, Toast.LENGTH_LONG).show()
+                    refreshStatus()
+                    if (shouldOpenPos) startActivity(Intent(this, PosWebViewActivity::class.java))
+                }
+            }.start()
         }
 
-        findViewById<Button>(R.id.btnSwitchOnlineMode).setOnClickListener {
-            GatewayForegroundService.triggerSyncNow()
+        val btnSwitchOnline = findViewById<Button>(R.id.btnSwitchOnlineMode)
+        btnSwitchOnline.setOnClickListener {
+            btnSwitchOnline.isEnabled = false
             Toast.makeText(this, "Synchronizing & restoring Online Mode...", Toast.LENGTH_SHORT).show()
-            tvDiagnostics.postDelayed({ refreshStatus() }, 1800)
+            Thread {
+                val driver = AndroidGatewaySqlDriver(this)
+                var msg = "Synchronizing & restoring Online Mode..."
+                try {
+                    GatewayMigrations.migrateUp(driver)
+                    driver.exec(
+                        "UPDATE gateway_state SET manual_local_mode = 0, authority_transition_state = 'SYNCHRONIZING', updated_at = ? WHERE id = 1",
+                        arrayOf(Instant.now().toString())
+                    )
+                    val pending = ((driver.query("SELECT COUNT(*) AS c FROM sync_outbox WHERE status IN ('PENDING','RETRY_REQUIRED')").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+                    val conflicts = ((driver.query("SELECT COUNT(*) AS c FROM sync_outbox WHERE status = 'CONFLICT'").firstOrNull()?.get("c") as? Number)?.toLong()) ?: 0L
+                    val creds = loadGatewayCredentials(driver)
+                    var restoredNow = false
+                    if (creds != null && pending == 0L && conflicts == 0L) {
+                        runCatching {
+                            val resp = AndroidCloudSyncClient().restoreCloudPrimaryViaGateway(creds, 0)
+                            val restoredMode = resp.optString("authority_mode", resp.optString("authorityMode", "CLOUD_PRIMARY"))
+                            val restoredGen = resp.optLong("active_authority_generation", resp.optLong("authorityGeneration", 1L))
+                            if (restoredMode == "CLOUD_PRIMARY") {
+                                driver.exec(
+                                    "UPDATE gateway_state SET authority_mode = 'CLOUD_PRIMARY', authority_generation = MAX(authority_generation, ?), manual_local_mode = 0, authority_transition_state = 'IDLE', last_authority_error = NULL, updated_at = ? WHERE id = 1",
+                                    arrayOf(restoredGen, Instant.now().toString())
+                                )
+                                GatewayForegroundService.broadcastAuthorityChanged(creds.companyId, "CLOUD_PRIMARY", false, "MANUAL_ONLINE_RESTORE")
+                                restoredNow = true
+                                msg = "Online · Cloud Primary restored"
+                            }
+                        }
+                    }
+                    if (!restoredNow) {
+                        GatewayForegroundService.triggerSyncNow()
+                        msg = "Synchronizing $pending pending op(s) before restoring Online Mode..."
+                    }
+                } catch (e: Exception) {
+                    msg = "Online restore failed: ${e.message}"
+                } finally {
+                    driver.close()
+                }
+                runOnUiThread {
+                    btnSwitchOnline.isEnabled = true
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    refreshStatus()
+                }
+            }.start()
         }
 
         findViewById<Button>(R.id.btnStartGateway).setOnClickListener {
@@ -258,6 +384,22 @@ class GatewaySettingsActivity : AppCompatActivity() {
             appendLine("Kitchen Printer: ${prefs.kitchenPrinterIp}:${prefs.kitchenPrinterPort}")
             appendLine("Cashier Printer: ${prefs.cashierPrinterIp}:${prefs.cashierPrinterPort}")
         }
+    }
+
+    private fun loadGatewayCredentials(driver: AndroidGatewaySqlDriver): GatewayCloudCredentials? {
+        val row = driver.query("SELECT gateway_id, company_id, outlet_id, cloud_base_url FROM gateway_state WHERE id = 1").firstOrNull()
+            ?: return null
+        val sp = getSharedPreferences("gateway_secrets", Context.MODE_PRIVATE)
+        val cred = CredentialVault.decrypt(sp.getString("gateway_cloud_credential_enc", null)) ?: return null
+        val baseUrl = (row["cloud_base_url"] as? String) ?: return null
+        if (baseUrl.isBlank() || cred.isBlank()) return null
+        return GatewayCloudCredentials(
+            cloudBaseUrl = baseUrl,
+            gatewayId = row["gateway_id"] as String,
+            credential = cred,
+            companyId = row["company_id"] as String,
+            outletId = row["outlet_id"] as String
+        )
     }
 
     private fun renderQr(content: String) {
