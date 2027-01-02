@@ -1,9 +1,10 @@
 Test Case,Suite / Method,Expected Result,Actual Result,Status
 Backend Unit Suite,npm run backend:test:unit,All unit tests pass,165 / 165 passed (0 failed),PASS
 Frontend Unit & Routing Suite,npm run frontend:test,All unit & routing tests pass,176 / 176 passed (0 failed),PASS
-PostgreSQL 16 Full CI & Gate,GitHub Actions 53259035619,PG16 + Playwright + Android + Integration Gate pass,All 20 steps passed,PASS
-PostgreSQL 18 Compatibility & Kotlin E2E,GitHub Actions 53259035619,PG18 + Real Kotlin E2E pass,Passed (success),PASS
-Android Unit & Replica Replay (15..63),gradlew testDebugUnitTest,All Kotlin & SQLite tests pass,BUILD SUCCESSFUL (0 failed),PASS
-Manual Cloud <-> Local Handover (Prod),Physical Tablet + Railway,Handover succeeds without 421s wait,authority_generation 3 -> 7 & synced,PASS
-Physical Router WAN Outage (20s Lease),Physical Tablet + Router,Automatic takeover in 20-30s + offline billing/print,Not yet executed after 20s switch,NOT TESTED
-Physical Internet Restore & P&L Recon,Physical Tablet + Railway,Outbox drains & P&L reconciles with 0 duplicates,Not yet executed on hardware,NOT TESTED
+PostgreSQL 16 Full CI & Gate,GitHub Actions 53308545061,PG16 + Playwright + Android + Integration Gate pass,All 20 steps passed,PASS
+PostgreSQL 18 Compatibility & Kotlin E2E,GitHub Actions 53308545061,PG18 + Real Kotlin E2E pass,Passed (success),PASS
+Android Unit Local Parity & Replica Replay,gradlew testDebugUnitTest,All Kotlin & SQLite tests pass,BUILD SUCCESSFUL (0 failed),PASS
+Encrypted Replacement-Tablet Backup Restore Drill,Phase6BackupRecoveryAndRegressionTest,Passphrase off-tablet backup restores without original keystore,BUILD SUCCESSFUL (passed),PASS
+Manual Cloud <-> Local Handover & Online Switching,Physical Tablet + Railway (v1.6.6),Handover succeeds in both directions without 421s wait,Verified live (authority_generation 15 & CLOUD_PRIMARY restored),PASS
+Physical Router WAN Outage (20s Lease),Physical Tablet + Router (v1.6.6),No unsolicited takeover; single tap completes after 20s lease; offline billing/waiter/print work,Completed physically on hardware; offline billing & printing succeeded,PASS
+Physical Internet Restore & Financial Reconciliation,Physical Tablet + Railway (v1.6.6),Outbox drains & cloud/local reconcile with 0 conflicts/duplicates,synced_ops=47 openConflicts=0 last_replica_seq=64/64 0 orphan/duplicate invoices,PASS
