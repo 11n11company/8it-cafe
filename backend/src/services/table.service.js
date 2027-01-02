@@ -1764,7 +1764,7 @@ async function checkoutTableSession(companyId, sessionId, cashierId, { tenders, 
     const closedCombRes = await client.query(
       `UPDATE combined_bill_requests
        SET status = 'SETTLED', invoice_id = $1, settled_by = $2, settled_at = CURRENT_TIMESTAMP, updated_at = clock_timestamp()
-       WHERE company_id = $3 AND status = 'PENDING' AND $4::uuid = ANY(session_ids)
+       WHERE company_id = $3 AND status = 'PENDING' AND session_ids ? $4::text
        RETURNING id`,
       [settledInvoice.id, cashierId, companyId, sessionId]
     );

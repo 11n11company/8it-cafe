@@ -1302,7 +1302,7 @@ async function listCombinedBillRequests(companyId, { status = 'PENDING' } = {}) 
   const activeFilter = status === 'PENDING'
     ? `AND NOT EXISTS (
          SELECT 1 FROM table_sessions ts
-         WHERE ts.id = ANY(r.session_ids)
+         WHERE r.session_ids ? ts.id::text
            AND (ts.closed_at IS NOT NULL OR ts.invoice_id IS NOT NULL OR ts.status IN ('COMPLETED', 'CLOSED', 'CANCELLED'))
        )`
     : '';
@@ -1476,7 +1476,7 @@ async function checkoutCombinedSessions(companyId, {
          AND status = 'PENDING'
          AND (
            ($4::uuid IS NOT NULL AND id = $4::uuid)
-           OR session_ids && $5::uuid[]
+           OR session_ids ?| $5::text[]
          )`,
       [settledInvoice.id, cashierId, companyId, combinedBillRequestId || null, preview.sessionIds]
     );
